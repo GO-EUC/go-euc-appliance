@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.0 (2026-11-28)
 
 ### Added
 - **Web ports:** the web server (nginx) can use the standard ports 80/443 or the alternative 8080/4443. Switch on the landing page (*Maintenance → Web ports*), with `sudo go-euc-set-ports standard|alternative`, or before first boot with `APPLIANCE_HTTP_PORT` / `APPLIANCE_HTTPS_PORT`. The Telegraf configs, `config.txt` (new `HTTPPort` / `HTTPSPort` entries), the install summary and the Proxmox Metric Server settings follow the change, and `go-euc-status`, `go-euc-change-ip` and `go-euc-migrate` (`<old-ip>:<port>`) know about it.

@@ -224,3 +224,27 @@ Public host name override, one-to-one alternative ports, Grafana's URL from the 
 | `public_checks.sh <public-name> <ip>` | 24 passed, 0 failed, with the public host name set; Grafana served `appUrl` `https://<public-name>/grafana/` |
 
 The branded landing page, its logo and favicon (`/assets/`, behind the appliance login) were served through the public name. One SSH session hung before the first suite started; the suites were re-run with `ServerAliveInterval` and a time limit, and all passed.
+
+### 2026-11-28 run 7: build `20261128-211658-f7b65b3b` (commit `f7b65b3`): passed, released as v3.0
+
+The Testing section (benchmarkle), the Research Builder with Ask Claude, the Activity panel and the run readiness checks. Fresh VM #8 (`.132`), provisioned in under 3 minutes.
+
+| Suite | Result |
+|-------|--------|
+| `remote_checks.sh` | 90 passed, 0 failed |
+| `wizard_check.sh` | 8 passed, 0 failed |
+| `public_address_checks.sh` | 66 passed, 0 failed |
+| `http_checks.sh` | 63 passed, 0 failed (new: `/builder/` needs the login and is the Research Builder; the landing page starts with `<!doctype html>`) |
+| `collector_checks.sh` | 18 passed, 0 failed |
+| `ports_checks.sh` | 49 passed, 0 failed |
+| `maintenance_checks.sh` | 10 passed, 0 failed; on-box checks after the full update and reboot: 90 passed, 0 failed |
+| Test tools installed at first boot | PowerShell 7.7.0, Azure CLI 2.93.0, GitHub CLI 2.106.0, Anthropic SDK 1.17.0 in `/opt/go-euc/python`; `go-euc-benchmarkle status` answers |
+
+`public_checks.sh` wasn't run: VM #8 has no public host name. The benchmarkle features need a member's GitHub token, Azure sign-in and Anthropic key, so they were tested on the appliance behind the public name (VM #7, updated with these changes):
+
+- Environment setup, Azure device sign-in and `Setup.ps1`, validate-only and real research runs, followed job by job in the Activity panel.
+- A real run is refused while the environment lacks a required secret or variable.
+- Research Builder: the 24 catalogue templates parsed (the 23 with a file pass the builder's rules and the schema); the Azure check (images, VM sizes, quota, ephemeral fit; about 7 s, then 2 s from the day-long cache); Ask Claude designed a valid research in 23 s (about $0.17) without needing a repair.
+- A research submitted from the builder as GO-EUC/benchmarkle PR #3, updated once from the builder, then merged; the builder picked up the merge and moved the draft on.
+
+The CI build first failed at its Azure sign-in after the repository was renamed to GO-EUC/go-euc-appliance: GitHub now presents an OIDC subject with the owner and repository IDs (`repo:GO-EUC@<id>/go-euc-appliance@<id>:...`). Two federated credentials with the new subjects were added to the upload app; the build then passed.

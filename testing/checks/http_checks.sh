@@ -32,6 +32,7 @@ cn="$(echo | openssl s_client -connect "${IP}:443" -servername "${IP}" 2>/dev/nu
 expect "landing page without login" "401" "$(code "${BASE}/")"
 expect "landing page with wrong password" "401" "$(code -u goeucadmin:wrong-password "${BASE}/")"
 expect "landing page with login" "200" "$(code_auth "${BASE}/")"
+head -c 15 "${BODY}" | grep -qi '<!doctype html>' && ok "landing page starts with <!doctype html> (no stray script text)" || bad "landing page starts with: $(head -c 60 "${BODY}")"
 for section in 'id="services"' 'id="collectors"' 'data-collector="vsphere"' 'data-collector="nutanix"' 'data-collector="proxmox"' 'id="telegraf"' 'id="maintenance"' 'id="certificates"' 'id="activity"' 'Prism Element'; do
   grep -q "${section}" "${BODY}" && ok "landing page has ${section}" || bad "landing page missing ${section}"
 done
