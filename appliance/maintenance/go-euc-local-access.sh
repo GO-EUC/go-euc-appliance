@@ -7,21 +7,40 @@
 #
 # Docker networks (docker0, br-*, veth*) are never allowed: traffic relayed by Docker's
 # userland proxy (e.g. IPv6 clients) appears to come from them, whatever its real origin.
+#
+# More networks (for example a management LAN routed to the appliance) can be added in
+# /etc/go-euc/config.env: APPLIANCE_EXTRA_LOCAL_SUBNETS='10.20.0.0/24 10.30.0.0/16'. They are kept
+# every time this script runs. Anyone on them can read every appliance password without a login.
 
 set -euo pipefail
 
 ALLOW_FILE="/opt/influx-grafana/nginx/auth/local-subnets.conf"
+CONFIG_FILE="/etc/go-euc/config.env"
+APPLIANCE_EXTRA_LOCAL_SUBNETS=""
+if [[ -r "${CONFIG_FILE}" ]]; then
+  # shellcheck source=/dev/null
+  source "${CONFIG_FILE}"
+fi
 
 mapfile -t subnets < <(
-  ip -o -4 addr show scope global 2>/dev/null \
-    | awk '$2 != "docker0" && $2 !~ /^(br-|veth)/ {print $4}' \
-    | python3 -c 'import ipaddress, sys
+  {
+    ip -o -4 addr show scope global 2>/dev/null \
+      | awk '$2 != "docker0" && $2 !~ /^(br-|veth)/ {print $4}'
+    # Extra networks from config.env (space- or comma-separated), marked so a bad entry is named.
+    for extra in ${APPLIANCE_EXTRA_LOCAL_SUBNETS//,/ }; do echo "extra ${extra}"; done
+  } | python3 -c 'import ipaddress, sys
 seen = []
 for line in sys.stdin:
     line = line.strip()
     if not line:
         continue
-    network = str(ipaddress.ip_interface(line).network)
+    extra = line.startswith("extra ")
+    value = line[6:].strip() if extra else line
+    try:
+        network = str(ipaddress.ip_network(value, strict=False) if extra else ipaddress.ip_interface(value).network)
+    except ValueError:
+        print("[local-access] WARN: ignoring " + repr(value) + ": not a network such as 10.20.0.0/24", file=sys.stderr)
+        continue
     if network not in seen:
         seen.append(network)
 print("\n".join(seen))'

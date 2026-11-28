@@ -32,9 +32,13 @@ cn="$(echo | openssl s_client -connect "${IP}:443" -servername "${IP}" 2>/dev/nu
 expect "landing page without login" "401" "$(code "${BASE}/")"
 expect "landing page with wrong password" "401" "$(code -u goeucadmin:wrong-password "${BASE}/")"
 expect "landing page with login" "200" "$(code_auth "${BASE}/")"
+head -c 15 "${BODY}" | grep -qi '<!doctype html>' && ok "landing page starts with <!doctype html> (no stray script text)" || bad "landing page starts with: $(head -c 60 "${BODY}")"
 for section in 'id="services"' 'id="collectors"' 'data-collector="vsphere"' 'data-collector="nutanix"' 'data-collector="proxmox"' 'id="telegraf"' 'id="maintenance"' 'id="certificates"' 'id="activity"' 'Prism Element'; do
   grep -q "${section}" "${BODY}" && ok "landing page has ${section}" || bad "landing page missing ${section}"
 done
+expect "/builder/ (Research Builder) without login" "401" "$(code "${BASE}/builder/")"
+expect "/builder/ with login" "200" "$(code_auth "${BASE}/builder/")"
+grep -q 'builder.js' "${BODY}" && ok "/builder/ is the Research Builder" || bad "/builder/ body: $(head -c 80 "${BODY}")"
 expect "/telegraf/ without login" "401" "$(code "${BASE}/telegraf/")"
 expect "/telegraf/ folder with login (file listing)" "200" "$(code_auth "${BASE}/telegraf/")"
 for f in telegraf.conf telegraf_vsphere.conf telegraf_nutanix.conf telegraf_proxmox.conf telegraf.exe WINDOWS_INSTALL.html; do
@@ -52,6 +56,8 @@ expect "/grafana/" "200|302" "$(code "${BASE}/grafana/")"
 expect "/grafana/login" "200" "$(code "${BASE}/grafana/login")"
 expect "/influx/health" "200" "$(code "${BASE}/influx/health")"
 grep -q '"status": *"pass"' "${BODY}" && ok "/influx/health is InfluxDB's JSON (API reached, prefix stripped)" || bad "/influx/health body is not InfluxDB health: $(head -c 80 "${BODY}")"
+expect "/api/v2/write at the root without token" "401" "$(code -X POST --data-binary 'x v=1i' "${BASE}/api/v2/write?org=x&bucket=Performance")"
+grep -q '"code":"unauthorized"' "${BODY}" && ok "/api/v2/ at the root is answered by InfluxDB (not the appliance login)" || bad "/api/v2/ at the root answered by something else: $(head -c 80 "${BODY}")"
 expect "/influx/api/v2/write without token" "401" "$(code -X POST --data-binary 'x v=1i' "${BASE}/influx/api/v2/write?org=x&bucket=Performance")"
 expect "InfluxDB https://${IP}:8086/health" "200" "$(code "https://${IP}:8086/health")"
 grep -q '"status": *"pass"' "${BODY}" && ok ":8086/health is InfluxDB's JSON" || bad ":8086/health body: $(head -c 80 "${BODY}")"
@@ -75,9 +81,12 @@ for t in vsphere nutanix proxmox; do
 done
 expect "unknown collector type" "404" "$(code_auth "${BASE}/api/collectors/hyperv/status")"
 expect "unknown API path" "404" "$(code_auth "${BASE}/api/does-not-exist")"
+# Server: the public host name or Let's Encrypt domain when one is in use, else the address used.
+expect "GET /api/public-hostname" "200" "$(code_auth "${BASE}/api/public-hostname")"
+WANT_SERVER="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[2] if d["source"]=="ip" else d["base_url"].split("//",1)[1].split(":")[0])' "${BODY}" "${IP}" 2>/dev/null)"
 expect "GET /api/proxmox-metric-server" "200" "$(code_auth "${BASE}/api/proxmox-metric-server")"
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["bucket"]=="Proxmox" and d["api_path_prefix"]=="/influx" and d["token"] and d["server"]==sys.argv[2]' "${BODY}" "${IP}" 2>/dev/null \
-  && ok "Metric Server settings (server ${IP}, bucket Proxmox, prefix /influx, token present)" || bad "Metric Server settings: $(head -c 200 "${BODY}")"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["bucket"]=="Proxmox" and d["api_path_prefix"]=="/influx" and d["token"] and d["server"]==sys.argv[2]' "${BODY}" "${WANT_SERVER}" 2>/dev/null \
+  && ok "Metric Server settings (server ${WANT_SERVER}, bucket Proxmox, prefix /influx, token present)" || bad "Metric Server settings: $(head -c 200 "${BODY}")"
 post_json() { code_auth -X POST -H 'Content-Type: application/json' --data-binary "$2" "${BASE}$1"; }
 expect "Let's Encrypt: shell injection in email rejected" "400" "$(post_json /api/configure-letsencrypt '{"domain":"appliance.example.com","email":"a@b.c;id"}')"
 expect "Let's Encrypt: invalid domain rejected" "400" "$(post_json /api/configure-letsencrypt '{"domain":"not a domain","email":"admin@example.com"}')"

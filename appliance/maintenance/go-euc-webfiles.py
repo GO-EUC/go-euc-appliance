@@ -9,11 +9,12 @@ import re
 import shlex
 import socketserver
 import subprocess
+import threading
+import time
 import urllib.parse
 
 PUBLIC_DIR = "/opt/influx-grafana/public"
 CREDENTIALS_FILE = "/opt/influx-grafana/credentials.env"
-NGINX_CERT_DIR = "/opt/influx-grafana/nginx/certs"
 PROXMOX_PUSH_BUCKET = "Proxmox"
 CONFIG_ENV_FILE = "/etc/go-euc/config.env"
 REFRESH_CMD = ["/usr/local/bin/go-euc-refresh-telegraf.sh"]
@@ -252,34 +253,104 @@ def _read_env_file(path):
     return values
 
 
-def _letsencrypt_active():
+PUBLIC_URL_CMD = "/usr/local/bin/go-euc-public-url.sh"
+SET_HOSTNAME_CMD = "/usr/local/bin/go-euc-set-hostname.sh"
+BENCHMARKLE_CMD = "/usr/local/bin/go-euc-benchmarkle.py"
+# Testing section (GO-EUC/benchmarkle): GET and POST routes -> go-euc-benchmarkle.py commands.
+BENCHMARKLE_GET = {"status": "status", "research": "research-list", "runs": "runs",
+                   "azure-subscriptions": "azure-subscriptions", "builder-context": "builder-context",
+                   "research-prs": "research-prs"}
+BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "clear-github-token",
+                    "environment": "setup-environment", "azure-login": "azure-login", "azure-cancel": "azure-cancel",
+                    "azure-setup": "azure-setup", "run": "run-research", "run-progress": "run-progress",
+                    "research-file": "research-file", "azure-check": "azure-check", "submit-research": "submit-research",
+                    "pr-status": "pr-status", "claude-research": "claude-research"}
+
+
+def _benchmarkle(command, payload=b""):
+    """Runs go-euc-benchmarkle.py; secrets only travel on stdin. Returns (http status, json)."""
     try:
-        with open(os.path.join(NGINX_CERT_DIR, "cert.pem"), "rb") as cert, \
-                open(os.path.join(NGINX_CERT_DIR, "letsencrypt.crt"), "rb") as le_cert:
-            return cert.read() == le_cert.read()
-    except OSError:
-        return False
+        # Claude designing (and possibly repairing) a research can take several minutes.
+        limit = 1300 if command == "claude-research" else 300
+        result = subprocess.run([BENCHMARKLE_CMD, command], input=payload, capture_output=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        return 504, {"ok": False, "message": "The step took too long."}
+    except OSError as err:
+        return 500, {"ok": False, "message": f"Testing backend unavailable: {err}"}
+    try:
+        body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        return 500, {"ok": False, "message": "Unexpected answer from the Testing backend."}
+    return (200 if body.get("ok") else 400), body
+
+
+def _public_address():
+    """KEY=value pairs from go-euc-public-url.sh (empty dict if it is unavailable)."""
+    try:
+        out = subprocess.run([PUBLIC_URL_CMD], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def _public_hostname_status():
+    config = _read_env_file(CONFIG_ENV_FILE)
+    public = _public_address()
+    return {
+        "hostname": config.get("APPLIANCE_PUBLIC_HOSTNAME", ""),
+        "letsencrypt_domain": config.get("APPLIANCE_LETSENCRYPT_DOMAIN", ""),
+        "source": public.get("PUBLIC_SOURCE", ""),
+        "base_url": public.get("PUBLIC_BASE", ""),
+        "tls_verify": public.get("PUBLIC_TLS_VERIFY") == "true",
+    }
 
 
 def _proxmox_metric_server(request_host):
     """Settings for Proxmox VE's built-in Metric Server (InfluxDB, HTTPS) pushing to this appliance."""
     credentials = _read_env_file(CREDENTIALS_FILE)
     config = _read_env_file(CONFIG_ENV_FILE)
-    le_active = _letsencrypt_active() and bool(config.get("APPLIANCE_LETSENCRYPT_DOMAIN"))
-    server = config.get("APPLIANCE_LETSENCRYPT_DOMAIN") if le_active else (request_host or "").split(":")[0]
+    public = _public_address()
+    if public.get("PUBLIC_SOURCE", "ip") == "ip":
+        # Use the address the browser used to reach this page (same network as Proxmox).
+        server = (request_host or "").split(":")[0]
+    else:
+        server = public.get("PUBLIC_HOST", "")
     return {
         "server": server,
-        "port": 443,
+        "port": int(public.get("PUBLIC_PORT") or config.get("APPLIANCE_HTTPS_PORT") or 443),
         "protocol": "https",
         "api_path_prefix": "/influx",
         "organization": credentials.get("SAVED_INFLUX_ADMIN_ORG", ""),
         "bucket": PROXMOX_PUSH_BUCKET,
         "token": credentials.get("SAVED_PROXMOX_WRITE_TOKEN", ""),
-        "verify_certificate": le_active,
+        "verify_certificate": public.get("PUBLIC_TLS_VERIFY") == "true",
     }
 
 
+PORT_PROFILES = {"standard": (80, 443), "alternative": (8080, 4443)}
+SET_PORTS_CMD = "/usr/local/bin/go-euc-set-ports.sh"
+
+
+def _web_ports():
+    config = _read_env_file(CONFIG_ENV_FILE)
+    http_port = int(config.get("APPLIANCE_HTTP_PORT") or 80)
+    https_port = int(config.get("APPLIANCE_HTTPS_PORT") or 443)
+    profile = next((name for name, ports in PORT_PROFILES.items() if ports == (http_port, https_port)), "custom")
+    return {"http": http_port, "https": https_port, "profile": profile,
+            "profiles": {name: {"http": p[0], "https": p[1]} for name, p in PORT_PROFILES.items()}}
+
+
 COLLECTOR_ROUTE = re.compile(r"^/api/collectors/([a-z]+)/(status|configure|disable)$")
+
+
+def _telegraf_listing():
+    text = "\nCurrent /telegraf files:\n"
+    try:
+        files = sorted(p.name for p in pathlib.Path(os.path.join(PUBLIC_DIR, "telegraf")).glob("*") if p.is_file())
+        text += "\n".join(files) + ("\n" if files else "")
+    except Exception as exc:
+        text += f"<failed to list files: {exc}>\n"
+    return text
 
 
 def _match_collector_route(path):
@@ -315,10 +386,67 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         payload.update(extra or {})
         self._send_json(200 if result.returncode == 0 else 500, payload)
 
+    def _stream_command(self, cmd, timeout, epilogue=None):
+        """Send a command's output while it runs (landing page Activity panel, ?stream=1).
+
+        The status is always 200: the last line is "[go-euc] exit code N". If the browser goes away the
+        command keeps running to the end (a full update must not be cut short).
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")  # nginx: pass each chunk on at once
+        self.end_headers()
+        client = {"gone": False}
+
+        def send(data):
+            if client["gone"]:
+                return
+            try:
+                self.wfile.write(data)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                client["gone"] = True
+
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        except OSError as exc:
+            send(f"could not start: {exc}\n[go-euc] exit code 127\n".encode())
+            return
+        timed_out = threading.Event()
+
+        def stop():
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout, stop)
+        timer.start()
+        try:
+            for line in iter(proc.stdout.readline, b""):
+                send(line)
+            rc = proc.wait()
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            send(f"\nTimed out after {timeout} seconds.\n".encode())
+        if epilogue:
+            send(epilogue().encode("utf-8", "replace"))
+        send(f"\n[go-euc] exit code {rc}\n".encode())
+
     def do_GET(self):
         route = _match_collector_route(self.path)
         if route and route[1] == "status":
             self._send_json(200, _collector_status(route[0]))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/ports":
+            self._send_json(200, _web_ports())
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/public-hostname":
+            self._send_json(200, _public_hostname_status())
+            return
+        bm_path = urllib.parse.urlsplit(self.path).path
+        if bm_path.startswith("/api/benchmarkle/") and bm_path[len("/api/benchmarkle/"):] in BENCHMARKLE_GET:
+            self._send_json(*_benchmarkle(BENCHMARKLE_GET[bm_path[len("/api/benchmarkle/"):]]))
             return
         if urllib.parse.urlsplit(self.path).path == "/api/proxmox-metric-server":
             self._send_json(200, _proxmox_metric_server(self.headers.get("Host", "")))
@@ -327,6 +455,56 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(404, "Unknown API endpoint")
             return
         super().do_GET()
+
+    def _handle_set_hostname(self, raw_body):
+        try:
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            self._send_json(400, {"ok": False, "message": "Invalid JSON payload."})
+            return
+        value = str(payload.get("hostname", "")).strip().lower()
+        if value:
+            name, _, port = value.partition(":")
+            if not _is_valid_domain(name) or (port and not (port.isdigit() and 1 <= int(port) <= 65535)):
+                self._send_json(400, {"ok": False, "message": "Enter a host name such as goeuc.example.com, "
+                                                              "optionally with a port (goeuc.example.com:443)."})
+                return
+        result = subprocess.run([SET_HOSTNAME_CMD, value or "--clear"], capture_output=True, text=True, timeout=300)
+        status = _public_hostname_status()
+        if result.returncode != 0:
+            self._send_json(500, {"ok": False, "message": "Could not set the public host name.",
+                                  "output": (result.stdout + result.stderr)[-2000:], **status})
+            return
+        message = (f"Clients are now given {status['base_url']}/." if value
+                   else f"Public host name cleared: clients are given {status['base_url']}/.")
+        self._send_json(200, {"ok": True, "message": message, "output": result.stdout[-2000:], **status})
+
+    def _handle_set_ports(self, raw_body):
+        try:
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            self._send_json(400, {"ok": False, "message": "Invalid JSON payload."})
+            return
+        profile = str(payload.get("profile", ""))
+        if profile not in PORT_PROFILES:
+            self._send_json(400, {"ok": False, "message": "Unknown port profile; use 'standard' or 'alternative'."})
+            return
+        http_port, https_port = PORT_PROFILES[profile]
+        if _web_ports()["profile"] == profile:
+            self._send_json(200, {"ok": True, "message": f"Already using {profile} ports ({http_port}/{https_port}).",
+                                  "http": http_port, "https": https_port, "changed": False})
+            return
+        # The change restarts nginx, which carries this very request: run it a few seconds
+        # later as its own systemd unit, so this response reaches the browser first.
+        unit = f"goeuc-set-ports-{int(time.time())}"
+        result = subprocess.run(["systemd-run", "--unit", unit, "--collect", "--on-active=3",
+                                 SET_PORTS_CMD, profile], capture_output=True, text=True)
+        if result.returncode != 0:
+            self._send_json(500, {"ok": False, "message": f"Could not schedule the change: {result.stderr.strip()[:200]}"})
+            return
+        self._send_json(200, {"ok": True, "changed": True, "http": http_port, "https": https_port,
+                              "message": f"Switching to {profile} ports: HTTP {http_port}, HTTPS {https_port}. "
+                                         "The web server restarts in a few seconds."})
 
     def _handle_configure_collector(self, collector_type, raw_body):
         spec = COLLECTORS[collector_type]
@@ -384,6 +562,25 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         content_length = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
 
+        if self.path == "/api/ports":
+            self._handle_set_ports(raw_body)
+            return
+        if self.path == "/api/public-hostname":
+            self._handle_set_hostname(raw_body)
+            return
+        if self.path.startswith("/api/benchmarkle/") and self.path[len("/api/benchmarkle/"):] in BENCHMARKLE_POST:
+            self._send_json(*_benchmarkle(BENCHMARKLE_POST[self.path[len("/api/benchmarkle/"):]], raw_body))
+            return
+        if self.path == "/api/anthropic-key":
+            try:
+                key = (json.loads(raw_body.decode("utf-8")) if raw_body else {}).get("key", "")
+            except (ValueError, AttributeError):
+                self._send_json(400, {"ok": False, "message": "Invalid JSON payload."})
+                return
+            command = "set-anthropic-key" if str(key).strip() else "clear-anthropic-key"
+            self._send_json(*_benchmarkle(command, raw_body))
+            return
+
         route = _match_collector_route(self.path)
         if route and route[1] == "configure":
             self._handle_configure_collector(route[0], raw_body)
@@ -396,6 +593,16 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 f"{label} collector stopped.",
                 f"Failed to stop the {label} collector.",
             )
+            return
+
+        query = ""
+        if "?" in self.path:
+            self.path, query = self.path.split("?", 1)
+        if self.path in ("/api/refresh-telegraf", "/api/full-update") and "stream=1" in query.split("&"):
+            if self.path == "/api/refresh-telegraf":
+                self._stream_command(REFRESH_CMD, 300, _telegraf_listing)
+            else:
+                self._stream_command(FULL_UPDATE_CMD, 7200, _telegraf_listing)
             return
 
         if self.path not in (
@@ -533,17 +740,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(body.encode("utf-8", "replace"))
                 return
 
-            body = (result.stdout or "") + (result.stderr or "")
-            body += "\nCurrent /telegraf files:\n"
-            try:
-                files = sorted(
-                    p.name
-                    for p in pathlib.Path(os.path.join(PUBLIC_DIR, "telegraf")).glob("*")
-                    if p.is_file()
-                )
-                body += "\n".join(files) + ("\n" if files else "")
-            except Exception as exc:
-                body += f"<failed to list files: {exc}>\n"
+            body = (result.stdout or "") + (result.stderr or "") + _telegraf_listing()
 
             status = 200 if result.returncode == 0 else 500
             self.send_response(status)

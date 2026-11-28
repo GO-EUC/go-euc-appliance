@@ -22,6 +22,9 @@ It was written to verify the security hardening, the infrastructure collectors (
 | `checks/migrate_checks.sh` | client | Runs `go-euc-migrate <old>` on the new appliance. Checks every old point arrived (across orgs), hand-made dashboards were copied, preloaded ones weren't duplicated, the old appliance is unchanged, and a re-run is harmless. |
 | `checks/backup_restore_checks.sh` | client | Restores a `go-euc-backup.sh` archive from another appliance (`--with-grafana`). Checks every point arrived in the target's own org, collectors restored, Grafana login and data source after the DB restore, and that a second restore is harmless. |
 | `checks/maintenance_checks.sh` | client | Fetch latest Telegraf, **Run Full Appliance Update**, reboot, and every on-box check again. |
+| `checks/public_checks.sh` | client | Through the appliance's public host name (router forward or reverse proxy): certificate, logins, every service, `config.txt` and `:8086` not reachable, 20 MB upload not refused, WebSocket upgrade, and a write through the name that lands in this appliance's InfluxDB. Needs NAT loopback, or run it from outside. |
+| `checks/public_address_checks.sh` | appliance (root) | The address handed to clients for each source: the public host name override (CLI and landing page API, with and without a port, alternative ports, invalid values refused), a simulated Let's Encrypt certificate (the appliance's own certificate in a fake certbot lineage, a test domain, the real deploy hook), and both together. Checks Grafana's URL, the Telegraf configs (URL and TLS verification) and the Proxmox Metric Server settings, then restores everything. |
+| `checks/ports_checks.sh` | client | Switches the web ports to the alternative 8080/4443 through the landing page API, checks every route, the redirect, the old port closed, Telegraf configs, `config.txt`, `config.env`, Compose and `go-euc-status`; switches back to 80/443 with `go-euc-set-ports` and checks again. |
 
 Every check prints `PASS`, `FAIL` or `INFO`, and nothing prints passwords or tokens. Secrets are read from files and handed to `curl` through temporary config files, so they never appear on the command line.
 
@@ -68,8 +71,11 @@ testing/nutanix/wait_for_provisioning.sh "$IP"
 # 3. Checks
 $SSH "sudo EXPECTED_IP=$IP EXPECTED_HOST=$VM bash -s" < testing/checks/remote_checks.sh
 $SSH 'sudo bash -s' < testing/checks/wizard_check.sh
+$SSH 'sudo bash -s' < testing/checks/public_address_checks.sh
 testing/checks/http_checks.sh "$IP" 403     # 403: client NOT on the appliance subnet; use 200 if it is
 testing/checks/collector_checks.sh "$IP"
+testing/checks/ports_checks.sh "$IP"          # standard -> alternative (8080/4443) -> standard
+testing/checks/public_checks.sh goeuc.example.com "$IP"   # only when a public name points at the appliance
 testing/checks/maintenance_checks.sh "$IP" "$VM"   # long: full update upgrades Ubuntu packages, then reboots
 
 # Moving data: back up a source appliance, restore it onto this one
@@ -183,3 +189,62 @@ Open items:
 - ~~Dashboard bundles differ~~: resolved for v2.0. *Troubleshooting* was added to the repo's `Dashboards.zip` (data source placeholder resolved). All 7 dashboards were verified to provision on the final build with no errors.
 - **Switching from appliances built before November 2026** (InfluxDB on `http://<old>:8086`, token in the old `config.txt`'s Telegraf section) is implemented but not yet tested on a real old appliance.
 - Not covered by this environment: the manual checks above (real console wizard, browser walkthrough, `config.txt` from the appliance subnet, Windows client, real vCenter / Proxmox VE, Proxmox Metric Server push, Let's Encrypt).
+
+### 2026-11-25 run 5: build `20261125-225247-9566c857` (commit `9566c85`): passed
+
+Web ports option, `/api/v2` route, and access through a public host name. Fresh VM #6 (`.130`). The public name pointed at a reverse proxy (Nginx Proxy Manager style: one host name to `https://<appliance>:443`, the proxy holds the Let's Encrypt certificate), on a different subnet from the appliance.
+
+| Suite | Result |
+|-------|--------|
+| `remote_checks.sh` | 90 passed, 0 failed (incl. a write through `/api/v2` on the appliance) |
+| `wizard_check.sh` | 8 passed, 0 failed |
+| `http_checks.sh` | 58 passed, 0 failed |
+| `ports_checks.sh` | 49 passed, 0 failed (standard → alternative through the landing page API → standard with `go-euc-set-ports`) |
+| `collector_checks.sh` | 18 passed, 0 failed |
+| `public_checks.sh <public-name> <ip>` | 24 passed, 0 failed (Let's Encrypt certificate on the proxy, logins, all services, `config.txt` 403, `:8086` closed, 20 MB write not refused, WebSocket reaches Portainer, writes via `/influx` and `/api/v2` land in this appliance) |
+
+Found during development, before this build: `go-euc-set-ports` didn't update `HTTPPort`, `HTTPSPort` and the Proxmox Metric Server `Port` inside `config.txt` (found with a hot-patched run-4 appliance; fixed).
+
+Open items:
+- Grafana's own URL is `http://localhost/grafana/` (`GF_SERVER_ROOT_URL` with the default domain). Navigation uses relative paths and works everywhere, but links Grafana generates (*Share → Copy link*, alert notifications) show `localhost`. **Fixed afterwards** (`go-euc-grafana-url.sh`): with an active Let's Encrypt certificate or a public host name (`go-euc-set-hostname`), Grafana uses that name. With the scripts hot-patched on this appliance, `public_address_checks.sh` passed 66/66, and on-box 90/90, HTTP 58/58, ports 49/49 and public 24/24 again afterwards. With the real public name set, Grafana served `appUrl` `https://<public-name>/grafana/` through the proxy.
+- The landing page's InfluxDB tile links to `:8086`, which isn't reachable through a public name or reverse proxy. Expected and documented; the InfluxDB API works through `/influx` and `/api/v2`.
+
+### 2026-11-26 run 6: build `20261125-233602-2d50183f` (commit `2d50183`): passed
+
+Public host name override, one-to-one alternative ports, Grafana's URL from the public address, and the GO-EUC-branded landing page. Fresh VM #7 (`.130`), behind the same reverse proxy as run 5.
+
+| Suite | Result |
+|-------|--------|
+| `remote_checks.sh` | 90 passed, 0 failed |
+| `wizard_check.sh` | 8 passed, 0 failed |
+| `public_address_checks.sh` | 66 passed, 0 failed (host name override via CLI and API, with and without a port, alternative ports, invalid values refused; simulated Let's Encrypt with the real deploy hook; both together; restored) |
+| `http_checks.sh` | 59 passed, 0 failed, both before and after setting the public host name |
+| `ports_checks.sh` | 49 passed, 0 failed |
+| `collector_checks.sh` | 18 passed, 0 failed |
+| `public_checks.sh <public-name> <ip>` | 24 passed, 0 failed, with the public host name set; Grafana served `appUrl` `https://<public-name>/grafana/` |
+
+The branded landing page, its logo and favicon (`/assets/`, behind the appliance login) were served through the public name. One SSH session hung before the first suite started; the suites were re-run with `ServerAliveInterval` and a time limit, and all passed.
+
+### 2026-11-28 run 7: build `20261128-211658-f7b65b3b` (commit `f7b65b3`): passed, released as v3.0
+
+The Testing section (benchmarkle), the Research Builder with Ask Claude, the Activity panel and the run readiness checks. Fresh VM #8 (`.132`), provisioned in under 3 minutes.
+
+| Suite | Result |
+|-------|--------|
+| `remote_checks.sh` | 90 passed, 0 failed |
+| `wizard_check.sh` | 8 passed, 0 failed |
+| `public_address_checks.sh` | 66 passed, 0 failed |
+| `http_checks.sh` | 63 passed, 0 failed (new: `/builder/` needs the login and is the Research Builder; the landing page starts with `<!doctype html>`) |
+| `collector_checks.sh` | 18 passed, 0 failed |
+| `ports_checks.sh` | 49 passed, 0 failed |
+| `maintenance_checks.sh` | 10 passed, 0 failed; on-box checks after the full update and reboot: 90 passed, 0 failed |
+| Test tools installed at first boot | PowerShell 7.7.0, Azure CLI 2.93.0, GitHub CLI 2.106.0, Anthropic SDK 1.17.0 in `/opt/go-euc/python`; `go-euc-benchmarkle status` answers |
+
+`public_checks.sh` wasn't run: VM #8 has no public host name. The benchmarkle features need a member's GitHub token, Azure sign-in and Anthropic key, so they were tested on the appliance behind the public name (VM #7, updated with these changes):
+
+- Environment setup, Azure device sign-in and `Setup.ps1`, validate-only and real research runs, followed job by job in the Activity panel.
+- A real run is refused while the environment lacks a required secret or variable.
+- Research Builder: the 24 catalogue templates parsed (the 23 with a file pass the builder's rules and the schema); the Azure check (images, VM sizes, quota, ephemeral fit; about 7 s, then 2 s from the day-long cache); Ask Claude designed a valid research in 23 s (about $0.17) without needing a repair.
+- A research submitted from the builder as GO-EUC/benchmarkle PR #3, updated once from the builder, then merged; the builder picked up the merge and moved the draft on.
+
+The CI build first failed at its Azure sign-in after the repository was renamed to GO-EUC/go-euc-appliance: GitHub now presents an OIDC subject with the owner and repository IDs (`repo:GO-EUC@<id>/go-euc-appliance@<id>:...`). Two federated credentials with the new subjects were added to the upload app; the build then passed.

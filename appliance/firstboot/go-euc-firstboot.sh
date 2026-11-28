@@ -297,12 +297,17 @@ publish_final_summary() {
   if [[ -z "${host_ip}" ]]; then
     host_ip="<unknown>"
   fi
+  # Web server port (go-euc-set-ports: standard 443, alternative 4443).
+  local https_base="https://${host_ip}"
+  if [[ "${APPLIANCE_HTTPS_PORT:-443}" != "443" ]]; then
+    https_base="${https_base}:${APPLIANCE_HTTPS_PORT}"
+  fi
 
   cat > "${SUMMARY_FILE}" <<EOF
 ============================================================
 GO-EUC APPLIANCE SETUP COMPLETE
 ============================================================
-Appliance Login (also the web page login for https://${host_ip}/)
+Appliance Login (also the web page login for ${https_base}/)
   Username: ${APPLIANCE_LOGIN_USER_RESOLVED}
   Password: ${APPLIANCE_LOGIN_PASSWORD_RESOLVED}
 
@@ -311,15 +316,15 @@ Break Glass
   Password: ${BREAK_GLASS_PASSWORD_RESOLVED}
 
 Portainer
-  URL:      https://${host_ip}/portainer/
+  URL:      ${https_base}/portainer/
   Username: ${saved_portainer_user}
   Password: ${saved_portainer_password}
 
 GO-EUC Web
-  URL:      https://${host_ip}/goeucweb/
+  URL:      ${https_base}/goeucweb/
 
 InfluxDB
-  URL:      https://${host_ip}:8086/  (API also at https://${host_ip}/influx)
+  URL:      https://${host_ip}:8086/  (API also at ${https_base}/influx)
   Username: ${saved_influx_user}
   Password: ${saved_influx_password}
   Org:      ${saved_influx_org}
@@ -328,7 +333,7 @@ InfluxDB
   Proxmox Metric Server write-only token (Proxmox bucket): ${saved_proxmox_token}
 
 Grafana
-  URL:      https://${host_ip}/grafana/
+  URL:      ${https_base}/grafana/
   Username: ${saved_grafana_user}
   Password: ${saved_grafana_password}
 
@@ -361,17 +366,19 @@ GeneratedUTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 ApplianceIP=${host_ip}
 
 ServiceEndpoints
-HTTPSBase=https://${host_ip}
+HTTPSBase=${https_base}
 RelativeGrafana=/grafana/
 RelativeInflux=/influx/
 RelativePortainer=/portainer/
 RelativeGoeucWeb=/goeucweb/
-GrafanaURL=https://${host_ip}/grafana/
+GrafanaURL=${https_base}/grafana/
 InfluxURL=https://${host_ip}:8086/
-InfluxApiURL=https://${host_ip}/influx
-PortainerURL=https://${host_ip}/portainer/
-GoeucWebURL=https://${host_ip}/goeucweb/
+InfluxApiURL=${https_base}/influx
+PortainerURL=${https_base}/portainer/
+GoeucWebURL=${https_base}/goeucweb/
 PortainerDirectURL=https://${host_ip}:9443
+HTTPPort=${APPLIANCE_HTTP_PORT:-80}
+HTTPSPort=${APPLIANCE_HTTPS_PORT:-443}
 PortainerPort=9443
 InfluxPort=8086
 GoeucWebContainerPort=80
@@ -400,7 +407,7 @@ Password=${saved_grafana_password}
 
 Telegraf
 PackageFolder=${TELEGRAF_PUBLIC_DIR}
-InfluxURL=https://${host_ip}/influx
+InfluxURL=${https_base}/influx
 InfluxOrg=${saved_influx_org}
 InfluxBucket=Performance
 InfluxToken=${saved_telegraf_token}
@@ -408,7 +415,7 @@ InfluxTokenScope=write-only (Performance bucket)
 
 ProxmoxMetricServer
 Server=${host_ip}
-Port=443
+Port=${APPLIANCE_HTTPS_PORT:-443}
 Protocol=https
 ApiPathPrefix=/influx
 Organization=${saved_influx_org}
@@ -416,6 +423,10 @@ Bucket=Proxmox
 Token=${saved_proxmox_token}
 TokenScope=write-only (Proxmox bucket)
 EOF
+  # Anthropic API key (landing page > Testing), when one was saved.
+  if [[ -n "${SAVED_ANTHROPIC_API_KEY:-}" ]]; then
+    printf '\nAnthropic\nApiKey=%s\n' "${SAVED_ANTHROPIC_API_KEY}" >> "${PUBLIC_CONFIG_FILE}"
+  fi
   # Contains every appliance credential: readable by root and the nginx container's workers only.
   chown "root:${NGINX_CONTAINER_GID}" "${PUBLIC_CONFIG_FILE}"
   chmod 640 "${PUBLIC_CONFIG_FILE}"
@@ -862,6 +873,8 @@ EOF
   chmod 755 "${NGINX_CERT_SETUP_SCRIPT}"
 
   cat > "${NGINX_CONF_DIR}/default.conf" <<'EOF'
+# The HTTP -> HTTPS redirect below includes the HTTPS port when it is not 443; it is rewritten
+# by go-euc-set-ports (landing page: Maintenance > Web ports).
 # InfluxDB UI and API on InfluxDB's usual port, over TLS. Its web UI only works at the root
 # of a host:port (it loads /<hash>.js and calls /api/v2), so it cannot live under /influx/.
 server {
@@ -933,6 +946,18 @@ server {
   # InfluxDB API under /influx (Telegraf clients, Proxmox Metric Server "API Path Prefix").
   # InfluxDB has no base-path option, so the prefix is stripped here (trailing slash on
   # proxy_pass). The web UI is on https://<appliance>:8086/ instead.
+  # InfluxDB API at the root of 443 as well (/api/v2/...), for clients that need InfluxDB at a
+  # plain https://host address (e.g. benchmarkle, OBUX). More specific than /api/ below, which is
+  # the appliance's own API. Token-protected, like /influx/.
+  location /api/v2/ {
+    client_max_body_size 32m;
+    proxy_pass http://influxdb:8086;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+
   location /influx/ {
     # Telegraf batches and Proxmox Metric Server pushes (default max body 25 MB) exceed nginx's 1 MB default.
     client_max_body_size 32m;
@@ -1016,6 +1041,17 @@ server {
 }
 EOF
 
+  # GO-EUC branding (logo, favicon) for the landing page.
+  mkdir -p "${PUBLIC_DIR}/assets"
+  cp -f /opt/go-euc-installer/web/assets/* "${PUBLIC_DIR}/assets/" 2>/dev/null || true
+  chmod 755 "${PUBLIC_DIR}/assets"; chmod 644 "${PUBLIC_DIR}/assets/"* 2>/dev/null || true
+  # Research Builder (Testing > Design a research): a static page behind the appliance login.
+  if [[ -d /opt/go-euc-installer/web/builder ]]; then
+    mkdir -p "${PUBLIC_DIR}/builder"
+    cp -f /opt/go-euc-installer/web/builder/* "${PUBLIC_DIR}/builder/"
+    chmod 755 "${PUBLIC_DIR}/builder"; chmod 644 "${PUBLIC_DIR}/builder/"*
+  fi
+
   cat > "${PUBLIC_INDEX_FILE}" <<'EOF'
 <!doctype html>
 <html lang="en">
@@ -1023,60 +1059,160 @@ EOF
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GO-EUC Appliance</title>
+  <link rel="icon" type="image/x-icon" sizes="32x32" href="/assets/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;900&display=swap" rel="stylesheet">
   <style>
-    :root { --border: #d0d7de; --muted: #57606a; --bg: #f6f8fa; --accent: #0969da; --text: #1f2328; }
+    /* GO-EUC website look (go-euc.com): dark background, lime accent, Inter. */
+    :root {
+      --bg: #0f0e15; --bg-deep: #09080f; --panel: #17151e; --accent: #b8ec4e; --accent-hover: #c4f066;
+      --text: #eee; --muted: #aaa; --line: rgba(255,255,255,.1); --danger: #ff8182;
+      --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", sans-serif;
+    }
     * { box-sizing: border-box; }
-    body { font-family: -apple-system, "Segoe UI", Arial, sans-serif; margin: 0; background: var(--bg); color: var(--text); line-height: 1.45; }
-    header { background: #fff; border-bottom: 1px solid var(--border); padding: 1rem 2rem; }
-    header h1 { margin: 0; font-size: 1.5rem; }
-    header p { margin: 0.2rem 0 0.6rem; color: var(--muted); }
-    nav a { color: var(--accent); text-decoration: none; margin-right: 1rem; font-size: 0.95rem; }
-    nav a:hover { text-decoration: underline; }
-    main { max-width: 1200px; margin: 0 auto; padding: 0.5rem 2rem 3rem; }
-    section { margin-top: 1.75rem; scroll-margin-top: 1rem; }
-    section > h2 { font-size: 1.15rem; margin: 0 0 0.2rem; }
-    section > p.lead { color: var(--muted); margin: 0 0 0.75rem; max-width: 900px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 1rem; }
+    body { font-family: var(--font); font-size: 16px; line-height: 1.6; margin: 0; background: var(--bg); color: var(--text);
+           -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+    a { color: var(--text); text-decoration: none; transition: all .2s; }
+    a:hover { color: var(--accent); }
+    p a, .hint a, td a { border-bottom: 2px solid rgba(184,236,78,.45); }
+    p a:hover, .hint a:hover { border-color: var(--accent); color: var(--text); }
+    code { font-size: .88em; padding: .1em .35em; border-radius: 4px; background: rgba(255,255,255,.08); color: #f5f5f5; }
+
+    .top { background: linear-gradient(180deg, var(--bg-deep) 0%, var(--bg) 100%); }
+    header { color: #fff; }
+    .header__inner { max-width: 1340px; margin: 0 auto; padding: 40px 20px 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+    .logo { display: flex; align-items: center; gap: 14px; }
+    .logo img { max-height: 40px; display: block; }
+    .logo span { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted);
+                 padding: 4px 10px; border: 2px solid rgba(255,255,255,.2); border-radius: 24px; }
+    nav a { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-left: 40px; }
+    nav a:first-child { margin-left: 0; }
+    .hero { max-width: 1340px; margin: 0 auto; padding: 72px 20px 40px; }
+    .hero h1 { font-size: 48px; line-height: 1.05; font-weight: 900; letter-spacing: -1.5px; color: #fff; margin: 0 0 12px; }
+    .hero p { font-size: 18px; color: var(--muted); margin: 0; max-width: 760px; }
+
+    main { max-width: 1340px; margin: 0 auto; padding: 0 20px 48px; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; }
+    .content > section:first-child { margin-top: 16px; }
+    section { margin-top: 56px; scroll-margin-top: 1rem; }
+    section > h2 { position: relative; display: inline-block; padding-left: 8px; margin: 0 0 24px; font-size: 24px; line-height: 1; font-weight: 900; letter-spacing: -0.5px; color: #fff; z-index: 0; }
+    section > h2::after { content: ""; position: absolute; left: 0; top: 50%; z-index: -1; transform: translateY(-50%); width: 106px; height: 38px;
+                          border-radius: 4px 0 0 4px; background: linear-gradient(90deg, #b8ec4e -5.19%, rgba(15,14,21,0) 100%); }
+    section > p.lead { color: var(--muted); margin: -8px 0 20px; max-width: 900px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 24px; }
     .grid.wide { grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); }
-    .card { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
-    .card h3 { margin: 0 0 0.35rem; font-size: 1.05rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-    .card p { margin: 0.25rem 0; }
-    a.tile { display: block; text-decoration: none; color: inherit; }
-    a.tile:hover { border-color: var(--accent); }
-    a.tile .go { color: var(--accent); font-weight: 600; }
-    label { display: block; font-weight: 600; margin: 0.55rem 0 0.2rem; }
-    label.check { font-weight: normal; display: flex; gap: 0.45rem; align-items: center; }
-    input[type=text], input[type=email], input[type=password] { width: 100%; padding: 0.45rem 0.55rem; font-size: 1rem; border: 1px solid var(--border); border-radius: 6px; }
-    button { padding: 0.5rem 0.9rem; font-size: 0.95rem; cursor: pointer; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); margin: 0.6rem 0.4rem 0 0; }
-    button.primary { background: #1f883d; color: #fff; border-color: #1a7f37; }
-    button:disabled { opacity: 0.6; cursor: wait; }
-    .hint { color: var(--muted); font-size: 0.9rem; margin-top: 0.5rem; }
-    .badge { font-size: 0.78rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
-    .badge.ok { background: #dafbe1; border-color: #4ac26b; color: #116329; }
-    .badge.err { background: #ffebe9; border-color: #ff8182; color: #a40e26; }
-    pre { background: #0d1117; color: #e6edf3; padding: 1rem; border-radius: 8px; white-space: pre-wrap; max-height: 460px; overflow: auto; margin: 0.5rem 0 0; }
-    pre.cmd { background: var(--bg); color: var(--text); border: 1px solid var(--border); font-size: 0.82rem; padding: 0.6rem; word-break: break-all; }
-    details { margin-top: 0.9rem; border-top: 1px solid var(--border); padding-top: 0.6rem; }
-    summary { cursor: pointer; font-weight: 600; }
-    table.kv { border-collapse: collapse; font-size: 0.88rem; margin-top: 0.4rem; width: 100%; }
-    table.kv td { border-top: 1px solid var(--border); padding: 0.25rem 0.4rem; vertical-align: top; word-break: break-all; }
+    .card { background: var(--panel); border-radius: 16px; padding: 24px; box-shadow: 0 5px 10px 0 rgba(0,0,0,.5); }
+    .card h3 { margin: 0 0 8px; font-size: 20px; line-height: 1.2; font-weight: 900; letter-spacing: -0.5px; color: #fff; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .card p { margin: .35rem 0; color: #ddd; }
+    a.tile { display: block; color: inherit; border: 2px solid transparent; transition: transform .2s ease, border-color .2s ease; }
+    a.tile:hover { transform: translateY(-5px); border-color: var(--accent); color: inherit; }
+    a.tile p { color: var(--muted); font-size: 14px; }
+    a.tile .go { display: inline-block; margin-top: 10px; color: var(--accent); font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
+
+    label { display: block; font-weight: 700; font-size: 14px; margin: 14px 0 6px; color: #fff; }
+    label.check { font-weight: 500; display: flex; gap: .55rem; align-items: center; color: var(--text); }
+    input[type=radio], input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+    input[type=text], input[type=email], input[type=password] { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500;
+      color: var(--text); background: var(--bg-deep); border: 2px solid transparent; border-radius: 8px; outline: none; transition: border-color .2s ease-in-out; }
+    select { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500; color: var(--text);
+             background: var(--bg-deep); border: 2px solid transparent; border-radius: 8px; outline: none; }
+    select:focus { border-color: var(--accent); }
+    input::placeholder { color: #777; }
+    input:focus { border-color: var(--accent); }
+    button { font-family: var(--font); padding: 14px 24px; font-size: 14px; font-weight: 700; line-height: 1; cursor: pointer; border: none; border-radius: 8px;
+             color: #fff; background: var(--bg-deep); margin: 16px 8px 0 0; transition: all .2s; }
+    button:hover { color: var(--bg-deep); background: var(--accent); }
+    button.primary { color: var(--bg-deep); background: var(--accent); }
+    button.primary:hover { background: var(--accent-hover); }
+    button:disabled { opacity: .5; cursor: wait; }
+    .hint { color: var(--muted); font-size: 13px; line-height: 1.5; margin-top: 12px; }
+    .badge { font-size: 12px; line-height: 1; font-weight: 700; padding: 5px 10px; border-radius: 24px; border: 2px solid rgba(255,255,255,.2); color: var(--muted); }
+    .badge.ok { border-color: var(--accent); color: var(--accent); }
+    .badge.err { border-color: var(--danger); color: var(--danger); }
+    pre { background: var(--bg-deep); color: #e6edf3; padding: 20px; border-radius: 16px; white-space: pre-wrap; max-height: 460px; overflow: auto; margin: 12px 0 0; font-size: 13px; }
+    pre.cmd { font-size: 12px; padding: 12px; border-radius: 8px; word-break: break-all; }
+    details { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
+    summary { cursor: pointer; font-weight: 700; color: #fff; }
+    summary:hover { color: var(--accent); }
+    table.kv { border-collapse: collapse; font-size: 13px; margin-top: 8px; width: 100%; }
+    table.kv td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; word-break: break-all; }
     table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 1%; }
+
+    /* Activity: a panel on the right (below the page on narrow screens), newest action first. */
+    aside#activity { background: var(--panel); border-radius: 16px; padding: 20px; box-shadow: 0 5px 10px 0 rgba(0,0,0,.5);
+                     display: flex; flex-direction: column; min-height: 0; margin-top: 56px; scroll-margin-top: 1rem; }
+    .act-head { display: flex; align-items: center; gap: 10px; }
+    .act-head h2 { margin: 0; flex: 1; font-size: 20px; font-weight: 900; letter-spacing: -0.5px; color: #fff; }
+    button.small { padding: 8px 12px; margin: 0; font-size: 12px; }
+    #activityLog { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; overflow-y: auto; min-height: 0; max-height: 75vh; }
+    .act { background: var(--bg-deep); border-radius: 12px; padding: 12px 14px; border-left: 3px solid rgba(255,255,255,.2); }
+    .act.running, .act.ok { border-left-color: var(--accent); }
+    .act.err { border-left-color: var(--danger); }
+    .act__head { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-weight: 700; font-size: 14px; color: #fff; }
+    .act__title { flex: 1; min-width: 0; word-break: break-word; }
+    .act__time { color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .act__icon { width: 14px; height: 14px; flex: none; margin-top: 2px; display: grid; place-items: center; font-size: 13px; line-height: 1; }
+    .act.running .act__icon { border-radius: 50%; border: 2px solid rgba(184,236,78,.25); border-top-color: var(--accent); animation: act-spin .8s linear infinite; }
+    .act.ok .act__icon { color: var(--accent); }
+    .act.err .act__icon { color: var(--danger); }
+    .act__status { font-size: 13px; color: var(--muted); margin-top: 6px; word-break: break-word; }
+    .act__status code { font-size: 1.3em; color: #fff; }
+    .act__bar { height: 3px; border-radius: 2px; margin-top: 8px; background: rgba(255,255,255,.08); overflow: hidden; display: none; }
+    .act__bar span { display: block; height: 100%; width: 40%; background: var(--accent); border-radius: 2px; animation: act-slide 1.4s ease-in-out infinite; }
+    .act__bar.det span { animation: none; transition: width .4s ease; }
+    .act.running .act__bar { display: block; }
+    .act pre { max-height: 320px; margin: 8px 0 0; padding: 10px; border-radius: 8px; font-size: 12px; background: #000; }
+    .act ul.jobs { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12px; }
+    .act ul.jobs li { display: flex; gap: 6px; padding: 3px 0; border-top: 1px solid var(--line); }
+    .act ul.jobs li span:last-child { color: var(--muted); margin-left: auto; text-align: right; }
+    .act.collapsed pre, .act.collapsed ul.jobs { display: none; }
+    @keyframes act-spin { to { transform: rotate(360deg); } }
+    @keyframes act-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+    /* Wide screens: the panel is fixed to the right edge, full height; the page makes room for it. */
+    @media (min-width: 1180px) {
+      body { padding-right: 420px; }
+      nav a[href="#activity"] { display: none; }
+      aside#activity { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; margin: 0; border-radius: 0;
+                       box-shadow: -5px 0 15px 0 rgba(0,0,0,.5); z-index: 10; padding: 24px 20px; }
+      #activityLog { max-height: none; flex: 1; }
+    }
+    footer { border-top: 2px solid var(--bg-deep); margin-top: 64px; }
+    footer .footer__inner { max-width: 1340px; margin: 0 auto; padding: 32px 20px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+                            color: var(--muted); font-size: 13px; }
+    @media (max-width: 760px) {
+      nav a { margin: 0 16px 0 0; }
+      .hero h1 { font-size: 32px; }
+      .grid.wide { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
+  <div class="top">
   <header>
+    <div class="header__inner">
+      <a class="logo" href="/" title="GO-EUC Appliance">
+        <img src="/assets/goeuc-logo-white.png" alt="GO-EUC">
+        <span>Appliance</span>
+      </a>
+      <nav>
+        <a href="#services">Services</a>
+        <a href="#collectors">Collectors</a>
+        <a href="#telegraf">Telegraf</a>
+        <a href="#testing">Testing</a>
+        <a href="#maintenance">Maintenance</a>
+        <a href="#certificates">Certificates</a>
+        <a href="#activity">Activity</a>
+      </nav>
+    </div>
+  </header>
+  <div class="hero">
     <h1>GO-EUC Appliance</h1>
     <p>Performance monitoring for EUC testing: InfluxDB, Grafana and Telegraf collectors.</p>
-    <nav>
-      <a href="#services">Services</a>
-      <a href="#collectors">Infrastructure collectors</a>
-      <a href="#telegraf">Telegraf for Windows</a>
-      <a href="#maintenance">Maintenance</a>
-      <a href="#certificates">Certificates</a>
-      <a href="#activity">Activity</a>
-    </nav>
-  </header>
-  <main>
+  </div>
+  </div>
+  <main class="layout">
+    <div class="content">
     <section id="services">
       <h2>Services</h2>
       <div class="grid">
@@ -1191,12 +1327,130 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       </div>
     </section>
 
+    <section id="testing">
+      <h2>Testing</h2>
+      <p class="lead">Run GO-EUC research with <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a>: short-lived Windows VMs in your Azure subscription run the OBUX benchmark, and the results land in this appliance's InfluxDB. GitHub Actions does the work; this appliance sets up your environment and starts the runs. It must be reachable from the internet with a trusted certificate (see <em>Public host name</em> and <em>Certificates</em>). <span id="bmTools"></span></p>
+      <div class="grid wide">
+        <div class="card">
+          <h3>Anthropic API key <span id="anthropicBadge" class="badge">checking...</span></h3>
+          <p>Used by the analysis after each research (conclusion and website charts) as the <code>ANTHROPIC_API_KEY</code> secret of your environment. Stored on the appliance and listed in <code>config.txt</code>.</p>
+          <form id="anthropicForm">
+            <label for="anthropicKey">API key</label>
+            <input id="anthropicKey" name="key" type="password" autocomplete="off" placeholder="sk-ant-...">
+            <button class="primary" type="submit">Save key</button>
+            <button id="anthropicClearBtn" type="button">Remove</button>
+          </form>
+        </div>
+        <div class="card">
+          <h3>GitHub access <span id="githubBadge" class="badge">checking...</span></h3>
+          <p>A token that lets the appliance create your environment and start workflows in <code id="bmRepo">GO-EUC/benchmarkle</code>. Stored root-only on the appliance.</p>
+          <form id="githubForm">
+            <label for="githubToken">Fine-grained personal access token</label>
+            <input id="githubToken" name="token" type="password" autocomplete="off" placeholder="github_pat_...">
+            <button class="primary" type="submit">Save token</button>
+            <button id="githubClearBtn" type="button">Remove</button>
+          </form>
+          <details>
+            <summary>Create the token</summary>
+            <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">New fine-grained token</a>: resource owner <strong>GO-EUC</strong>, repository access <strong>Only select repositories &rarr; benchmarkle</strong>, and these repository permissions:</p>
+            <table class="kv">
+              <tr><td>Actions</td><td>Read and write (start runs)</td></tr>
+              <tr><td>Administration</td><td>Read and write (create the environment)</td></tr>
+              <tr><td>Contents</td><td>Read and write (research files; the Research Builder's branches)</td></tr>
+              <tr><td>Environments</td><td>Read and write (environment secrets and variables)</td></tr>
+              <tr><td>Pull requests</td><td>Read and write (the Research Builder opens and updates pull requests)</td></tr>
+              <tr><td>Secrets / Variables</td><td>Read and write</td></tr>
+            </table>
+            <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
+          </details>
+        </div>
+        <div class="card">
+          <h3>1. Your environment <span id="envBadge" class="badge">not set up</span></h3>
+          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>), a token for its Tests, Performance and OBUX buckets, and the Anthropic key. Run it again after changing the key or the public host name.</p>
+          <form id="envForm">
+            <label for="bmName">Your full name</label>
+            <input id="bmName" name="name" type="text" placeholder="Jane Doe">
+            <label for="bmObuxEmail">OBUX contact email (optional)</label>
+            <input id="bmObuxEmail" name="obux_email" type="email" placeholder="you@example.com">
+            <button class="primary" type="submit">Set up environment</button>
+          </form>
+          <div class="hint" id="envInfo"></div>
+        </div>
+        <div class="card">
+          <h3>2. Azure <span id="azureBadge" class="badge">checking...</span></h3>
+          <p>Signs in to Azure here, then runs benchmarkle's <code>Setup.ps1</code>: Terraform state storage, a managed identity that GitHub uses for your runs, its roles, and the Azure variables of your environment. Needs Owner (or User Access Administrator) on the subscription.</p>
+          <div id="azureSignIn">
+            <label for="azTenant">Tenant (optional: ID or domain)</label>
+            <input id="azTenant" type="text" placeholder="contoso.onmicrosoft.com">
+            <button id="azLoginBtn" type="button">Sign in to Azure</button>
+            <button id="azCancelBtn" type="button">Cancel</button>
+          </div>
+          <div id="azDevice" class="hint" hidden></div>
+          <div id="azureSetup" hidden>
+            <label for="azSubscription">Subscription</label>
+            <select id="azSubscription"></select>
+            <label for="azLocation">Region for the state storage and identity</label>
+            <input id="azLocation" type="text" value="westeurope">
+            <button id="azSetupBtn" class="primary" type="button">Run Setup.ps1</button>
+          </div>
+          <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity.</p>
+        </div>
+        <div class="card">
+          <h3>3. Run a research</h3>
+          <p>Starts the Research workflow in your environment. Every scenario is deployed, benchmarked and destroyed; results appear in Grafana. <strong>A real run creates Azure VMs and costs money.</strong></p>
+          <p class="hint" id="bmDocs">Writing a research of your own (a file in the repository's <code>research/</code> folder):
+            <a data-doc="docs/designing-a-research.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/designing-a-research.md" target="_blank" rel="noopener">Designing a research</a> &middot;
+            <a data-doc="docs/test-scenario-catalogue.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/test-scenario-catalogue.md" target="_blank" rel="noopener">Test scenario catalogue</a> (an example of every test type) &middot;
+            <a data-doc="docs/framework-limits.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/framework-limits.md" target="_blank" rel="noopener">Framework limits</a></p>
+          <button id="bmBuilderBtn" type="button">Design a research&hellip;</button>
+          <p class="hint">Opens the Research Builder: a guided design based on these guides, checked against Azure, submitted as a pull request for a maintainer to approve.</p>
+          <label for="bmResearch">Research</label>
+          <select id="bmResearch"><option value="">(add GitHub access first)</option></select>
+          <div class="hint" id="bmResearchInfo"></div>
+          <div class="hint" id="bmAzureInfo" style="color:#f0b429"></div>
+          <label class="check"><input type="checkbox" id="bmValidateOnly" checked> Validate only (no Azure resources, no cost)</label>
+          <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards (statistics, and with the Anthropic key a conclusion and charts)</label>
+          <button id="bmRunBtn" class="primary" type="button">Start</button>
+          <details open>
+            <summary>Recent runs <a href="#" id="bmRunsRefresh" style="font-weight:500;margin-left:8px">refresh</a></summary>
+            <table class="kv" id="bmRuns"></table>
+          </details>
+          <details open id="bmPrsBox" hidden>
+            <summary>Your research pull requests</summary>
+            <p class="hint">A new or changed research needs a maintainer's approval; once merged it appears in the list above.</p>
+            <table class="kv" id="bmPrs"></table>
+          </details>
+        </div>
+      </div>
+    </section>
+
     <section id="maintenance">
       <h2>Maintenance</h2>
+      <div class="grid wide">
       <div class="card">
         <h3>Full appliance update</h3>
         <p>Updates Ubuntu packages, refreshes the pinned container images (InfluxDB, Grafana, Portainer, GO-EUC Web, nginx and any enabled collectors), reloads the dashboard bundle, refreshes the Telegraf package and configs, and updates the local-subnet access list. This can take a while.</p>
         <button id="fullUpdateBtn" type="button">Run Full Appliance Update</button>
+      </div>
+      <div class="card" id="hostnameCard">
+        <h3>Public host name <span id="hostnameBadge" class="badge">checking...</span></h3>
+        <p>The name clients use to reach this appliance, for example a DNS name or a reverse proxy in front of it. It is used in the Telegraf downloads, the Proxmox Metric Server settings and Grafana's share and alert links. Leave it empty to use the Let's Encrypt domain (once its certificate is active) or the IP address.</p>
+        <form id="hostnameForm">
+          <label for="publicHostname">Host name (optionally <code>:port</code>)</label>
+          <input id="publicHostname" name="hostname" type="text" placeholder="goeuc.example.com">
+          <button class="primary" type="submit">Save host name</button>
+          <button id="hostnameClearBtn" type="button">Clear</button>
+        </form>
+        <div class="hint">Currently given to clients: <code id="hostnameBase">...</code>. Without a port, the appliance's web port is used (<code>:4443</code> on the alternative ports); add <code>:443</code> if a reverse proxy publishes it on 443. Telegraf already installed on Windows machines must get the new config.</div>
+      </div>
+      <div class="card" id="portsCard">
+        <h3>Web ports <span id="portsBadge" class="badge">checking...</span></h3>
+        <p>The ports this page, Grafana, Portainer and the InfluxDB API (<code>/influx</code>) are served on. Use the alternative ports when 80/443 are already in use, on this network or on your router's public address.</p>
+        <label class="check"><input type="radio" name="portProfile" value="standard"> Standard: HTTP 80, HTTPS 443</label>
+        <label class="check"><input type="radio" name="portProfile" value="alternative"> Alternative: HTTP 8080, HTTPS 4443</label>
+        <button id="portsBtn" type="button">Apply ports</button>
+        <div class="hint">The web server restarts and this page moves to the new address. Telegraf configs, <code>config.txt</code> and the Proxmox Metric Server settings follow automatically; Telegraf already installed on Windows machines must get the new config. Router port forwards must use the same ports (external 8080 and 4443 to the appliance's 8080 and 4443), and the appliance's public address becomes <code>https://&lt;name&gt;:4443/</code>. InfluxDB's own port 8086, Portainer 9443 and SSH 22 do not change.</div>
+      </div>
       </div>
     </section>
 
@@ -1223,52 +1477,163 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       </div>
     </section>
 
-    <section id="activity">
-      <h2>Activity</h2>
-      <p id="status" class="hint">Results of actions on this page appear here.</p>
-      <pre id="output">No actions run yet.</pre>
-    </section>
+    </div>
+    <aside id="activity" aria-live="polite">
+      <div class="act-head">
+        <h2>Activity</h2>
+        <span id="activityBadge" class="badge">idle</span>
+        <button id="activityClear" class="small" type="button" title="Remove finished entries">Clear</button>
+      </div>
+      <p id="activityEmpty" class="hint">What you do on this page appears here with its progress and output, newest first. Click an entry to fold its output.</p>
+      <div id="activityLog"></div>
+    </aside>
   </main>
   <script>
-    const status = document.getElementById('status');
-    const output = document.getElementById('output');
     // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
     document.getElementById('influxTile').href = `https://${location.hostname}:8086/`;
+    // Activity panel: one entry per action, newest first, with a timer, progress and output.
     const activity = document.getElementById('activity');
-
-    function setBusyState(disabled) {
-      document.querySelectorAll('button').forEach((button) => { button.disabled = disabled; });
+    const activityLog = document.getElementById('activityLog');
+    const wideLayout = window.matchMedia('(min-width: 1180px)');
+    const MAX_OUTPUT = 200000;
+    function fmtElapsed(ms) {
+      const s = Math.max(0, Math.floor(ms / 1000));
+      return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+    }
+    const act = {
+      entries: [],
+      add(title, quiet) {
+        const el = document.createElement('div');
+        el.className = 'act running';
+        el.innerHTML = '<div class="act__head"><span class="act__icon"></span><span class="act__title"></span><span class="act__time"></span></div>' +
+          '<div class="act__status"></div><div class="act__bar"><span></span></div><pre hidden></pre>';
+        el.querySelector('.act__title').textContent = title;
+        el.querySelector('.act__head').addEventListener('click', () => el.classList.toggle('collapsed'));
+        const out = el.querySelector('pre');
+        const e = {
+          el, out, running: true, start: Date.now(), clock: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          statusEl: el.querySelector('.act__status'), timeEl: el.querySelector('.act__time'), bar: el.querySelector('.act__bar'),
+          status(...parts) { this.statusEl.replaceChildren(...parts.filter((p) => p !== undefined && p !== null)); return this; },
+          output(text) {
+            text = text || '';
+            if (text.length > MAX_OUTPUT) text = '...\n' + text.slice(-MAX_OUTPUT);
+            const pinned = out.scrollHeight - out.scrollTop - out.clientHeight < 24;
+            out.hidden = !text;
+            if (out.textContent !== text) out.textContent = text;
+            if (pinned) out.scrollTop = out.scrollHeight;
+            return this;
+          },
+          progress(fraction) {
+            this.bar.classList.add('det');
+            this.bar.firstChild.style.width = `${Math.round(Math.min(1, Math.max(0.03, fraction)) * 100)}%`;
+          },
+          finish(ok, ...statusParts) {
+            if (!this.running) return;
+            this.running = false;
+            el.classList.remove('running');
+            el.classList.add(ok ? 'ok' : 'err');
+            el.querySelector('.act__icon').textContent = ok ? '✓' : '✕';
+            if (statusParts.length) this.status(...statusParts);
+            act.tick();
+            this.timeEl.textContent = `${this.clock} · ${fmtElapsed(Date.now() - this.start)}`;
+            act.count();
+          }
+        };
+        activityLog.prepend(el);
+        this.entries.unshift(e);
+        while (this.entries.length > 30) {
+          const i = this.entries.map((x) => x.running).lastIndexOf(false);
+          if (i < 0) break;
+          this.entries.splice(i, 1)[0].el.remove();
+        }
+        document.getElementById('activityEmpty').hidden = true;
+        if (!quiet && !wideLayout.matches) activity.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        this.tick(); this.count();
+        return e;
+      },
+      tick() { this.entries.filter((e) => e.running).forEach((e) => { e.timeEl.textContent = `${e.clock} · ${fmtElapsed(Date.now() - e.start)}`; }); },
+      count() {
+        const n = this.entries.filter((e) => e.running).length;
+        setBadge(document.getElementById('activityBadge'), n ? `${n} running` : 'idle', n ? 'ok' : '');
+      }
+    };
+    setInterval(() => act.tick(), 1000);
+    document.getElementById('activityClear').addEventListener('click', () => {
+      act.entries = act.entries.filter((e) => { if (!e.running) e.el.remove(); return e.running; });
+      document.getElementById('activityEmpty').hidden = act.entries.length > 0;
+    });
+    function lastLine(text) {
+      const lines = (text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+      return lines.length ? lines[lines.length - 1].slice(0, 200) : '';
+    }
+    function link(href, text) {
+      const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text; return a;
     }
 
-    // Run an API call, show its result in the Activity panel and return the parsed response.
-    async function runAction(startMessage, url, options, describe) {
+    function setBusyState(disabled) {
+      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear') button.disabled = disabled; });
+    }
+
+    // Run an API call as an Activity entry and return { res, payload, entry }. keepOpen: on success the
+    // entry stays running for the caller to follow (a background job or a research run).
+    async function runAction(startMessage, url, options, describe, keepOpen) {
+      const entry = act.add(startMessage.replace(/\.\.\.$/, ''));
+      entry.status('Working...');
       setBusyState(true);
-      status.textContent = startMessage;
-      output.textContent = '';
-      activity.scrollIntoView({ behavior: 'smooth', block: 'start' });
       try {
         const res = await fetch(url, Object.assign({ method: 'POST' }, options || {}));
         const isJson = (res.headers.get('Content-Type') || '').includes('application/json');
         const payload = isJson ? await res.json() : { output: await res.text() };
-        output.textContent = payload.output || payload.message || '';
-        status.textContent = describe(res, payload);
-        return { res, payload };
+        const ok = res.ok && payload.ok !== false;
+        entry.output(payload.output || '');
+        const text = describe(res, payload);
+        if (keepOpen && ok) entry.status(text); else entry.finish(ok, text);
+        return { res, payload, entry };
       } catch (err) {
-        status.textContent = 'Request failed.';
-        output.textContent = String(err);
+        entry.output(String(err)).finish(false, 'Request failed.');
         return null;
       } finally {
         setBusyState(false);
       }
     }
 
-    document.getElementById('refreshBtn').addEventListener('click', () => runAction(
-      'Fetching the latest Telegraf Windows package...', '/api/refresh-telegraf', null,
-      (res) => res.ok ? 'Telegraf package refreshed.' : 'Telegraf package refresh returned an error.'));
+    // A long maintenance command whose output arrives while it runs (?stream=1, ends with its exit code).
+    async function runStream(title, url, doneText, failText) {
+      const entry = act.add(title);
+      entry.status('Starting...');
+      setBusyState(true);
+      let text = '';
+      const marker = /\n?\[go-euc\] exit code (\d+)\s*$/;
+      try {
+        const res = await fetch(url + '?stream=1', { method: 'POST' });
+        if (!res.ok || !res.body) throw new Error(`The appliance answered ${res.status}.`);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          text += decoder.decode(value, { stream: true });
+          const shown = text.replace(marker, '');
+          entry.output(shown).status(lastLine(shown) || 'Running...');
+        }
+        text += decoder.decode();
+        const m = text.match(marker);
+        entry.output(text.replace(marker, ''));
+        if (!m) entry.finish(false, 'The connection closed before the end (a service may have restarted). The command carries on: check again in a minute.');
+        else entry.finish(m[1] === '0', m[1] === '0' ? doneText : `${failText} (exit code ${m[1]}).`);
+      } catch (err) {
+        entry.finish(false, `${failText}: ${err.message || err}`);
+      } finally {
+        setBusyState(false);
+      }
+    }
 
-    document.getElementById('fullUpdateBtn').addEventListener('click', () => runAction(
-      'Running full appliance update (this can take a while)...', '/api/full-update', null,
-      (res) => res.ok ? 'Full update completed.' : 'Full update returned an error.'));
+    document.getElementById('refreshBtn').addEventListener('click', () => runStream(
+      'Fetching the latest Telegraf Windows package', '/api/refresh-telegraf',
+      'Telegraf package refreshed.', 'Telegraf package refresh returned an error'));
+
+    document.getElementById('fullUpdateBtn').addEventListener('click', () => runStream(
+      'Full appliance update', '/api/full-update', 'Full update completed.', 'Full update returned an error'));
 
     document.getElementById('renewLeBtn').addEventListener('click', () => runAction(
       "Renewing Let's Encrypt certificate...", '/api/renew-letsencrypt', null,
@@ -1351,6 +1716,346 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     }
     loadProxmoxPush();
 
+    // Public host name override (APPLIANCE_PUBLIC_HOSTNAME).
+    async function loadHostname() {
+      const badge = document.getElementById('hostnameBadge');
+      try {
+        const res = await fetch('/api/public-hostname', { cache: 'no-store' });
+        const h = await res.json();
+        document.getElementById('publicHostname').value = h.hostname || '';
+        document.getElementById('hostnameBase').textContent = (h.base_url || '?') + '/';
+        const labels = { override: 'host name set', letsencrypt: "Let's Encrypt domain", ip: 'IP address' };
+        setBadge(badge, labels[h.source] || 'unknown', h.source === 'ip' ? '' : 'ok');
+      } catch (err) {
+        setBadge(badge, 'unknown', 'err');
+      }
+    }
+    loadHostname();
+
+    async function saveHostname(value) {
+      await runAction(value ? `Setting the public host name to ${value}...` : 'Clearing the public host name...',
+        '/api/public-hostname', {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hostname: value })
+        }, (res, payload) => payload.message || (res.ok ? 'Public host name saved.' : 'Setting the public host name returned an error.'));
+      loadHostname();
+      loadProxmoxPush();
+    }
+    document.getElementById('hostnameForm').addEventListener('submit', (event) => {
+      event.preventDefault();
+      saveHostname(event.target.elements.hostname.value.trim());
+    });
+    document.getElementById('hostnameClearBtn').addEventListener('click', () => saveHostname(''));
+
+    // Testing (GO-EUC/benchmarkle).
+    const bm = {
+      status: null, research: [], pollTimer: null, jobs: {}, runs: {}, firstLoad: true,
+      async get(path) { const r = await fetch('/api/benchmarkle/' + path, { cache: 'no-store' }); return r.json(); },
+      async call(path, body) {
+        const r = await fetch('/api/benchmarkle/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+        return r.json();
+      },
+      post(path, body, start, done, keepOpen) {
+        return runAction(start, '/api/benchmarkle/' + path, {
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
+        }, (res, payload) => payload.message || (res.ok ? done : 'The step returned an error.'), keepOpen);
+      }
+    };
+
+    // A background job (Azure sign-in, Setup.ps1) followed in an Activity entry through the status polls.
+    function followJob(key, title, job, device, showFinished) {
+      let e = bm.jobs[key];
+      const finished = job.state === 'succeeded' || job.state === 'failed';
+      if ((!e || !e.running) && job.state === 'running') e = bm.jobs[key] = act.add(title, true);
+      if (!e && finished && showFinished) e = bm.jobs[key] = act.add(title, true);
+      if (!e || !e.running) return;
+      if (key === 'setup') e.output(job.log);
+      if (device) {
+        const code = document.createElement('code'); code.textContent = device.code;
+        e.status('Open ', link(device.url, device.url), ' and enter ', code);
+      } else if (job.state === 'running') {
+        e.status(key === 'setup' ? (lastLine(job.log) || 'Running...') : 'Waiting for the sign-in...');
+      }
+      if (finished) {
+        e.finish(job.state === 'succeeded', job.state === 'succeeded' ? `${title}: done.` : `${title} failed (exit code ${job.exit_code}). ${key === 'login' ? lastLine(job.log) : ''}`);
+      }
+    }
+
+    // A research run on GitHub, job by job, until it completes.
+    function followRun(run, entry) {
+      if (bm.runs[run.id]) return;
+      const e = bm.runs[run.id] = entry || act.add(run.title || `Run ${run.id}`, true);
+      const list = document.createElement('ul'); list.className = 'jobs';
+      e.out.before(list);
+      const icon = (j) => j.status !== 'completed' ? (j.status === 'in_progress' ? '●' : '○')
+        : ({ success: '✓', skipped: '–', cancelled: '✕', failure: '✕' }[j.conclusion] || '•');
+      const poll = async () => {
+        let r = null;
+        try { r = await bm.call('run-progress', { id: run.id }); } catch (err) { r = null; }
+        if (r && r.ok) {
+          const jobs = r.jobs || [];
+          const done = jobs.filter((j) => j.status === 'completed').length;
+          list.replaceChildren(...jobs.map((j) => {
+            const li = document.createElement('li');
+            const name = document.createElement('span'); name.textContent = `${icon(j)} ${j.name}`;
+            const state = document.createElement('span');
+            state.textContent = j.status === 'completed' ? j.conclusion
+              : j.status === 'in_progress' ? `step ${Math.min(j.steps_done + 1, j.steps || 1)}/${j.steps || '?'}${j.step ? ': ' + j.step : ''}` : j.status;
+            li.append(name, state); return li;
+          }));
+          const summary = jobs.length ? `${done} of ${jobs.length} jobs done · ` : `${r.run.status} · `;
+          if (r.run.status === 'completed') {
+            e.finish(r.run.conclusion === 'success', `Run ${r.run.conclusion} · `, link(r.run.url, 'open on GitHub'));
+            loadRuns(true);
+            return;
+          }
+          e.status(summary, link(r.run.url, 'open on GitHub'));
+          if (jobs.length) e.progress(done / jobs.length);
+        }
+        setTimeout(poll, 10000);
+      };
+      poll();
+    }
+    function bmText(id, text) { document.getElementById(id).textContent = text; }
+
+    async function loadTesting() {
+      let s;
+      try { s = await bm.get('status'); } catch (err) { setBadge(document.getElementById('githubBadge'), 'unavailable', 'err'); return; }
+      bm.status = s;
+      const t = s.tools || {};
+      bmText('bmTools', `Tools: PowerShell ${t.pwsh || 'missing'}, Azure CLI ${t.az || 'missing'}, GitHub CLI ${t.gh || 'missing'}.`);
+      bmText('bmRepo', s.repo + (s.ref && s.ref !== 'main' ? ` (${s.ref})` : ''));
+      document.querySelectorAll('#bmDocs a[data-doc]').forEach((a) => {
+        a.href = `https://github.com/${s.repo}/blob/${encodeURIComponent(s.ref || 'main')}/${a.dataset.doc}`;
+      });
+      setBadge(document.getElementById('anthropicBadge'), s.anthropic.configured ? `saved ${s.anthropic.hint}` : 'not set', s.anthropic.configured ? 'ok' : '');
+      setBadge(document.getElementById('githubBadge'), s.github.configured ? `signed in as ${s.github.login || '?'}` : 'not set', s.github.configured ? 'ok' : '');
+      const env = s.environment;
+      setBadge(document.getElementById('envBadge'), env.slug ? env.slug : 'not set up', env.slug ? 'ok' : '');
+      if (env.name && !document.getElementById('bmName').value) document.getElementById('bmName').value = env.name;
+      if (env.obux_email && !document.getElementById('bmObuxEmail').value) document.getElementById('bmObuxEmail').value = env.obux_email;
+      const pub = s.public;
+      bmText('bmInfluxUrl', pub.source === 'ip' ? 'no public address yet' : pub.base_url);
+      document.getElementById('envInfo').textContent = env.slug
+        ? `Environment ${env.slug} set up ${env.set_up}. ` + (pub.source === 'ip' ? 'Set a public host name first.' : '')
+        : (pub.source === 'ip' ? 'Set Maintenance > Public host name first: runners and test VMs reach InfluxDB over the internet.' : '');
+
+      const az = s.azure;
+      const login = az.login.state, setup = az.setup.state;
+      let badge = 'not signed in', kind = '';
+      if (az.account) badge = 'signed in: Run Setup.ps1 next';
+      if (az.ready) { badge = 'set up'; kind = 'ok'; }
+      if (login === 'running') { badge = 'signing in...'; kind = ''; }
+      if (setup === 'running') { badge = 'Setup.ps1 running...'; kind = ''; }
+      if (setup === 'failed') { badge = 'Setup.ps1 failed'; kind = 'err'; }
+      setBadge(document.getElementById('azureBadge'), badge, kind);
+      const device = document.getElementById('azDevice');
+      if (az.device) {
+        device.hidden = false;
+        device.innerHTML = '';
+        device.append('Open ');
+        const a = document.createElement('a'); a.href = az.device.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = az.device.url;
+        device.append(a, ' and enter the code ');
+        const code = document.createElement('code'); code.textContent = az.device.code; code.style.fontSize = '1.4em';
+        device.append(code, '. This page continues when you have signed in.');
+      } else {
+        device.hidden = login !== 'failed';
+        if (login === 'failed') device.textContent = 'Sign-in failed or expired: ' + (az.login.log || '').split('\n').slice(-2).join(' ');
+      }
+      document.getElementById('azureSetup').hidden = !az.account || login === 'running';
+      if (az.account && !document.getElementById('azSubscription').options.length) loadSubscriptions(az.account.subscription_id);
+      followJob('login', 'Azure sign-in', az.login, az.device, false);
+      followJob('setup', 'Setup.ps1', az.setup, null, bm.firstLoad);
+      bm.firstLoad = false;
+
+      const running = login === 'running' || setup === 'running';
+      clearTimeout(bm.pollTimer);
+      if (running) bm.pollTimer = setTimeout(loadTesting, 3000);
+      const envMissing = env.missing || [];
+      bmText('bmAzureInfo', !env.slug ? ''
+        : envMissing.length ? `Real runs need step 1 again: your environment lacks ${envMissing.join(', ')}. Validate only works now.`
+        : !az.ready ? `Real runs need step 2 first: your environment has no ${az.missing.join(', ')} yet. Validate only works now.`
+        : 'Your environment has everything a real run needs.');
+      document.getElementById('bmAzureInfo').style.color = env.slug && !envMissing.length && az.ready ? 'var(--accent)' : '#f0b429';
+      if (s.github.configured && !bm.research.length) loadResearch();
+      if (env.slug) loadRuns();
+      if (s.github.configured && !bm.prsLoaded) { bm.prsLoaded = true; loadPrs(); }
+    }
+
+    async function loadSubscriptions(current) {
+      const sel = document.getElementById('azSubscription');
+      const r = await bm.get('azure-subscriptions');
+      sel.textContent = '';
+      (r.subscriptions || []).forEach((sub) => {
+        const o = document.createElement('option'); o.value = sub.id; o.textContent = `${sub.name} (${sub.id})`;
+        if (sub.id === current) o.selected = true;
+        sel.append(o);
+      });
+    }
+
+    async function loadResearch() {
+      const sel = document.getElementById('bmResearch');
+      const r = await bm.get('research');
+      if (!r.ok) { sel.innerHTML = ''; const o = document.createElement('option'); o.textContent = r.message; sel.append(o); return; }
+      bm.research = r.research;
+      sel.textContent = '';
+      r.research.forEach((f) => {
+        const o = document.createElement('option'); o.value = f.config;
+        o.textContent = `${f.title} \u2014 ${f.scenarios} scenarios, ${f.vms} VMs`;
+        sel.append(o);
+      });
+      showResearchInfo();
+    }
+    function showResearchInfo() {
+      const f = bm.research.find((x) => x.config === document.getElementById('bmResearch').value);
+      bmText('bmResearchInfo', f ? `${f.config}: ${f.description || ''}` : '');
+    }
+    document.getElementById('bmResearch').addEventListener('change', showResearchInfo);
+
+    async function loadRuns(noFollow) {
+      const table = document.getElementById('bmRuns');
+      const r = await bm.get('runs');
+      // Runs still going (also those started elsewhere or before a reload) are followed in Activity.
+      if (r.ok && !noFollow) r.runs.filter((run) => run.status !== 'completed').slice(0, 3).forEach((run) => followRun(run));
+      table.textContent = '';
+      if (!r.ok || !r.runs.length) { table.insertRow().insertCell().textContent = r.ok ? 'No runs yet.' : r.message; return; }
+      r.runs.forEach((run) => {
+        const tr = table.insertRow();
+        tr.insertCell().textContent = (run.created || '').replace('T', ' ').replace('Z', '');
+        const a = document.createElement('a'); a.href = run.url; a.target = '_blank'; a.rel = 'noopener';
+        a.textContent = run.title; tr.insertCell().append(a);
+        tr.insertCell().textContent = run.conclusion || run.status;
+      });
+    }
+    document.getElementById('bmRunsRefresh').addEventListener('click', (e) => { e.preventDefault(); loadRuns(); loadPrs(); });
+
+    // Research pull requests from the Research Builder, with their review state.
+    async function loadPrs() {
+      const box = document.getElementById('bmPrsBox');
+      const table = document.getElementById('bmPrs');
+      let r;
+      try { r = await bm.get('research-prs'); } catch (err) { return; }
+      box.hidden = !(r.ok && r.prs.length);
+      if (box.hidden) return;
+      const labels = { review: ['waiting for approval', ''], approved: ['approved', 'ok'], changes: ['changes requested', 'err'], merged: ['merged', 'ok'], closed: ['closed', ''] };
+      table.textContent = '';
+      r.prs.forEach((pr) => {
+        const tr = table.insertRow();
+        const state = document.createElement('span');
+        const [label, kind] = labels[pr.state] || [pr.state, ''];
+        setBadge(state, label, kind);
+        state.title = pr.text;
+        tr.insertCell().append(state);
+        tr.insertCell().append(link(pr.url, `#${pr.number} ${pr.title}`));
+      });
+    }
+    document.getElementById('bmBuilderBtn').addEventListener('click', () => {
+      const w = window.open('/builder/', 'research-builder', 'width=1440,height=920');
+      if (w) w.focus();
+      // When the builder closes, show the new pull request here.
+      const timer = setInterval(() => { if (!w || w.closed) { clearInterval(timer); loadPrs(); } }, 2000);
+    });
+
+    document.getElementById('anthropicForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = e.target.elements.key;
+      await runAction('Saving the Anthropic API key...', '/api/anthropic-key', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: input.value.trim() })
+      }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Error.'));
+      input.value = ''; loadTesting();
+    });
+    document.getElementById('anthropicClearBtn').addEventListener('click', async () => {
+      if (!confirm('Remove the Anthropic API key from the appliance?')) return;
+      await runAction('Removing the Anthropic API key...', '/api/anthropic-key', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: '' })
+      }, (res, p) => p.message || 'Done.');
+      loadTesting();
+    });
+    document.getElementById('githubForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = e.target.elements.token;
+      await bm.post('github-token', { token: input.value.trim() }, 'Checking the GitHub token...', 'Saved.');
+      input.value = ''; bm.research = []; loadTesting();
+    });
+    document.getElementById('githubClearBtn').addEventListener('click', async () => {
+      if (!confirm('Remove the GitHub token from the appliance?')) return;
+      await bm.post('github-token/clear', {}, 'Removing the GitHub token...', 'Removed.');
+      loadTesting();
+    });
+    document.getElementById('envForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await bm.post('environment', { name: e.target.elements.name.value, obux_email: e.target.elements.obux_email.value },
+        'Setting up your environment (InfluxDB token, GitHub environment, secrets and variables)...', 'Environment ready.');
+      loadTesting();
+    });
+    document.getElementById('azLoginBtn').addEventListener('click', async () => {
+      const r = await bm.post('azure-login', { tenant: document.getElementById('azTenant').value.trim() }, 'Azure sign-in...', 'Started.', true);
+      if (r && r.payload.ok !== false) { if (bm.jobs.login && bm.jobs.login.running) bm.jobs.login.finish(false, 'Replaced by a new sign-in.'); bm.jobs.login = r.entry; }
+      document.getElementById('azSubscription').textContent = '';
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('azCancelBtn').addEventListener('click', async () => {
+      await bm.post('azure-cancel', {}, 'Stopping...', 'Stopped.'); loadTesting();
+    });
+    document.getElementById('azSetupBtn').addEventListener('click', async () => {
+      const sub = document.getElementById('azSubscription');
+      if (!sub.value) return;
+      if (!confirm(`Run Setup.ps1 in ${sub.options[sub.selectedIndex].text}? It creates a resource group with Terraform state storage, a managed identity with Contributor on the subscription, and sets your environment's Azure variables.`)) return;
+      const r = await bm.post('azure-setup', { subscription: sub.value, location: document.getElementById('azLocation').value.trim() },
+        'Setup.ps1...', 'Started.', true);
+      if (r && r.payload.ok !== false) bm.jobs.setup = r.entry;
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('bmRunBtn').addEventListener('click', async () => {
+      const config = document.getElementById('bmResearch').value;
+      if (!config) return;
+      const validateOnly = document.getElementById('bmValidateOnly').checked;
+      const f = bm.research.find((x) => x.config === config) || {};
+      if (!validateOnly && bm.status && ((bm.status.environment.missing || []).length || !bm.status.azure.ready)) {
+        alert(document.getElementById('bmAzureInfo').textContent || 'Your environment is not ready for a real run yet. Validate only works.'); return;
+      }
+      if (!validateOnly && !confirm(`Start "${f.title || config}" for real? It deploys ${f.vms || 'several'} Azure VMs across ${f.scenarios || '?'} scenarios in your subscription, which costs money.`)) return;
+      const r = await bm.post('run', { config, validate_only: validateOnly, analyse: document.getElementById('bmAnalyse').checked },
+        `${validateOnly ? 'Validate' : 'Research'}: ${f.title || config}...`, 'Started.', true);
+      if (r && r.payload.ok !== false) {
+        if (r.payload.run) followRun(r.payload.run, r.entry);
+        else r.entry.finish(true, r.payload.message || 'Requested.');
+      }
+      loadRuns();
+    });
+    loadTesting();
+
+    // Web ports (nginx): standard 80/443 or alternative 8080/4443.
+    async function loadPorts() {
+      const badge = document.getElementById('portsBadge');
+      try {
+        const res = await fetch('/api/ports', { cache: 'no-store' });
+        const p = await res.json();
+        setBadge(badge, `HTTP ${p.http} / HTTPS ${p.https}`, 'ok');
+        document.querySelectorAll('input[name=portProfile]').forEach((r) => { r.checked = (r.value === p.profile); });
+      } catch (err) {
+        setBadge(badge, 'unknown', 'err');
+      }
+    }
+    loadPorts();
+
+    document.getElementById('portsBtn').addEventListener('click', async () => {
+      const choice = document.querySelector('input[name=portProfile]:checked');
+      if (!choice) return;
+      const ports = choice.value === 'alternative' ? 'HTTP 8080 and HTTPS 4443' : 'HTTP 80 and HTTPS 443';
+      if (!confirm(`Switch the web server to ${ports}? The page reloads on the new address; update your router's port forwards to match.`)) return;
+      const result = await runAction('Changing web ports...', '/api/ports', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: choice.value })
+      }, (res, payload) => payload.message || (res.ok ? 'Ports changed.' : 'Changing ports returned an error.'));
+      if (!result || !result.res.ok || !result.payload.changed) return;
+      const target = `https://${location.hostname}${result.payload.https === 443 ? '' : ':' + result.payload.https}/`;
+      result.entry.status(`${result.payload.message} Moving to ${target} ...`);
+      setBusyState(true);
+      // Wait for the restart, then follow the page to its new address.
+      setTimeout(() => { location.href = target; }, 10000);
+    });
+
     document.querySelectorAll('.collector').forEach((card) => {
       const type = card.dataset.collector;
       const label = card.querySelector('h3').firstChild.textContent.trim();
@@ -1381,11 +2086,20 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       loadCollector(card);
     });
   </script>
+  <footer>
+    <div class="footer__inner">
+      <span>GO-EUC Appliance</span>
+      <span><a href="https://www.go-euc.com/" target="_blank" rel="noopener">go-euc.com</a> &middot; <a href="https://github.com/GO-EUC/Influx_grafana_deploy" target="_blank" rel="noopener">GitHub</a></span>
+    </div>
+  </footer>
 </body>
 </html>
 EOF
   chmod 644 "${PUBLIC_INDEX_FILE}"
   "${NGINX_CERT_SETUP_SCRIPT}" || true
+  # Web server ports (config.env APPLIANCE_HTTP_PORT / APPLIANCE_HTTPS_PORT; default 80/443):
+  # writes the redirect now; the installer publishes nginx on the same ports.
+  /usr/local/bin/go-euc-set-ports.sh "${APPLIANCE_HTTP_PORT:-80}" "${APPLIANCE_HTTPS_PORT:-443}" --no-restart || true
 
   systemctl daemon-reload || true
   systemctl enable --now go-euc-webfiles.service || true

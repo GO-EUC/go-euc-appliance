@@ -11,7 +11,7 @@ CREDENTIALS_FILE="${INSTALL_ROOT}/credentials.env"
 CONFIG_FILE="/etc/go-euc/config.env"
 TEMPLATE_DIR="/opt/go-euc-installer/Telegraf"
 TELEGRAF_PUBLIC_DIR="${INSTALL_ROOT}/public/telegraf"
-NGINX_CERT_DIR="${INSTALL_ROOT}/nginx/certs"
+PUBLIC_URL_SCRIPT="/usr/local/bin/go-euc-public-url.sh"
 
 if [[ ! -f "${CREDENTIALS_FILE}" ]]; then
   echo "[telegraf-config] Credentials file not found: ${CREDENTIALS_FILE}" >&2
@@ -32,23 +32,21 @@ if [[ -z "${influx_token}" ]]; then
   influx_token="${SAVED_INFLUX_ADMIN_TOKEN:?SAVED_INFLUX_ADMIN_TOKEN missing from ${CREDENTIALS_FILE}}"
 fi
 
-# With the default self-signed certificate Telegraf cannot verify the server, so TLS
-# verification is skipped. Once a Let's Encrypt certificate is active, clients use the
-# certificate's domain name and verify it normally.
-appliance_host="$(hostname -I 2>/dev/null | awk '{print $1}')"
-insecure_skip_verify="true"
-if [[ -n "${APPLIANCE_LETSENCRYPT_DOMAIN:-}" && -s "${NGINX_CERT_DIR}/letsencrypt.crt" ]] \
-  && cmp -s "${NGINX_CERT_DIR}/cert.pem" "${NGINX_CERT_DIR}/letsencrypt.crt"; then
-  appliance_host="${APPLIANCE_LETSENCRYPT_DOMAIN}"
-  insecure_skip_verify="false"
-fi
-
-if [[ -z "${appliance_host}" ]]; then
+# The address clients are given (go-euc-public-url.sh): the public host name override, the
+# Let's Encrypt domain once its certificate is active, or the IP; with the web port. TLS is
+# verified only against the appliance's own Let's Encrypt certificate; with the self-signed
+# one (or a name the certificate doesn't cover) verification is skipped.
+PUBLIC_BASE=""; PUBLIC_TLS_VERIFY="false"
+while IFS='=' read -r key value; do
+  case "${key}" in PUBLIC_*) printf -v "${key}" '%s' "${value}" ;; esac
+done < <("${PUBLIC_URL_SCRIPT}")
+if [[ -z "${PUBLIC_BASE}" || "${PUBLIC_BASE}" == "https://" ]]; then
   echo "[telegraf-config] Unable to determine appliance address." >&2
   exit 1
 fi
-
-telegraf_url="https://${appliance_host}/influx"
+insecure_skip_verify="true"
+[[ "${PUBLIC_TLS_VERIFY}" == "true" ]] && insecure_skip_verify="false"
+telegraf_url="${PUBLIC_BASE}/influx"
 mkdir -p "${TELEGRAF_PUBLIC_DIR}"
 
 shopt -s nullglob

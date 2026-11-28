@@ -94,6 +94,16 @@ fi
 DASHBOARDS_ZIP_URL="${DASHBOARDS_ZIP_URL:-${DEFAULT_DASHBOARDS_ZIP_URL}}"
 GRAFANA_DATASOURCE_NAME="DS_GO"
 GRAFANA_DATASOURCE_UID="DS_GO"
+# Web server ports (go-euc-set-ports: standard 80/443, alternative 8080/4443).
+config_port() { sed -n "s/^$1=//p" /etc/go-euc/config.env 2>/dev/null | tail -1; }
+NGINX_HTTP_PORT="${APPLIANCE_HTTP_PORT:-$(config_port APPLIANCE_HTTP_PORT)}"; NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-80}"
+NGINX_HTTPS_PORT="${APPLIANCE_HTTPS_PORT:-$(config_port APPLIANCE_HTTPS_PORT)}"; NGINX_HTTPS_PORT="${NGINX_HTTPS_PORT:-443}"
+# Grafana's own URL for the links it generates: the Let's Encrypt domain once a certificate is
+# active (go-euc-grafana-url.sh), otherwise Grafana's default.
+GRAFANA_ROOT_URL='%(protocol)s://%(domain)s/grafana/'
+if [[ -x /usr/local/bin/go-euc-grafana-url.sh ]]; then
+  GRAFANA_ROOT_URL="$(/usr/local/bin/go-euc-grafana-url.sh --print 2>/dev/null || echo "${GRAFANA_ROOT_URL}")"
+fi
 
 # Persist resolved values for idempotent reruns and easier troubleshooting.
 # Values are shell-quoted with %q so any characters survive being sourced.
@@ -401,6 +411,13 @@ echo \
 echo "==> Installing Docker Engine and Compose plugin"
 apt-get update -y
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# Tools for the landing page's Testing section (PowerShell, Azure CLI, GitHub CLI). Not required for
+# the rest of the appliance: a failure is reported and the next full update tries again.
+if [[ -x /usr/local/bin/go-euc-install-test-tools.sh ]]; then
+  /usr/local/bin/go-euc-install-test-tools.sh \
+    || echo "[install] WARN: Testing tools (pwsh, az, gh) not installed; Run Full Appliance Update retries." >&2
+fi
 systemctl enable docker
 systemctl start docker
 
@@ -604,7 +621,7 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER}"
       GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD}"
-      GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s/grafana/"
+      GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL}"
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
     networks:
       - monitoring_net
@@ -623,8 +640,8 @@ services:
     container_name: goeuc-nginx
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "${NGINX_HTTP_PORT}:80"
+      - "${NGINX_HTTPS_PORT}:443"
       - "8086:8086"
     volumes:
       - ${INSTALL_ROOT}/public:/usr/share/nginx/html:ro

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Research Builder · GO-EUC Appliance</title>
+  <link rel="icon" type="image/x-icon" href="/assets/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;900&display=swap">
+  <style>
+    :root {
+      --bg: #0f0e15; --bg-deep: #09080f; --panel: #17151e; --accent: #b8ec4e; --accent-hover: #c4f066;
+      --text: #eee; --muted: #aaa; --line: rgba(255,255,255,.1); --danger: #ff8182; --warn: #f0b429;
+      --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin: 0; font-family: var(--font); font-size: 15px; line-height: 1.55; background: var(--bg); color: var(--text);
+           display: grid; grid-template-rows: auto 1fr; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 2px solid var(--bg-deep); }
+    header img { height: 28px; }
+    header h1 { font-size: 18px; font-weight: 900; margin: 0; letter-spacing: -.3px; color: #fff; }
+    header .meta { margin-left: auto; color: var(--muted); font-size: 13px; display: flex; gap: 16px; }
+    .frame { display: grid; grid-template-columns: 230px minmax(0, 1fr) 360px; min-height: 0; }
+    nav, aside { background: var(--panel); padding: 20px 16px; overflow-y: auto; }
+    nav .step { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; margin: 0 0 4px; padding: 10px 12px;
+                background: transparent; color: var(--text); font-weight: 500; }
+    nav .step.current { background: var(--bg-deep); color: #fff; font-weight: 700; }
+    nav .step:hover:not(:disabled) { background: var(--bg-deep); color: var(--accent); }
+    nav .dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid rgba(255,255,255,.3); flex: none; }
+    nav .step.ok .dot { background: var(--accent); border-color: var(--accent); }
+    nav .step.warn .dot { background: var(--warn); border-color: var(--warn); }
+    nav .step.fail .dot { background: var(--danger); border-color: var(--danger); }
+    nav h4, aside h3 { margin: 22px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+    nav #guides a { display: block; margin: 6px 0; font-size: 14px; }
+    main { padding: 28px 36px 60px; overflow-y: auto; }
+    main h2 { margin: 0 0 6px; font-size: 26px; font-weight: 900; letter-spacing: -.5px; color: #fff; }
+    main h3 { margin: 26px 0 10px; font-size: 18px; color: #fff; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    main h4 { margin: 18px 0 8px; font-size: 14px; color: #fff; }
+    p.lead { color: var(--muted); margin: 0 0 18px; max-width: 900px; }
+    .hint { color: var(--muted); font-size: 13px; margin: 6px 0; }
+    .error { color: var(--danger); }
+    .question { font-style: italic; color: #fff; }
+    .field { margin: 14px 0; max-width: 820px; }
+    label { display: block; font-weight: 700; font-size: 14px; margin: 0 0 6px; color: #fff; }
+    label.check { display: inline-flex; gap: 8px; align-items: center; font-weight: 500; color: var(--text); margin: 4px 14px 4px 0; }
+    input[type=text], input[type=number], input[type=email], textarea, select {
+      width: 100%; padding: 10px 12px; font: 500 14px var(--font); color: var(--text); background: var(--bg-deep);
+      border: 2px solid transparent; border-radius: 8px; outline: none; }
+    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+    textarea { resize: vertical; }
+    input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16px; height: 16px; }
+    button { font: 700 14px var(--font); padding: 11px 20px; line-height: 1; cursor: pointer; border: none; border-radius: 8px;
+             color: #fff; background: var(--bg-deep); margin: 12px 8px 0 0; transition: all .15s; }
+    button:hover:not(:disabled) { color: var(--bg-deep); background: var(--accent); }
+    button.primary { color: var(--bg-deep); background: var(--accent); }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.icon { padding: 6px 8px; margin: 0 2px 0 0; font-size: 13px; }
+    button.icon.star { color: var(--accent); }
+    .badge { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 24px; border: 2px solid rgba(255,255,255,.2); color: var(--muted); }
+    .badge.ok { border-color: var(--accent); color: var(--accent); }
+    .badge.warn { border-color: var(--warn); color: var(--warn); }
+    .badge.err { border-color: var(--danger); color: var(--danger); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+    .card { background: var(--panel); border-radius: 14px; padding: 18px; margin: 14px 0; }
+    .grid .card { margin: 0; }
+    .card.wide { grid-column: 1 / -1; }
+    aside .pr-note { margin: 0 0 8px; padding: 12px 14px; border-left: 3px solid var(--accent); background: var(--bg-deep); }
+    aside .pr-note.closed { border-left-color: var(--muted); }
+    aside .pr-note p { margin: 4px 0; }
+    button.small { padding: 6px 12px; margin: 6px 0 0; font-size: 12px; }
+    .card.ai { border-left: 3px solid var(--accent); }
+    .card.ai textarea { margin: 6px 0 2px; }
+    .card h3 { margin-top: 0; }
+    .card select { margin-top: 8px; }
+    .tpl-group h4 { margin: 16px 0 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 1px; }
+    .tpl-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
+    button.tpl { margin: 0; display: flex; gap: 10px; align-items: center; text-align: left; font-weight: 500; background: var(--panel); border: 2px solid transparent; }
+    button.tpl:hover:not(:disabled) { background: var(--panel); color: #fff; border-color: rgba(184,236,78,.5); }
+    button.tpl.selected { border-color: var(--accent); }
+    button.tpl .num { color: var(--muted); font-variant-numeric: tabular-nums; }
+    button.tpl .title { flex: 1; }
+    .template-detail { background: var(--panel); border-radius: 14px; padding: 18px; margin: 0 0 8px; border-left: 3px solid var(--accent); position: sticky; top: -28px; z-index: 2; box-shadow: 0 6px 12px rgba(0,0,0,.4); }
+    .template-detail h3 { margin-top: 0; }
+    table.form { border-collapse: collapse; width: 100%; max-width: 1100px; }
+    table.form td { padding: 6px 10px 6px 0; vertical-align: middle; }
+    table.form td:first-child { width: 190px; font-weight: 700; color: #fff; font-size: 14px; }
+    table.form td:nth-child(2) { width: 300px; }
+    table.form td:first-child .badge { margin-left: 6px; }
+    table.scenarios { border-collapse: collapse; width: 100%; }
+    table.scenarios th { text-align: left; font-size: 12px; color: var(--muted); padding: 4px 6px; text-transform: uppercase; letter-spacing: .5px; }
+    table.scenarios td { padding: 4px 6px; border-top: 1px solid var(--line); }
+    table.scenarios td.order { white-space: nowrap; width: 1%; }
+    table.scenarios tr.baseline td { background: rgba(184,236,78,.06); }
+    table.kv { border-collapse: collapse; width: 100%; font-size: 13px; }
+    table.kv td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; }
+    table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 1%; }
+    .chips { display: flex; flex-wrap: wrap; }
+    .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg-deep); border-radius: 18px; padding: 4px 4px 4px 12px; margin: 0 8px 8px 0; font-size: 14px; }
+    .chip button.icon { background: transparent; }
+    .chips.big label.check { background: var(--panel); padding: 8px 12px; border-radius: 8px; }
+    .vary .card h3 { font-size: 16px; }
+    ul.checks { list-style: none; padding: 0; margin: 6px 0; font-size: 13px; }
+    ul.checks li { padding: 5px 0 5px 22px; position: relative; border-top: 1px solid var(--line); cursor: pointer; }
+    ul.checks li::before { position: absolute; left: 2px; top: 5px; font-weight: 900; }
+    ul.checks li.ok::before { content: "\2713"; color: var(--accent); }
+    ul.checks li.warn::before { content: "!"; color: var(--warn); left: 6px; }
+    ul.checks li.fail::before { content: "\2715"; color: var(--danger); }
+    ul.checks li.info::before { content: "i"; color: var(--muted); left: 6px; font-style: italic; }
+    ul.checks.inline { max-width: 900px; }
+    pre.json { background: var(--bg-deep); color: #e6edf3; padding: 14px; border-radius: 10px; font-size: 12px; overflow: auto; max-height: 520px; }
+    aside pre.json { max-height: 380px; }
+    details summary { cursor: pointer; font-weight: 700; color: #fff; margin-top: 14px; }
+    .nav-buttons { margin-top: 28px; display: flex; gap: 8px; }
+    .row-buttons { display: flex; flex-wrap: wrap; align-items: center; }
+    .row-buttons select { width: auto; margin-top: 12px; }
+    .budget { height: 12px; background: var(--bg-deep); border-radius: 6px; overflow: hidden; max-width: 700px; }
+    .budget span { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+    .budget span.near { background: var(--warn); }
+    .budget span.over { background: var(--danger); }
+    .status:empty { display: none; }
+    @media (max-width: 1100px) { .frame { grid-template-columns: 200px minmax(0, 1fr); } aside { grid-column: 1 / -1; } }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="/assets/goeuc-logo-white.png" alt="GO-EUC">
+    <h1>Research Builder</h1>
+    <div class="meta"><span id="repo"></span><span id="saved"></span></div>
+  </header>
+  <div class="frame">
+    <nav>
+      <div id="steps"></div>
+      <h4>Guides</h4>
+      <div id="guides"></div>
+    </nav>
+    <main id="main"></main>
+    <aside><div id="summary"></div></aside>
+  </div>
+  <script src="builder.js"></script>
+</body>
+</html>
