@@ -35,6 +35,9 @@ expect "landing page with login" "200" "$(code_auth "${BASE}/")"
 for section in 'id="services"' 'id="collectors"' 'data-collector="vsphere"' 'data-collector="nutanix"' 'data-collector="proxmox"' 'id="telegraf"' 'id="maintenance"' 'id="certificates"' 'id="activity"' 'Prism Element'; do
   grep -q "${section}" "${BODY}" && ok "landing page has ${section}" || bad "landing page missing ${section}"
 done
+expect "/builder/ (Research Builder) without login" "401" "$(code "${BASE}/builder/")"
+expect "/builder/ with login" "200" "$(code_auth "${BASE}/builder/")"
+grep -q 'builder.js' "${BODY}" && ok "/builder/ is the Research Builder" || bad "/builder/ body: $(head -c 80 "${BODY}")"
 expect "/telegraf/ without login" "401" "$(code "${BASE}/telegraf/")"
 expect "/telegraf/ folder with login (file listing)" "200" "$(code_auth "${BASE}/telegraf/")"
 for f in telegraf.conf telegraf_vsphere.conf telegraf_nutanix.conf telegraf_proxmox.conf telegraf.exe WINDOWS_INSTALL.html; do

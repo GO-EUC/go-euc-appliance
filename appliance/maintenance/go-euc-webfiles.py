@@ -9,6 +9,7 @@ import re
 import shlex
 import socketserver
 import subprocess
+import threading
 import time
 import urllib.parse
 
@@ -257,16 +258,21 @@ SET_HOSTNAME_CMD = "/usr/local/bin/go-euc-set-hostname.sh"
 BENCHMARKLE_CMD = "/usr/local/bin/go-euc-benchmarkle.py"
 # Testing section (GO-EUC/benchmarkle): GET and POST routes -> go-euc-benchmarkle.py commands.
 BENCHMARKLE_GET = {"status": "status", "research": "research-list", "runs": "runs",
-                   "azure-subscriptions": "azure-subscriptions"}
+                   "azure-subscriptions": "azure-subscriptions", "builder-context": "builder-context",
+                   "research-prs": "research-prs"}
 BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "clear-github-token",
                     "environment": "setup-environment", "azure-login": "azure-login", "azure-cancel": "azure-cancel",
-                    "azure-setup": "azure-setup", "run": "run-research"}
+                    "azure-setup": "azure-setup", "run": "run-research", "run-progress": "run-progress",
+                    "research-file": "research-file", "azure-check": "azure-check", "submit-research": "submit-research",
+                    "pr-status": "pr-status", "claude-research": "claude-research"}
 
 
 def _benchmarkle(command, payload=b""):
     """Runs go-euc-benchmarkle.py; secrets only travel on stdin. Returns (http status, json)."""
     try:
-        result = subprocess.run([BENCHMARKLE_CMD, command], input=payload, capture_output=True, timeout=300)
+        # Claude designing (and possibly repairing) a research can take several minutes.
+        limit = 1300 if command == "claude-research" else 300
+        result = subprocess.run([BENCHMARKLE_CMD, command], input=payload, capture_output=True, timeout=limit)
     except subprocess.TimeoutExpired:
         return 504, {"ok": False, "message": "The step took too long."}
     except OSError as err:
@@ -337,6 +343,16 @@ def _web_ports():
 COLLECTOR_ROUTE = re.compile(r"^/api/collectors/([a-z]+)/(status|configure|disable)$")
 
 
+def _telegraf_listing():
+    text = "\nCurrent /telegraf files:\n"
+    try:
+        files = sorted(p.name for p in pathlib.Path(os.path.join(PUBLIC_DIR, "telegraf")).glob("*") if p.is_file())
+        text += "\n".join(files) + ("\n" if files else "")
+    except Exception as exc:
+        text += f"<failed to list files: {exc}>\n"
+    return text
+
+
 def _match_collector_route(path):
     match = COLLECTOR_ROUTE.fullmatch(urllib.parse.urlsplit(path).path)
     if not match or match.group(1) not in COLLECTORS:
@@ -369,6 +385,53 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         }
         payload.update(extra or {})
         self._send_json(200 if result.returncode == 0 else 500, payload)
+
+    def _stream_command(self, cmd, timeout, epilogue=None):
+        """Send a command's output while it runs (landing page Activity panel, ?stream=1).
+
+        The status is always 200: the last line is "[go-euc] exit code N". If the browser goes away the
+        command keeps running to the end (a full update must not be cut short).
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")  # nginx: pass each chunk on at once
+        self.end_headers()
+        client = {"gone": False}
+
+        def send(data):
+            if client["gone"]:
+                return
+            try:
+                self.wfile.write(data)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                client["gone"] = True
+
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        except OSError as exc:
+            send(f"could not start: {exc}\n[go-euc] exit code 127\n".encode())
+            return
+        timed_out = threading.Event()
+
+        def stop():
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout, stop)
+        timer.start()
+        try:
+            for line in iter(proc.stdout.readline, b""):
+                send(line)
+            rc = proc.wait()
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            send(f"\nTimed out after {timeout} seconds.\n".encode())
+        if epilogue:
+            send(epilogue().encode("utf-8", "replace"))
+        send(f"\n[go-euc] exit code {rc}\n".encode())
 
     def do_GET(self):
         route = _match_collector_route(self.path)
@@ -532,6 +595,16 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             )
             return
 
+        query = ""
+        if "?" in self.path:
+            self.path, query = self.path.split("?", 1)
+        if self.path in ("/api/refresh-telegraf", "/api/full-update") and "stream=1" in query.split("&"):
+            if self.path == "/api/refresh-telegraf":
+                self._stream_command(REFRESH_CMD, 300, _telegraf_listing)
+            else:
+                self._stream_command(FULL_UPDATE_CMD, 7200, _telegraf_listing)
+            return
+
         if self.path not in (
             "/api/refresh-telegraf",
             "/api/full-update",
@@ -667,17 +740,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(body.encode("utf-8", "replace"))
                 return
 
-            body = (result.stdout or "") + (result.stderr or "")
-            body += "\nCurrent /telegraf files:\n"
-            try:
-                files = sorted(
-                    p.name
-                    for p in pathlib.Path(os.path.join(PUBLIC_DIR, "telegraf")).glob("*")
-                    if p.is_file()
-                )
-                body += "\n".join(files) + ("\n" if files else "")
-            except Exception as exc:
-                body += f"<failed to list files: {exc}>\n"
+            body = (result.stdout or "") + (result.stderr or "") + _telegraf_listing()
 
             status = 200 if result.returncode == 0 else 500
             self.send_response(status)

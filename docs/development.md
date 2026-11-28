@@ -52,6 +52,7 @@ The next version is worked out from the latest `vX.Y` tag. An existing version i
 1. **Get the code onto `main`.** Open a pull request from `dev` to `main`, review it and merge it. Before merging:
    - Run the end-to-end test on the `dev` build and record it in `testing/README.md`.
    - In `CHANGELOG.md`, rename `## Unreleased (dev)` to the version you're about to release, e.g. `## v2.0 (2026-11-26)`.
+   - **Major releases: check benchmarkle first.** List the changes on GO-EUC/benchmarkle `main` since the last release and compare them with what the Testing section relies on ([lessons.md → benchmarkle](../lessons.md#benchmarkle)). If something here needs amending, stop: fix it, test it, then release.
    - Make sure `Dashboards.zip` contains every dashboard appliances should have. The `main` build publishes it, and existing appliances download it during their next full update.
 2. **Create the release.** GitHub → *Actions* → *Build Virtual Appliance* → *Run workflow*:
    - **Use workflow from:** `main`

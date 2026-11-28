@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the tools the landing page's Testing section uses to work with GO-EUC/benchmarkle:
 # PowerShell 7 (Setup.ps1), the Azure CLI (az) and the GitHub CLI (gh), from the Microsoft and
-# GitHub apt repositories. Idempotent: adds the repositories once and installs what is missing;
+# GitHub apt repositories, and the Anthropic Python SDK in its own environment (/opt/go-euc/python)
+# for the Research Builder's "Ask Claude". Idempotent: adds the repositories once and installs what is missing;
 # "Run Full Appliance Update" re-runs it and its apt upgrade keeps the tools current.
 #
 # The image is built without network access, so this runs on the appliance: during first boot
@@ -50,6 +51,7 @@ if [[ ! -f /etc/apt/sources.list.d/github-cli.list ]]; then
 fi
 
 missing=()
+python3 -c 'import ensurepip' >/dev/null 2>&1 || missing+=(python3-venv)
 command -v pwsh >/dev/null 2>&1 || missing+=(powershell)
 command -v az >/dev/null 2>&1 || missing+=(azure-cli)
 command -v gh >/dev/null 2>&1 || missing+=(gh)
@@ -59,12 +61,23 @@ if [[ "${#missing[@]}" -gt 0 ]]; then
   apt-get install -y -o Dpkg::Use-Pty=0 --no-install-recommends "${missing[@]}"
 fi
 
+# Anthropic SDK for the Research Builder, in its own environment (the system Python stays untouched).
+# Each run upgrades it within major version 1.
+PYENV=/opt/go-euc/python
+if [[ ! -x "${PYENV}/bin/python3" ]]; then
+  mkdir -p "$(dirname "${PYENV}")"
+  python3 -m venv "${PYENV}"
+fi
+"${PYENV}/bin/pip" install --quiet --disable-pip-version-check --upgrade 'anthropic>=1,<2' \
+  || echo "[test-tools] WARN: could not install the Anthropic SDK (the Research Builder's Ask Claude is unavailable)"
+
 # az: no interactive login experience or telemetry prompts on a server.
 AZURE_CONFIG_DIR=/var/lib/go-euc/azure
 install -d -m 0700 "${AZURE_CONFIG_DIR}"
 AZURE_CONFIG_DIR="${AZURE_CONFIG_DIR}" az config set core.login_experience_v2=off core.collect_telemetry=false core.only_show_errors=true >/dev/null 2>&1 || true
 
-printf '[test-tools] pwsh %s, az %s, gh %s\n' \
+printf '[test-tools] pwsh %s, az %s, gh %s, anthropic SDK %s\n' \
   "$(pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null || echo missing)" \
   "$(az version --query '"azure-cli"' -o tsv 2>/dev/null || echo missing)" \
-  "$(gh --version 2>/dev/null | awk 'NR==1 {print $3}' || echo missing)"
+  "$(gh --version 2>/dev/null | awk 'NR==1 {print $3}' || echo missing)" \
+  "$("${PYENV}/bin/python3" -c 'import anthropic; print(anthropic.__version__)' 2>/dev/null || echo missing)"

@@ -195,9 +195,10 @@ Things to know before forwarding:
 | Azure Blob (`goeucartifacts4hiu9i.blob.core.windows.net`) | 443 | dashboard bundle updates |
 | `acme-v02.api.letsencrypt.org` | 443 | Let's Encrypt |
 | `packages.microsoft.com`, `cli.github.com` | 443 | PowerShell, Azure CLI and GitHub CLI packages (first boot, full update) |
+| `pypi.org`, `files.pythonhosted.org` | 443 | The Anthropic Python SDK for the Research Builder's *Ask Claude* (first boot, full update) |
 | `api.github.com`, `github.com` | 443 | Testing: your benchmarkle environment, research runs |
 | `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Testing: Azure sign-in and `Setup.ps1` |
-| `api.anthropic.com` | 443 | Testing: checking the Anthropic API key |
+| `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
 | Old appliance | 8086 (+ its web port for `config.txt` and Grafana) | `go-euc-migrate` |
 
