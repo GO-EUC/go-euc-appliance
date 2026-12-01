@@ -248,3 +248,25 @@ The Testing section (benchmarkle), the Research Builder with Ask Claude, the Act
 - A research submitted from the builder as GO-EUC/benchmarkle PR #3, updated once from the builder, then merged; the builder picked up the merge and moved the draft on.
 
 The CI build first failed at its Azure sign-in after the repository was renamed to GO-EUC/go-euc-appliance: GitHub now presents an OIDC subject with the owner and repository IDs (`repo:GO-EUC@<id>/go-euc-appliance@<id>:...`). Two federated credentials with the new subjects were added to the upload app; the build then passed.
+
+### 2026-12-01 run 8: build `20261201-211816-5ff72663` (commit `5ff7266`): passed, released as v4.0
+
+Multi-cloud research (Azure, AWS and Google Cloud), the reorganised landing page (numbered Setup steps, Testing, folding), the Google Cloud billing help and the per-cloud documentation links. Fresh VM #9 (`.133`), provisioned in under 4 minutes.
+
+| Suite | Result |
+|-------|--------|
+| `remote_checks.sh` | 90 passed, 0 failed |
+| `wizard_check.sh` | 8 passed, 0 failed |
+| `public_address_checks.sh` | 66 passed, 0 failed |
+| `http_checks.sh` | 65 passed, 0 failed (new: the page has the `setup` and `testing` sections) |
+| `collector_checks.sh` | 18 passed, 0 failed |
+| `ports_checks.sh` | 49 passed, 0 failed |
+| `maintenance_checks.sh` | 10 passed, 0 failed; on-box checks after the full update and reboot: 90 passed, 0 failed |
+| Test tools installed at first boot | PowerShell 7.7.0, Azure CLI 2.94.0, AWS CLI 2.43.1, Google Cloud CLI 594.0.1, GitHub CLI 2.106.0, Anthropic SDK 1.17.0; `go-euc-benchmarkle status` reports Azure, AWS and GCP available on benchmarkle `main` |
+
+`public_checks.sh` wasn't run: VM #9 has no public host name. The cloud features need a member's tokens and cloud sign-ins, so they were tested on the appliance behind the public name (VM #7, updated with these changes), with read-only cloud calls only and no research run:
+
+- `builder-context` against benchmarkle `main` (AWS and GCP merged): every cloud available with its schema and catalogue (Azure 24, AWS 21, GCP 22 templates); research files listed with their cloud, the schema files not listed. Before benchmarkle merged GCP, GCP showed as *not in benchmarkle yet* on `main` and as available when the branch was read through a copied settings file.
+- Research Builder rules on every catalogue template with a file: Azure 23/23, AWS 20/20, GCP 21/21 without a fail; broken AWS and GCP files (volume and boot disk rules, a zone outside the region, another cloud's settings) fail as they should; research files round-trip exactly.
+- AWS: sign-in through the page (`aws login --remote`, code pasted back), then the read-only AWS check on the example and catalogue templates (AMI, instance types, vCPU quota, EBS baseline warnings).
+- Google Cloud: sign-in start, a wrong code (rejected by Google) and cancel; `gcp-login`/`gcp-setup` refused while benchmarkle had no GCP; `gcp-billing` answers *not signed in* cleanly. The GCP check's rules were tested with recorded gcloud output. `scripts/aws/Setup.ps1` and `scripts/gcp/Setup.ps1` weren't run from the appliance (the environment already had both clouds' variables).
