@@ -42,7 +42,7 @@ flowchart LR
 1. **DNS:** create an A record, for example `goeuc.example.com`, pointing at your public IP.
 2. **Router:** forward TCP **80** and TCP **443** to the appliance's IP address, on the same ports.
 3. **Check:** from outside your network (for example a phone on mobile data), `http://goeuc.example.com/` should redirect to `https://goeuc.example.com/` and show a certificate warning. The warning is expected until the next step.
-4. **Certificate:** on the landing page, go to **Certificates → Let's Encrypt setup** and enter the domain and your email. The appliance requests the certificate and installs it, and renewals are automatic. Everything the appliance hands out switches to the domain:
+4. **Certificate:** on the landing page, go to **Setup → 3 Certificates** and enter the domain and your email. The appliance requests the certificate and installs it, and renewals are automatic. Everything the appliance hands out switches to the domain:
    - the Telegraf configs under `/telegraf/` use `https://goeuc.example.com/influx` with full TLS verification;
    - the Proxmox Metric Server settings use the domain;
    - links Grafana generates (*Share → Copy link*, alert notifications) start with `https://goeuc.example.com/grafana/` instead of `http://localhost/grafana/`.
@@ -82,9 +82,9 @@ With a proxy in front, **the proxy holds the public certificate**: it answers Le
    - **The upstream certificate isn't checked.** Nginx Proxy Manager doesn't verify it by default, so the appliance's self-signed certificate is accepted.
    - **Upload size.** Telegraf and Proxmox write batches to `/influx/` of up to 25 MB; the 1 MB default rejects them with 413.
    - **Read timeout.** *Run Full Appliance Update* on the landing page can take many minutes.
-3. **Don't** use *Certificates → Let's Encrypt setup* on the appliance in this setup. The proxy answers Let's Encrypt's checks for the host name itself, so the appliance's request would fail.
+3. **Don't** use *Setup → 3 Certificates* (Let's Encrypt) on the appliance in this setup. The proxy answers Let's Encrypt's checks for the host name itself, so the appliance's request would fail.
 
-4. **Public host name:** on the landing page, *Maintenance → Public host name*, enter `goeuc.example.com` (or `sudo go-euc-set-hostname goeuc.example.com`). The Telegraf downloads, the Proxmox Metric Server settings and the links Grafana generates (*Share → Copy link*, alert notifications) then use `https://goeuc.example.com/`. If the appliance is on the alternative ports but the proxy publishes it on 443, enter `goeuc.example.com:443`.
+4. **Public host name:** on the landing page, *Setup → 1 Public host name*, enter `goeuc.example.com` (or `sudo go-euc-set-hostname goeuc.example.com`). The Telegraf downloads, the Proxmox Metric Server settings and the links Grafana generates (*Share → Copy link*, alert notifications) then use `https://goeuc.example.com/`. If the appliance is on the alternative ports but the proxy publishes it on 443, enter `goeuc.example.com:443`.
 
 Inside the lab you can keep using `https://<appliance-ip>/`. Telegraf verification stays off with a host name alone (the appliance can't tell whether a trusted certificate is in front of it); set `insecure_skip_verify = false` yourself in configs for machines that go through the proxy.
 
@@ -135,7 +135,7 @@ flowchart LR
 ```
 
 1. **Switch the appliance's ports:**
-   - **Landing page:** *Maintenance → Web ports*, choose *Alternative*, then *Apply ports*. The page moves to `https://<appliance-ip>:4443/`. Your browser may ask for the appliance login and show the certificate warning again, because it's a new address.
+   - **Landing page:** *Setup → 2 Web ports*, choose *Alternative*, then *Apply ports*. The page moves to `https://<appliance-ip>:4443/`. Your browser may ask for the appliance login and show the certificate warning again, because it's a new address.
    - **SSH or console:** `sudo go-euc-set-ports alternative` (`sudo go-euc-set-ports standard` switches back).
    - **Before the first boot** (cloud-init or `config.env`): `APPLIANCE_HTTP_PORT=8080` and `APPLIANCE_HTTPS_PORT=4443`.
 2. **DNS:** an A record for `goeuc.example.com` pointing at your public IP (same as setup 1).

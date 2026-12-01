@@ -17,7 +17,7 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 - **New to the appliance?** Follow [docs/getting-started.md](docs/getting-started.md): requirements, download, import on VMware, Hyper-V, Nutanix or Proxmox, setup, first login, next steps and troubleshooting.
 - **Download:** [Releases](https://github.com/GO-EUC/Influx_grafana_deploy/releases), with OVA (VMware) and VHD (Hyper-V, Nutanix AHV, Proxmox VE/KVM) links and checksums in each release.
 - **How it fits together:** [docs/architecture.md](docs/architecture.md): ports, request routing, data flow, and what to forward on a router.
-- **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure setup and research runs, from the landing page's Testing section.
+- **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
 - **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): DNS, port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).
 - **Moving to a new release?** Follow [docs/switching-appliances.md](docs/switching-appliances.md): deploy the new appliance, run `sudo go-euc-migrate <old-ip>` on it, switch clients over, switch the old one off.
@@ -52,7 +52,7 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - `go-euc-change-ip` (change the static IP address after setup, e.g. to take over an old appliance's address)
   - `go-euc-set-ports` (web server on the standard ports 80/443 or the alternative 8080/4443)
   - `go-euc-set-hostname` (public host name clients are given, with or without a Let's Encrypt certificate)
-  - `go-euc-benchmarkle` (the Testing section's backend: GitHub environment, Azure setup, research runs) and `go-euc-install-test-tools.sh` (PowerShell, Azure CLI, GitHub CLI)
+  - `go-euc-benchmarkle` (the Setup and Testing sections' backend: GitHub environment, Azure, AWS and Google Cloud setup, research runs) and `go-euc-install-test-tools.sh` (PowerShell, Azure CLI, AWS CLI, Google Cloud CLI, GitHub CLI)
   - `go-euc-backup.sh` / `go-euc-restore.sh` (file-based backup and restore)
 - credential and status output (all root-only, mode 600):
   - `/opt/influx-grafana/credentials.env`
@@ -140,19 +140,21 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 - Portainer direct access remains available: `https://<appliance-ip>:9443`. Portainer is the tool for managing the appliance's containers, including the collectors.
 - InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries): `https://<appliance-ip>/api/v2/...` (token required).
 - The InfluxDB container isn't published on the host (nginx serves `:8086` with TLS), and Grafana (`3000`) is bound to localhost; use the HTTPS addresses above.
-- **Web ports:** the addresses above use the standard ports 80/443. With the alternative ports they become `https://<appliance-ip>:4443/...` (HTTP on 8080). Switch on the landing page (*Maintenance → Web ports*), with `sudo go-euc-set-ports standard|alternative`, or before first boot with `APPLIANCE_HTTP_PORT` / `APPLIANCE_HTTPS_PORT` in `config.env` or cloud-init. The Telegraf downloads, `config.txt`, the Proxmox Metric Server settings and Grafana's links follow the change; Windows machines already running Telegraf need the new config. 8086, 9443 and 22 don't change. From the internet, forward external 8080 and 4443 to the same ports on the appliance; see [docs/external-access.md](docs/external-access.md#setup-3-the-alternative-ports-8080--4443-when-80-and-443-are-already-in-use).
+- **Web ports:** the addresses above use the standard ports 80/443. With the alternative ports they become `https://<appliance-ip>:4443/...` (HTTP on 8080). Switch on the landing page (*Setup → 2 Web ports*), with `sudo go-euc-set-ports standard|alternative`, or before first boot with `APPLIANCE_HTTP_PORT` / `APPLIANCE_HTTPS_PORT` in `config.env` or cloud-init. The Telegraf downloads, `config.txt`, the Proxmox Metric Server settings and Grafana's links follow the change; Windows machines already running Telegraf need the new config. 8086, 9443 and 22 don't change. From the internet, forward external 8080 and 4443 to the same ports on the appliance; see [docs/external-access.md](docs/external-access.md#setup-3-the-alternative-ports-8080--4443-when-80-and-443-are-already-in-use).
 
 ## Landing page
 
 `https://<appliance-ip>/` (login: `goeucadmin`) ties the appliance together in one page, in the GO-EUC website's look (logo and favicon from `appliance/web/assets/`; the Inter font loads from Google Fonts when the browser has internet access, with a system font otherwise):
 
 - **Services**: Grafana, InfluxDB, Portainer, GO-EUC Web and `config.txt`
+- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key**, **5 GitHub access** with your benchmarkle environment, and **6 Cloud providers**: Azure, AWS and Google Cloud sign-in and their `Setup.ps1` (Google Cloud switches on once benchmarkle's configured branch supports it) (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md))
+- **Testing**: run a research (Azure, AWS or Google Cloud), recent runs, the Research Builder and your research pull requests
 - **Infrastructure collectors**: one card each for VMware vSphere, Nutanix Prism Element and Proxmox VE (see [Infrastructure collectors](#infrastructure-collectors-vsphere-nutanix-proxmox-ve))
 - **Telegraf for Windows**: downloads, the install guide, and **Fetch latest Telegraf package**
-- **Testing**: Anthropic API key, GitHub access, your benchmarkle environment, Azure sign-in and `Setup.ps1`, and research runs (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md))
-- **Maintenance**: **Run Full Appliance Update**, **Public host name** (the name clients are given) and **Web ports** (standard 80/443 or alternative 8080/4443)
-- **Certificates**: Let's Encrypt setup and **Renew Let's Encrypt Certificate**
-- **Activity**: the output of every action on the page
+- **Maintenance**: **Run Full Appliance Update**
+- **Activity**: the output of every action on the page, in a panel on the right
+
+Every section, and every Setup step, folds away by clicking its heading (keyboard: Enter or Space); a folded step keeps its status badge in view. The Activity panel folds to a slim strip that still shows how many actions are running. The page remembers what you folded (per browser, `localStorage`), and a link to a folded section opens it.
 
 ## Telegraf download over appliance web UI (HTTPS)
 
@@ -210,7 +212,7 @@ Optional daily container refresh: set `AUTO_UPGRADE_ENABLED=true` in `/etc/go-eu
 
 **First-boot internet check:** before installing anything, first boot checks that the Ubuntu mirrors and Docker are reachable. If not, it stops with `FAILED: No internet access …` on the console, naming the unreachable sites. Fix the network and reboot to resume. Required and optional sites: [Requirements](docs/getting-started.md#2-requirements).
 
-The landing page's Certificates section has the **Let's Encrypt Setup** form (`POST /api/configure-letsencrypt`) and **Renew Let's Encrypt Certificate** (`POST /api/renew-letsencrypt`). See [TLS certificates](#tls-certificates).
+The landing page's *Setup → 3 Certificates* step has the **Let's Encrypt Setup** form (`POST /api/configure-letsencrypt`) and **Renew Let's Encrypt Certificate** (`POST /api/renew-letsencrypt`). See [TLS certificates](#tls-certificates).
 
 ## Infrastructure collectors (vSphere, Nutanix, Proxmox VE)
 
@@ -303,7 +305,7 @@ When configured:
 
 The address the appliance gives to clients, in the Telegraf downloads, the Proxmox Metric Server settings and the links Grafana generates (share links, alert notifications), is chosen in this order (`go-euc-public-url.sh`):
 
-1. the **public host name** you set: *Maintenance → Public host name* on the landing page, `sudo go-euc-set-hostname <name>[:<port>]` (`--clear` to remove it), or `APPLIANCE_PUBLIC_HOSTNAME` in `config.env` / cloud-init. Use it when a DNS name or a reverse proxy points at the appliance, with or without a certificate;
+1. the **public host name** you set: *Setup → 1 Public host name* on the landing page, `sudo go-euc-set-hostname <name>[:<port>]` (`--clear` to remove it), or `APPLIANCE_PUBLIC_HOSTNAME` in `config.env` / cloud-init. Use it when a DNS name or a reverse proxy points at the appliance, with or without a certificate;
 2. the **Let's Encrypt domain**, once its certificate is active;
 3. the appliance's **IP address** (Grafana keeps its default `http://localhost/grafana/` in this case).
 

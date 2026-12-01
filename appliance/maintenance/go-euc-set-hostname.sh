@@ -10,7 +10,7 @@
 # Saved as APPLIANCE_PUBLIC_HOSTNAME in /etc/go-euc/config.env. Re-publishes the Telegraf
 # configs and sets Grafana's URL; the Proxmox Metric Server settings follow on the landing page.
 # Only the addresses the appliance hands out change: nginx answers on every name either way.
-# The landing page calls this through its API (Maintenance > Public host name).
+# The landing page calls this through its API (Setup > 1 Public host name).
 
 set -euo pipefail
 
