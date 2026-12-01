@@ -78,7 +78,7 @@ If it asks for a token, it couldn't read the old `config.txt` (for example, a cu
   ```
 - **Infrastructure collectors.** Fill in their cards on the new landing page and click *Save and Start*.
 - **Proxmox Metric Server.** In Proxmox, edit the metric server (Datacenter → Metric Server), or remove it and re-add it with the values from the new appliance's Proxmox card.
-- **Let's Encrypt.** Point the DNS name at the new appliance, then use *Certificates → Let's Encrypt setup* on the new landing page.
+- **Let's Encrypt.** Point the DNS name at the new appliance, then use *Setup → 3 Certificates* on the new landing page.
 - Update any bookmarks or documentation that use the old address.
 
 ### 5. Catch up and switch the old appliance off

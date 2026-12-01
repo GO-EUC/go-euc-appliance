@@ -4,7 +4,7 @@
     go-euc-benchmarkle <command>            JSON in on stdin (secrets only ever arrive this way), JSON out
 
 Commands:
-    status                    tools, GitHub access, Anthropic key, environment, Azure sign-in and jobs
+    status                    tools, GitHub access, Anthropic key, environment, Azure, AWS and GCP sign-in and jobs
     set-github-token          {"token"}     check and store a GitHub token (root-only)
     clear-github-token
     set-anthropic-key         {"key"}       store the Anthropic API key (credentials.env and config.txt)
@@ -13,23 +13,42 @@ Commands:
                                             InfluxDB bucket and token, then the person's GitHub environment
                                             with INFLUXDB_TOKEN, ANTHROPIC_API_KEY, INFLUX_URL, INFLUX_ORG, OBUX_EMAIL
     azure-login               {"tenant"}    start an Azure device sign-in (code shown by status)
-    azure-cancel                            stop a pending sign-in or setup
+    azure-cancel                            stop a pending Azure sign-in or setup
     azure-subscriptions                     subscriptions of the signed-in account
     azure-setup               {"subscription", "location"}
-                                            run benchmarkle's scripts/Setup.ps1 for the person (background job)
-    research-list                           research files in the repository
+                                            run benchmarkle's scripts/azure/Setup.ps1 for the person (background job)
+    aws-login                 {"region"}    start an AWS sign-in (aws login --remote; the URL is shown by status)
+    aws-login-code            {"code"}      pass the authorization code from the browser to the waiting sign-in
+    aws-cancel                              stop a pending AWS sign-in or setup
+    aws-regions                             AWS regions (enabled ones when signed in, else the common ones)
+    aws-setup                 {"region", "research_regions"}
+                                            run benchmarkle's scripts/aws/Setup.ps1 for the person (background job)
+    gcp-login                               start a Google Cloud sign-in (gcloud auth login --no-launch-browser;
+                                            the URL is shown by status)
+    gcp-login-code            {"code"}      pass the verification code from the browser to the waiting sign-in
+    gcp-cancel                              stop a pending Google Cloud sign-in or setup
+    gcp-regions                             GCP regions (the project's when signed in with one, else the known list)
+    gcp-billing                             the open billing accounts the signed-in Google account can see (read-only)
+    gcp-setup                 {"region", "project_id", "billing_account"}
+                                            run benchmarkle's scripts/gcp/Setup.ps1 for the person (background job)
+    research-list                           research files in the repository (with their cloud)
     run-research              {"config", "validate_only", "analyse"}
                                             start the Research workflow in the person's environment
     runs                                    recent Research runs of the person's environment
     run-progress              {"id"}        one of those runs, job by job (status and current step)
-    builder-context                         Research Builder: schema, research files, catalogue templates, your open PRs
+    builder-context                         Research Builder: per cloud schema, catalogue, defaults, account and
+                                            regions; research files, your open PRs
     research-file             {"path", "branch"}   one research file (from the configured ref, or a research/* branch)
-    azure-check               {"file"}      read-only Azure checks for a research: images, VM sizes, quota, ephemeral disks
+    cloud-check               {"file"}      read-only checks of a research in its cloud (Azure: images, VM sizes,
+                                            quota, ephemeral disks; AWS: AMI, instance types, vCPU quota, volume;
+                                            GCP: image, machine types and zones, CPU/IP/disk quota, boot disk)
+    azure-check               {"file"}      alias of cloud-check
     submit-research           {"file", "mode": new|edit|update, "path", "branch", "pr_title", "pr_body", "validate"}
                                             branch + commit + pull request, then a validate-only run on the branch
     pr-status                 {"number"}    review state of a research pull request (waiting, approved, changes, merged)
     research-prs                            your research pull requests (open, or closed in the last 30 days)
-    claude-research           {"prompt", "current"}   Claude designs a research from a description, with the guides
+    claude-research           {"prompt", "cloud", "current"}   Claude designs a research from a description, with
+                                            the guides of that cloud
 
 Runs as root (the landing page's API backend runs as root). Settings: /etc/go-euc/benchmarkle.env.
 """
@@ -39,6 +58,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import ssl
 import subprocess
 import sys
@@ -54,44 +74,145 @@ CREDENTIALS_FILE = "/opt/influx-grafana/credentials.env"
 CONFIG_TXT = "/opt/influx-grafana/public/config.txt"
 PUBLIC_URL_CMD = "/usr/local/bin/go-euc-public-url.sh"
 STATE_DIR = "/var/lib/go-euc/benchmarkle"
-CLONE_DIR = os.path.join(STATE_DIR, "repo")
+CLONE_DIR = os.path.join(STATE_DIR, "repo")  # before multi-cloud; now repo-azure / repo-aws (see fresh_clone)
 GH_CONFIG_DIR = "/var/lib/go-euc/gh"
 AZURE_CONFIG_DIR = "/var/lib/go-euc/azure"
+# The AWS CLI's config, credentials and caches (aws login keeps its session under $HOME/.aws/login), root-only.
+AWS_DIR = "/var/lib/go-euc/aws"
+# The Google Cloud CLI's configuration and sign-in (CLOUDSDK_CONFIG), root-only.
+GCLOUD_DIR = "/var/lib/go-euc/gcloud"
 INFLUX_LOCAL = "https://127.0.0.1:8086"
 GITHUB_API = "https://api.github.com"
 DEFAULT_REPO = "GO-EUC/benchmarkle"
 DEFAULT_REF = "main"
 WORKFLOW = "research.yml"
-# What a real run needs in the environment (benchmarkle main): step 1 writes ENV_VARS and ENV_SECRETS,
-# Setup.ps1 writes AZURE_VARS (a real run's azure/login fails without them).
+CLOUDS = ("azure", "aws", "gcp")
+CLOUD_LABELS = {"azure": "Azure", "aws": "AWS", "gcp": "GCP"}
+CLOUD_NAMES = {"azure": "Azure", "aws": "AWS", "gcp": "Google Cloud"}  # in sentences and Setup card titles
+# What a real run needs in the environment (benchmarkle main): step 1 writes ENV_VARS and ENV_SECRETS (both clouds),
+# scripts/<cloud>/Setup.ps1 writes AZURE_VARS, AWS_VARS or GCP_VARS (a run of a research needs the variables of its
+# cloud; AWS_RESEARCH_REGIONS is optional).
 ENV_VARS = ("INFLUX_URL", "INFLUX_ORG")
 ENV_SECRETS = ("INFLUXDB_TOKEN",)
 AZURE_VARS = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "TF_STATE_RG", "TF_STATE_STORAGE", "TF_STATE_CONTAINER")
+AWS_VARS = ("AWS_ROLE_ARN", "AWS_REGION", "TF_STATE_BUCKET")
+GCP_VARS = ("GCP_PROJECT_ID", "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_SERVICE_ACCOUNT", "GCP_STATE_BUCKET")
+CLOUD_VARS = {"azure": AZURE_VARS, "aws": AWS_VARS, "gcp": GCP_VARS}
 BUCKETS = ("Tests", "Performance", "OBUX")
-JOBS = {"azure-login": "goeuc-benchmarkle-azure-login", "azure-setup": "goeuc-benchmarkle-azure-setup"}
+JOBS = {"azure-login": "goeuc-benchmarkle-azure-login", "azure-setup": "goeuc-benchmarkle-azure-setup",
+        "aws-login": "goeuc-benchmarkle-aws-login", "aws-setup": "goeuc-benchmarkle-aws-setup",
+        "gcp-login": "goeuc-benchmarkle-gcp-login", "gcp-setup": "goeuc-benchmarkle-gcp-setup"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,29}$")
 CONFIG_PATH_RE = re.compile(r"^research/[A-Za-z0-9._-]+\.json$")
+SCHEMA_FILE_RE = re.compile(r"^research/config(\.[A-Za-z0-9_-]+)?\.schema\.json$")
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 LOCATION_RE = re.compile(r"^[a-z0-9]{2,40}$")
+AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$")
+GCP_REGION_RE = re.compile(r"^[a-z]+-[a-z]+[0-9]+$")
+GCP_BUCKET_LOCATION_RE = re.compile(r"^([a-z]+-[a-z]+[0-9]+|eu|us|asia)$")
+GCP_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+GCP_BILLING_RE = re.compile(r"^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$")
 TENANT_RE = re.compile(r"^[A-Za-z0-9.-]{3,100}$")
 BRANCH_RE = re.compile(r"^research/[a-z0-9][a-z0-9-]{0,60}$")
-SCHEMA_PATH = "research/config.schema.json"
 CLAUDE_HELPER = "/usr/local/bin/go-euc-research-claude.py"
 CLAUDE_PYTHON = "/opt/go-euc/python/bin/python3"
-GUIDE_PATHS = ("docs/designing-a-research.md", "docs/test-scenario-catalogue.md", "docs/framework-limits.md", SCHEMA_PATH)
-CATALOGUE_PATH = "docs/test-scenario-catalogue.md"
-# Research Builder. Built-in scenario settings ($SettingsDefaults in benchmarkle's scripts/Benchmarkle.psm1, as listed
-# in docs/designing-a-research.md); generated files pin all of them in "defaults".
+# benchmarkle's documents: shared by both clouds, and per cloud under docs/<cloud>/.
+SHARED_DOCS = ("docs/designing-a-research.md", "docs/framework-limits.md")
+AWS_SIGNIN_DEFAULT = "eu-central-1"  # region of the AWS sign-in and Setup.ps1 unless one is picked
+AWS_MIN_CLI = (2, 32)  # aws login
+GCP_SETUP_DEFAULT = "europe-west4"  # location of the GCP state bucket unless one is picked
+
+
+def schema_path(cloud):
+    return f"research/config.{cloud}.schema.json"
+
+
+def catalogue_path(cloud):
+    return f"docs/{cloud}/test-scenario-catalogue.md"
+
+
+def guide_paths(cloud):
+    """What Ask Claude reads for a research in this cloud (in this order)."""
+    return SHARED_DOCS + (f"docs/{cloud}/README.md", catalogue_path(cloud), f"docs/{cloud}/framework-limits.md", schema_path(cloud))
+
+
+# Research Builder. Built-in scenario settings per cloud ($SettingsDefaults / $AwsDefaults / $ObuxDefaults in
+# benchmarkle's scripts/Benchmarkle.psm1); generated files pin all of them in "defaults". The nested blocks (NESTED)
+# are merged per key: built-in -> defaults -> scenario.
 BUILTIN_DEFAULTS = {
-    "location": "West Europe", "vm_count": 1, "vm_size": "Standard_D4as_v6",
-    "image_publisher": "MicrosoftWindowsDesktop", "image_offer": "windows-11", "image_sku": "win11-25h2-ent",
-    "image_version": "latest", "os_disk_type": "Premium_LRS", "os_disk_size_gb": 512, "os_disk_caching": "ReadWrite",
-    "os_disk_placement": "None", "obux": {"email": "", "timeout_minutes": 60},
+    "azure": {
+        "location": "West Europe", "vm_count": 1, "vm_size": "Standard_D4as_v6",
+        "image_publisher": "MicrosoftWindowsDesktop", "image_offer": "windows-11", "image_sku": "win11-25h2-ent",
+        "image_version": "latest", "os_disk_type": "Premium_LRS", "os_disk_size_gb": 512, "os_disk_caching": "ReadWrite",
+        "os_disk_placement": "None", "obux": {"email": "", "timeout_minutes": 60},
+    },
+    "aws": {
+        "location": "eu-central-1", "vm_count": 1, "vm_size": "m7i.xlarge", "os_disk_size_gb": 128,
+        "aws": {"ami_owner": "amazon", "ami_name": "Windows_Server-2025-English-Full-Base-*", "root_volume_type": "gp3"},
+        "obux": {"email": "", "timeout_minutes": 60},
+    },
+    "gcp": {
+        "location": "europe-west4", "vm_count": 1, "vm_size": "n2-standard-4", "os_disk_size_gb": 128,
+        "gcp": {"image_project": "windows-cloud", "image_family": "windows-2025", "boot_disk_type": "pd-balanced"},
+        "obux": {"email": "", "timeout_minutes": 60},
+    },
 }
+NESTED = {"azure": ("obux",), "aws": ("obux", "aws"), "gcp": ("obux", "gcp")}
 DEFAULT_EXECUTION = {"max_failed_vms": 3, "max_attempts": 2, "on_scenario_failure": "continue"}
 # Generated files carry this placeholder; the environment's INFLUX_URL / INFLUX_ORG replace it at run time.
 INFLUX_PLACEHOLDER = {"url": "https://influx.example.com", "org": "GO"}
+# AWS region names, for lists (AWS has no API for them without extra permissions). The first block is enabled in
+# every account (shown when nobody is signed in); the others are opt-in.
+AWS_REGION_NAMES = {
+    "us-east-1": "US East (N. Virginia)", "us-east-2": "US East (Ohio)", "us-west-1": "US West (N. California)",
+    "us-west-2": "US West (Oregon)", "ca-central-1": "Canada (Central)", "sa-east-1": "South America (Sao Paulo)",
+    "eu-central-1": "Europe (Frankfurt)", "eu-west-1": "Europe (Ireland)", "eu-west-2": "Europe (London)",
+    "eu-west-3": "Europe (Paris)", "eu-north-1": "Europe (Stockholm)", "ap-south-1": "Asia Pacific (Mumbai)",
+    "ap-northeast-1": "Asia Pacific (Tokyo)", "ap-northeast-2": "Asia Pacific (Seoul)",
+    "ap-northeast-3": "Asia Pacific (Osaka)", "ap-southeast-1": "Asia Pacific (Singapore)",
+    "ap-southeast-2": "Asia Pacific (Sydney)",
+    # opt-in
+    "af-south-1": "Africa (Cape Town)", "ap-east-1": "Asia Pacific (Hong Kong)", "ap-east-2": "Asia Pacific (Taipei)",
+    "ap-south-2": "Asia Pacific (Hyderabad)", "ap-southeast-3": "Asia Pacific (Jakarta)",
+    "ap-southeast-4": "Asia Pacific (Melbourne)", "ap-southeast-5": "Asia Pacific (Malaysia)",
+    "ap-southeast-6": "Asia Pacific (New Zealand)", "ap-southeast-7": "Asia Pacific (Thailand)",
+    "ca-west-1": "Canada West (Calgary)", "eu-central-2": "Europe (Zurich)", "eu-south-1": "Europe (Milan)",
+    "eu-south-2": "Europe (Spain)", "il-central-1": "Israel (Tel Aviv)", "me-central-1": "Middle East (UAE)",
+    "me-south-1": "Middle East (Bahrain)", "mx-central-1": "Mexico (Central)",
+}
+AWS_COMMON_REGIONS = list(AWS_REGION_NAMES)[:17]
+AWS_GEO = {"us": "US", "ca": "Canada", "mx": "Mexico", "sa": "South America", "eu": "Europe", "ap": "Asia Pacific",
+           "me": "Middle East", "il": "Middle East", "af": "Africa", "cn": "China"}
+# EC2 On-Demand vCPU quota "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances"; other families
+# (G, P, X, Inf, DL, HPC, Mac, Trn, U, ...) have quotas of their own.
+AWS_STANDARD_QUOTA = "L-1216C47A"
+AWS_STANDARD_FAMILY_RE = re.compile(r"^(?!inf|dl|hpc|mac|trn)[acdhimrtz][a-z0-9-]*$")
+# GCP regions (name -> where), for lists when nobody is signed in or no project exists yet.
+GCP_REGION_NAMES = {
+    "europe-west1": "Belgium", "europe-west2": "London", "europe-west3": "Frankfurt", "europe-west4": "Netherlands",
+    "europe-west6": "Zurich", "europe-west8": "Milan", "europe-west9": "Paris", "europe-west10": "Berlin",
+    "europe-west12": "Turin", "europe-north1": "Finland", "europe-north2": "Stockholm", "europe-central2": "Warsaw",
+    "europe-southwest1": "Madrid", "us-central1": "Iowa", "us-east1": "South Carolina", "us-east4": "Northern Virginia",
+    "us-east5": "Columbus", "us-south1": "Dallas", "us-west1": "Oregon", "us-west2": "Los Angeles",
+    "us-west3": "Salt Lake City", "us-west4": "Las Vegas", "northamerica-northeast1": "Montreal",
+    "northamerica-northeast2": "Toronto", "northamerica-south1": "Queretaro", "southamerica-east1": "Sao Paulo",
+    "southamerica-west1": "Santiago", "asia-east1": "Taiwan", "asia-east2": "Hong Kong", "asia-northeast1": "Tokyo",
+    "asia-northeast2": "Osaka", "asia-northeast3": "Seoul", "asia-south1": "Mumbai", "asia-south2": "Delhi",
+    "asia-southeast1": "Singapore", "asia-southeast2": "Jakarta", "australia-southeast1": "Sydney",
+    "australia-southeast2": "Melbourne", "me-central1": "Doha", "me-central2": "Dammam", "me-west1": "Tel Aviv",
+    "africa-south1": "Johannesburg",
+}
+GCP_GEO = {"europe": "Europe", "us": "US", "northamerica": "North America", "southamerica": "South America",
+           "asia": "Asia Pacific", "australia": "Asia Pacific", "me": "Middle East", "africa": "Africa"}
+# Boot disk types per machine series (benchmarkle docs/gcp: C4/N4 only Hyperdisk, N2/N2D only pd-*); other series
+# aren't checked. Arm64 series don't run Windows.
+GCP_HYPERDISK_ONLY = ("c4", "c4a", "c4d", "n4", "n4a", "n4d", "x4", "h4d")
+GCP_PD_ONLY = ("n1", "n2", "n2d", "e2", "c2", "c2d", "t2d")
+# EBS root volume limits (per type): IOPS range, IOPS per GiB, gp3 throughput range and MB/s per IOPS.
+EBS_LIMITS = {"gp3": {"iops": (3000, 80000), "per_gib": 500, "throughput": (125, 2000), "mbps_per_iops": 0.25},
+              "io1": {"iops": (100, 64000), "per_gib": 50},
+              "io2": {"iops": (100, 256000), "per_gib": 1000}}
 
 
 class Fail(Exception):
@@ -189,9 +310,12 @@ def tool_versions():
         except (OSError, subprocess.TimeoutExpired):
             return None
     gh = run(["gh", "--version"])
+    awsv = run([aws_bin(), "--version"]) if aws_bin() else None
     return {
         "pwsh": run(["pwsh", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"]),
         "az": run(["az", "version", "--query", '"azure-cli"', "-o", "tsv"]) if os.path.exists("/usr/bin/az") else None,
+        "aws": awsv.split()[0].split("/", 1)[-1] if awsv else None,
+        "gcloud": run([gcloud_bin(), "version", "--format=value(\"Google Cloud SDK\")"]) if gcloud_bin() else None,
         "gh": gh.split()[2] if gh else None,
     }
 
@@ -227,14 +351,14 @@ def github(method, path, token, body=None, raw=False):
 def need_token(s):
     token = s.get("GITHUB_TOKEN")
     if not token:
-        raise Fail("Add a GitHub token first (Testing > GitHub access).")
+        raise Fail("Add a GitHub token first (Setup > GitHub access).")
     return token
 
 
 def need_environment(s):
     slug = s.get("BENCHMARKLE_ENV")
     if not slug:
-        raise Fail("Set up your environment first (Testing > 1. Your environment).")
+        raise Fail("Set up your environment first (Setup > GitHub access > Set up environment).")
     return slug
 
 
@@ -264,13 +388,128 @@ def az(*args, timeout=120):
         raise Fail("The Azure CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
 
 
+def aws_bin():
+    """The AWS CLI v2 (go-euc-install-test-tools.sh puts it in /usr/local/bin), or None."""
+    return shutil.which("aws") or ("/usr/local/bin/aws" if os.path.exists("/usr/local/bin/aws") else None)
+
+
+def aws_env(region=None):
+    """The AWS CLI's environment: config, credentials and the sign-in cache root-only in AWS_DIR, no pager or prompts."""
+    os.makedirs(AWS_DIR, mode=0o700, exist_ok=True)
+    return {"AWS_CONFIG_FILE": os.path.join(AWS_DIR, "config"), "AWS_SHARED_CREDENTIALS_FILE": os.path.join(AWS_DIR, "credentials"),
+            "HOME": AWS_DIR, "AWS_PAGER": "", "AWS_CLI_AUTO_PROMPT": "off",
+            "AWS_DEFAULT_REGION": region or settings().get("AWS_SIGNIN_REGION") or AWS_SIGNIN_DEFAULT}
+
+
+def aws(*args, region=None, timeout=60):
+    exe = aws_bin()
+    if not exe:
+        raise Fail("The AWS CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    env = dict(os.environ, **aws_env(region))
+    return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def aws_json(*args, region=None, timeout=60):
+    """(parsed JSON output, None) or (None, last error line) of one aws call."""
+    try:
+        r = aws(*args, "--output", "json", region=region, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "AWS took too long to answer"
+    if r.returncode != 0:
+        lines = [line.strip() for line in (r.stderr or "").splitlines() if line.strip()]
+        return None, (lines[-1] if lines else "aws failed")[:300]
+    try:
+        return json.loads(r.stdout or "null"), None
+    except ValueError:
+        return None, "unreadable aws output"
+
+
+def aws_account():
+    """The signed-in AWS identity ({"account_id", "arn"}), or None (not installed, not signed in, session expired)."""
+    if not aws_bin():
+        return None
+    ident, err = aws_json("sts", "get-caller-identity", timeout=30)
+    if err or not isinstance(ident, dict):
+        return None
+    return {"account_id": ident.get("Account"), "arn": ident.get("Arn")}
+
+
+def aws_cli_version():
+    try:
+        out = aws("--version", timeout=30).stdout
+        return tuple(int(x) for x in re.match(r"aws-cli/(\d+)\.(\d+)", out).groups())
+    except (AttributeError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def gcloud_bin():
+    """The Google Cloud CLI (go-euc-install-test-tools.sh installs it from Google's apt repository), or None."""
+    return shutil.which("gcloud")
+
+
+def gcloud_env():
+    """gcloud's environment: its configuration and sign-in root-only in GCLOUD_DIR, never a prompt."""
+    os.makedirs(GCLOUD_DIR, mode=0o700, exist_ok=True)
+    return {"CLOUDSDK_CONFIG": GCLOUD_DIR, "CLOUDSDK_CORE_DISABLE_PROMPTS": "1",
+            "CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "1", "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "1"}
+
+
+def gcloud(*args, timeout=60):
+    exe = gcloud_bin()
+    if not exe:
+        raise Fail("The Google Cloud CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout,
+                          env=dict(os.environ, **gcloud_env()), stdin=subprocess.DEVNULL)
+
+
+def gcloud_json(*args, timeout=60):
+    """(parsed JSON output, None) or (None, last error line) of one gcloud call."""
+    try:
+        r = gcloud(*args, "--format=json", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "Google Cloud took too long to answer"
+    if r.returncode != 0:
+        lines = [line.strip() for line in (r.stderr or "").splitlines() if line.strip() and not line.startswith("WARNING")]
+        return None, (lines[-1] if lines else "gcloud failed")[:300]
+    try:
+        return json.loads(r.stdout or "null"), None
+    except ValueError:
+        return None, "unreadable gcloud output"
+
+
+def gcp_account():
+    """The signed-in Google account ({"account", "project"}), or None (not installed, not signed in, expired).
+    project: gcloud's configured project ('' when none)."""
+    if not gcloud_bin():
+        return None
+    accounts, err = gcloud_json("auth", "list", "--filter=status:ACTIVE", timeout=30)
+    if err or not accounts:
+        return None
+    try:  # the sign-in must still work (refreshes the access token when needed)
+        if gcloud("auth", "print-access-token", "--quiet", timeout=30).returncode != 0:
+            return None
+    except subprocess.TimeoutExpired:
+        return None
+    try:
+        project = gcloud("config", "get-value", "project", timeout=30).stdout.strip()
+    except subprocess.TimeoutExpired:
+        project = ""
+    return {"account": accounts[0].get("account"), "project": project if GCP_PROJECT_RE.match(project) else ""}
+
+
 # ----------------------------------------------------------------------------- background jobs
 
 def job_paths(job):
     return os.path.join(STATE_DIR, f"{job}.log"), os.path.join(STATE_DIR, f"{job}.rc")
 
 
-def start_job(job, argv, env, cwd=None):
+def job_fifo(job):
+    return os.path.join(STATE_DIR, f"{job}.stdin")
+
+
+def start_job(job, argv, env, cwd=None, stdin_fifo=False):
+    """Run argv as a transient systemd unit, output to the job's log. With stdin_fifo the command reads its input
+    from a FIFO (job_fifo) that the job itself holds open, so a later request can type into it (aws login --remote)."""
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     unit = JOBS[job]
     subprocess.run(["systemctl", "stop", unit], capture_output=True)
@@ -286,8 +525,12 @@ def start_job(job, argv, env, cwd=None):
     fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("".join(f"{k}={shlex.quote(v)}\n" for k, v in env.items()))
-    script = (f"set -a; . {shlex.quote(envfile)}; set +a; rm -f {shlex.quote(envfile)}; "
-              f"{shlex.join(argv)} >>{shlex.quote(log)} 2>&1; echo $? >{shlex.quote(rc)}")
+    pre, stdin, post = "", " </dev/null", ""
+    if stdin_fifo:
+        fifo = shlex.quote(job_fifo(job))
+        pre, stdin, post = f"rm -f {fifo}; mkfifo -m 600 {fifo}; exec 3<>{fifo}; ", " <&3", f"; rm -f {fifo}"
+    script = (f"set -a; . {shlex.quote(envfile)}; set +a; rm -f {shlex.quote(envfile)}; {pre}"
+              f"{shlex.join(argv)}{stdin} >>{shlex.quote(log)} 2>&1; echo $? >{shlex.quote(rc)}{post}")
     cmd = ["systemd-run", "--unit", unit, "--collect", "--quiet", "-p", "TimeoutStopSec=10"]
     if cwd:
         cmd += ["-p", f"WorkingDirectory={cwd}"]
@@ -313,24 +556,108 @@ def job_status(job):
 
 
 def environment_missing(s, token, slug):
-    """What a real run needs that the environment lacks: {"environment": [...], "azure": [...]}, or None
-    if GitHub can't tell. ANTHROPIC_API_KEY and OBUX_EMAIL are optional, so not listed."""
+    """What a real run needs that the environment lacks: {"environment": [...], "azure": [...], "aws": [...]}, or None
+    if GitHub can't tell. ANTHROPIC_API_KEY, OBUX_EMAIL and AWS_RESEARCH_REGIONS are optional, so not listed."""
     base = f"/repos/{s['BENCHMARKLE_REPO']}/environments/{slug}"
     code, body = github("GET", f"{base}/variables?per_page=30", token)
     scode, sbody = github("GET", f"{base}/secrets?per_page=30", token)
     if code != 200 or scode != 200 or not isinstance(body, dict) or not isinstance(sbody, dict):
         return None
-    present = {v.get("name") for v in body.get("variables", []) if v.get("value")}
-    present |= {v.get("name") for v in sbody.get("secrets", [])}
+    values = {v.get("name"): v.get("value") for v in body.get("variables", []) if v.get("value")}
+    present = set(values) | {v.get("name") for v in sbody.get("secrets", [])}
     return {"environment": [n for n in ENV_VARS + ENV_SECRETS if n not in present],
-            "azure": [n for n in AZURE_VARS if n not in present]}
+            **{cloud: [n for n in names if n not in present] for cloud, names in CLOUD_VARS.items()},
+            "values": values}
+
+
+def all_missing():
+    return {"environment": list(ENV_VARS + ENV_SECRETS), **{cloud: list(names) for cloud, names in CLOUD_VARS.items()},
+            "values": {}}
+
+
+def missing_or_all(s):
+    """environment_missing for the configured environment, everything when there is none (or GitHub can't tell)."""
+    slug = s.get("BENCHMARKLE_ENV")
+    missing = environment_missing(s, s["GITHUB_TOKEN"], slug) if s.get("GITHUB_TOKEN") and slug else None
+    return missing or all_missing()
 
 
 # ----------------------------------------------------------------------------- commands
 
+def azure_account():
+    """The signed-in Azure account, or None."""
+    if not os.path.exists("/usr/bin/az"):
+        return None
+    r = az("account", "show", "-o", "json", timeout=30)
+    if r.returncode != 0:
+        return None
+    a = json.loads(r.stdout)
+    return {"user": a.get("user", {}).get("name"), "subscription": a.get("name"),
+            "subscription_id": a.get("id"), "tenant_id": a.get("tenantId")}
+
+
+def aws_sign_in(login):
+    """The URL of a running aws login --remote, and whether it waits for the authorization code."""
+    if login["state"] != "running":
+        return None
+    m = re.search(r"(https://[A-Za-z0-9.-]*signin\.aws\.amazon\.com/\S+)", login["log"])
+    if not m:
+        return None
+    return {"url": m.group(1), "waiting": "authorization code" in login["log"].lower()}
+
+
+def gcp_sign_in(login):
+    """The URL of a running gcloud auth login --no-launch-browser, and whether it waits for the verification code."""
+    if login["state"] != "running":
+        return None
+    m = re.search(r"(https://accounts\.google\.com/\S+)", login["log"])
+    if not m:
+        return None
+    return {"url": m.group(1), "waiting": "verification code" in login["log"].lower()}
+
+
+def cloud_availability(s, token):
+    """{cloud: (available, reason)}: a cloud is offered when benchmarkle's configured ref has its schema
+    (research/config.<cloud>.schema.json). Kept for 10 minutes; without a token every cloud counts as available."""
+    ref = s["BENCHMARKLE_REF"]
+    if not token:
+        return {c: (True, "") for c in CLOUDS}
+    cache = os.path.join(STATE_DIR, "clouds-" + re.sub(r"[^A-Za-z0-9._-]", "_", f"{s['BENCHMARKLE_REPO']}-{ref}") + ".json")
+    try:
+        if time.time() - os.path.getmtime(cache) < 600:
+            return {c: tuple(v) for c, v in json.load(open(cache, encoding="utf-8")).items()}
+    except (OSError, ValueError):
+        pass
+    found, codes = {}, []
+    for cloud in CLOUDS:
+        code, _ = github("GET", f"/repos/{s['BENCHMARKLE_REPO']}/contents/{schema_path(cloud)}?ref={urllib.parse.quote(ref)}", token)
+        codes.append(code)
+        if code == 404:
+            found[cloud] = (False, f"benchmarkle {ref} has no {CLOUD_LABELS[cloud]} support yet")
+        else:  # also when GitHub can't tell (rate limit, network): don't hide a cloud by mistake
+            found[cloud] = (True, "")
+    if all(code in (200, 404) for code in codes):
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        with open(cache, "w", encoding="utf-8") as fh:
+            json.dump(found, fh)
+    return found
+
+
+def need_available(s, cloud):
+    available, reason = cloud_availability(s, s.get("GITHUB_TOKEN"))[cloud]
+    if not available:
+        raise Fail(f"{reason}: it appears here once benchmarkle has it.")
+
+
 def cmd_status(_):
     s = settings()
-    pub = public_address()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        f_pub, f_tools = pool.submit(public_address), pool.submit(tool_versions)
+        f_az, f_aws, f_gcp = pool.submit(azure_account), pool.submit(aws_account), pool.submit(gcp_account)
+        f_missing, f_avail = pool.submit(missing_or_all, s), pool.submit(cloud_availability, s, s.get("GITHUB_TOKEN"))
+        pub, tools, account, aws_acct, missing = f_pub.result(), f_tools.result(), f_az.result(), f_aws.result(), f_missing.result()
+        gcp_acct, avail = f_gcp.result(), f_avail.result()
     cred = read_env(CREDENTIALS_FILE)
     key = cred.get("SAVED_ANTHROPIC_API_KEY", "")
     login = job_status("azure-login")
@@ -339,20 +666,11 @@ def cmd_status(_):
         m = re.search(r"(https://\S*(?:devicelogin|/device)\S*)\D+?code ([A-Z0-9]{6,12})", login["log"])
         if m:
             device = {"url": m.group(1), "code": m.group(2)}
-    account = None
-    if os.path.exists("/usr/bin/az"):
-        r = az("account", "show", "-o", "json", timeout=30)
-        if r.returncode == 0:
-            a = json.loads(r.stdout)
-            account = {"user": a.get("user", {}).get("name"), "subscription": a.get("name"),
-                       "subscription_id": a.get("id"), "tenant_id": a.get("tenantId")}
+    aws_login, gcp_login = job_status("aws-login"), job_status("gcp-login")
     repo, slug = s["BENCHMARKLE_REPO"], s.get("BENCHMARKLE_ENV")
-    missing = environment_missing(s, s["GITHUB_TOKEN"], slug) if s.get("GITHUB_TOKEN") and slug else None
-    if missing is None:
-        missing = {"environment": list(ENV_VARS + ENV_SECRETS), "azure": list(AZURE_VARS)}
     return {
         "ok": True,
-        "tools": tool_versions(),
+        "tools": tools,
         "repo": repo, "ref": s["BENCHMARKLE_REF"],
         "github": {"configured": bool(s.get("GITHUB_TOKEN")), "login": s.get("GITHUB_LOGIN", "")},
         "anthropic": {"configured": bool(key), "hint": f"...{key[-4:]}" if len(key) > 8 else ""},
@@ -361,8 +679,19 @@ def cmd_status(_):
                         "url": f"https://github.com/{repo}/settings/environments" if slug else ""},
         "public": {"base_url": pub.get("PUBLIC_BASE", ""), "source": pub.get("PUBLIC_SOURCE", ""),
                    "tls_verify": pub.get("PUBLIC_TLS_VERIFY") == "true"},
-        "azure": {"account": account, "device": device, "login": login, "setup": job_status("azure-setup"),
+        "azure": {"available": avail["azure"][0], "unavailable_reason": avail["azure"][1],
+                  "account": account, "device": device, "login": login, "setup": job_status("azure-setup"),
                   "ready": not missing["azure"], "missing": missing["azure"]},
+        "aws": {"account": aws_acct, "sign_in": aws_sign_in(aws_login), "login": aws_login, "setup": job_status("aws-setup"),
+                "ready": not missing["aws"], "missing": missing["aws"],
+                "region": s.get("AWS_SIGNIN_REGION") or AWS_SIGNIN_DEFAULT, "setup_region": s.get("AWS_SETUP_REGION", ""),
+                "research_regions": s.get("AWS_RESEARCH_REGIONS", ""),
+                "available": avail["aws"][0], "unavailable_reason": avail["aws"][1]},
+        "gcp": {"available": avail["gcp"][0], "unavailable_reason": avail["gcp"][1],
+                "account": gcp_acct, "sign_in": gcp_sign_in(gcp_login), "login": gcp_login, "setup": job_status("gcp-setup"),
+                "ready": not missing["gcp"], "missing": missing["gcp"],
+                "project": missing["values"].get("GCP_PROJECT_ID") or s.get("GCP_SETUP_PROJECT") or (gcp_acct or {}).get("project", ""),
+                "region": s.get("GCP_SETUP_REGION") or GCP_SETUP_DEFAULT, "billing_account": s.get("GCP_BILLING_ACCOUNT", "")},
     }
 
 
@@ -489,8 +818,8 @@ def cmd_setup_environment(data):
     token, repo = need_token(s), s["BENCHMARKLE_REPO"]
     pub = public_address()
     if pub.get("PUBLIC_SOURCE", "ip") == "ip":
-        raise Fail("The appliance has no public address yet. GitHub's runners and the Azure test VMs write to its "
-                   "InfluxDB over the internet: set Maintenance > Public host name (or get a Let's Encrypt certificate) first.")
+        raise Fail("The appliance has no public address yet. GitHub's runners and the test VMs write to its InfluxDB "
+                   "over the internet: do Setup step 1 Public host name (or step 3 Certificates, Let's Encrypt) first.")
     steps = []
     org, influx_token, created, new = ensure_influx_token(slug)
     if created:
@@ -519,7 +848,7 @@ def cmd_setup_environment(data):
                   BENCHMARKLE_SETUP_UTC=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     if not pub.get("PUBLIC_TLS_VERIFY") == "true":
         steps.append(f"note: make sure {pub['PUBLIC_BASE']} has a trusted certificate (Let's Encrypt here or on your reverse proxy): runners and test VMs verify it")
-    return {"ok": True, "slug": slug, "message": f"Environment '{slug}' is ready in {repo}. Next: Azure setup.",
+    return {"ok": True, "slug": slug, "message": f"Environment '{slug}' is ready in {repo}. Next: Setup > Cloud providers (Azure and/or AWS).",
             "output": "\n".join(f"- {line}" for line in steps)}
 
 
@@ -536,8 +865,8 @@ def cmd_azure_login(data):
 
 
 def cmd_azure_cancel(_):
-    for unit in JOBS.values():
-        subprocess.run(["systemctl", "stop", unit], capture_output=True)
+    for job in ("azure-login", "azure-setup"):
+        subprocess.run(["systemctl", "stop", JOBS[job]], capture_output=True)
     return {"ok": True, "message": "Stopped."}
 
 
@@ -546,6 +875,25 @@ def cmd_azure_subscriptions(_):
     if r.returncode != 0:
         raise Fail("Not signed in to Azure.")
     return {"ok": True, "subscriptions": json.loads(r.stdout or "[]")}
+
+
+def fresh_clone(s, cloud):
+    """A fresh shallow copy of the repository at the configured ref for a Setup.ps1 (one per cloud, so an Azure and an
+    AWS setup can run side by side)."""
+    target = os.path.join(STATE_DIR, f"repo-{cloud}")
+    subprocess.run(["rm", "-rf", "--one-file-system", target, CLONE_DIR], capture_output=True)
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    clone = subprocess.run(["gh", "repo", "clone", s["BENCHMARKLE_REPO"], target, "--", "--depth", "1",
+                            "--branch", s["BENCHMARKLE_REF"], "-q"], capture_output=True, text=True, env=gh_env(), timeout=120)
+    if clone.returncode != 0:
+        raise Fail(f"could not download {s['BENCHMARKLE_REPO']}: {clone.stderr.strip()[:200]}")
+    return target
+
+
+def need_tools(*tools):
+    for tool in tools:
+        if not (aws_bin() if tool == "aws" else shutil.which(tool)):
+            raise Fail(f"{tool} isn't installed yet: run Maintenance > Run Full Appliance Update.")
 
 
 def cmd_azure_setup(data):
@@ -558,26 +906,246 @@ def cmd_azure_setup(data):
         raise Fail("Pick a subscription.")
     if not LOCATION_RE.match(location):
         raise Fail("The location must be an Azure region name such as westeurope.")
-    for tool in ("pwsh", "az", "gh"):
-        if subprocess.run(["which", tool], capture_output=True).returncode != 0:
-            raise Fail(f"{tool} isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    need_tools("pwsh", "az", "gh")
     r = az("account", "set", "--subscription", sub)
     if r.returncode != 0:
         raise Fail("Not signed in to Azure, or the subscription isn't available to you.")
-    # A fresh copy of the repository for Setup.ps1 (small, shallow).
-    subprocess.run(["rm", "-rf", "--one-file-system", CLONE_DIR], capture_output=True)
-    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    clone = subprocess.run(["gh", "repo", "clone", repo, CLONE_DIR, "--", "--depth", "1", "--branch", s["BENCHMARKLE_REF"], "-q"],
-                           capture_output=True, text=True, env=gh_env(), timeout=120)
-    if clone.returncode != 0:
-        raise Fail(f"could not download {repo}: {clone.stderr.strip()[:200]}")
-    argv = ["pwsh", "-NoProfile", "-NonInteractive", "-File", os.path.join(CLONE_DIR, "scripts", "Setup.ps1"),
+    clone = fresh_clone(s, "azure")
+    argv = ["pwsh", "-NoProfile", "-NonInteractive", "-File", os.path.join(clone, "scripts", "azure", "Setup.ps1"),
             "-Name", name, "-Repo", repo, "-Location", location]
     env = {"GH_TOKEN": token, "GH_CONFIG_DIR": GH_CONFIG_DIR, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1",
            "AZURE_CONFIG_DIR": AZURE_CONFIG_DIR, "AZURE_CORE_LOGIN_EXPERIENCE_V2": "off", "AZURE_CORE_ONLY_SHOW_ERRORS": "true"}
-    start_job("azure-setup", argv, env, cwd=CLONE_DIR)
+    start_job("azure-setup", argv, env, cwd=clone)
     save_settings(AZURE_SUBSCRIPTION=sub, AZURE_LOCATION=location)
-    return {"ok": True, "message": f"Setup.ps1 started for '{slug}' in subscription {sub}: follow it in Activity (a few minutes)."}
+    return {"ok": True, "message": f"scripts/azure/Setup.ps1 started for '{slug}' in subscription {sub}: follow it in Activity (a few minutes)."}
+
+
+# ----------------------------------------------------------------------------- AWS
+
+def aws_region_arg(value, default):
+    region = str(value or "").strip().lower() or default
+    if not AWS_REGION_RE.match(region):
+        raise Fail("The region must be an AWS region name such as eu-central-1.")
+    return region
+
+
+def cmd_aws_login(data):
+    """aws login --remote: the CLI prints a sign-in URL, the person signs in in any browser, and the browser shows an
+    authorization code that goes back to the waiting CLI through aws-login-code."""
+    region = aws_region_arg(data.get("region"), settings().get("AWS_SIGNIN_REGION") or AWS_SIGNIN_DEFAULT)
+    need_tools("aws")
+    version = aws_cli_version()
+    if version and version < AWS_MIN_CLI:
+        raise Fail(f"The AWS CLI is {'.'.join(map(str, version))}; aws login needs 2.32 or newer: run Maintenance > Run Full Appliance Update.")
+    for job in ("aws-login",):
+        subprocess.run(["systemctl", "stop", JOBS[job]], capture_output=True)
+    start_job("aws-login", [aws_bin(), "login", "--remote", "--region", region], aws_env(region), stdin_fifo=True)
+    save_settings(AWS_SIGNIN_REGION=region)
+    return {"ok": True, "message": "AWS sign-in started: the sign-in link appears in a few seconds."}
+
+
+def send_login_code(job, code, what):
+    """Type a pasted code into a waiting sign-in job (its FIFO standard input)."""
+    code = str(code or "").strip()
+    if not code or len(code) > 4096 or re.search(r"\s|[\x00-\x1f\x7f]", code):
+        raise Fail(f"Paste the {what} that the browser shows after you signed in.")
+    if job_status(job)["state"] != "running":
+        raise Fail("No sign-in is waiting for a code: start the sign-in again.")
+    try:
+        fd = os.open(job_fifo(job), os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        raise Fail("The sign-in isn't ready for a code: start the sign-in again.")
+    try:
+        os.write(fd, (code + "\n").encode())
+    finally:
+        os.close(fd)
+    return {"ok": True, "message": "Code sent: the sign-in finishes in a few seconds."}
+
+
+def cmd_aws_login_code(data):
+    return send_login_code("aws-login", data.get("code"), "authorization code")
+
+
+def cmd_aws_cancel(_):
+    for job in ("aws-login", "aws-setup"):
+        subprocess.run(["systemctl", "stop", JOBS[job]], capture_output=True)
+    return {"ok": True, "message": "Stopped."}
+
+
+def aws_regions():
+    """AWS regions as {display, name, geo}: the account's enabled regions when signed in (kept for a week),
+    else the regions every account has."""
+    cache = os.path.join(STATE_DIR, "aws-regions.json")
+    names = None
+    try:
+        if time.time() - os.path.getmtime(cache) < 7 * 86400:
+            names = json.load(open(cache, encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    if names is None and aws_account():
+        found, err = aws_json("ec2", "describe-regions", "--query", "Regions[].RegionName", timeout=60)
+        if not err and isinstance(found, list) and found:
+            names = sorted(found)
+            os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+            with open(cache, "w", encoding="utf-8") as fh:
+                json.dump(names, fh)
+    regions = [{"display": AWS_REGION_NAMES.get(n, n), "name": n, "geo": AWS_GEO.get(n.split("-")[0], "Other")}
+               for n in (names or AWS_COMMON_REGIONS)]
+    return sorted(regions, key=lambda r: (r["geo"], r["display"]))
+
+
+def cmd_aws_regions(_):
+    return {"ok": True, "regions": aws_regions()}
+
+
+def cmd_aws_setup(data):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    region = aws_region_arg(data.get("region"), s.get("AWS_SETUP_REGION") or s.get("AWS_SIGNIN_REGION") or AWS_SIGNIN_DEFAULT)
+    extra = [r.strip().lower() for r in str(data.get("research_regions", "") or "").split(",") if r.strip()]
+    if any(not AWS_REGION_RE.match(r) for r in extra):
+        raise Fail("Research regions must be AWS region names separated by commas, such as eu-west-1,eu-north-1.")
+    need_tools("pwsh", "aws", "gh")
+    account = aws_account()
+    if not account:
+        raise Fail("Not signed in to AWS (or the sign-in expired): sign in under Setup > AWS first.")
+    clone = fresh_clone(s, "aws")
+    argv = ["pwsh", "-NoProfile", "-NonInteractive", "-File", os.path.join(clone, "scripts", "aws", "Setup.ps1"),
+            "-Name", name, "-Repo", repo, "-Region", region]
+    if extra:
+        argv += ["-ResearchRegions", ",".join(extra)]
+    env = {"GH_TOKEN": token, "GH_CONFIG_DIR": GH_CONFIG_DIR, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", **aws_env(region)}
+    start_job("aws-setup", argv, env, cwd=clone)
+    save_settings(AWS_SETUP_REGION=region, AWS_RESEARCH_REGIONS=",".join(extra) or None)
+    return {"ok": True, "message": f"scripts/aws/Setup.ps1 started for '{slug}' in account {account['account_id']} ({region}): "
+                                   "follow it in Activity (a few minutes)."}
+
+
+# ----------------------------------------------------------------------------- Google Cloud
+
+def cmd_gcp_login(_):
+    """gcloud auth login --no-launch-browser: gcloud prints a Google sign-in URL, the person signs in in any browser,
+    and the browser shows a verification code that goes back to the waiting gcloud through gcp-login-code."""
+    s = settings()
+    need_available(s, "gcp")
+    need_tools("gcloud")
+    subprocess.run(["systemctl", "stop", JOBS["gcp-login"]], capture_output=True)
+    start_job("gcp-login", [gcloud_bin(), "auth", "login", "--no-launch-browser"], gcloud_env(), stdin_fifo=True)
+    return {"ok": True, "message": "Google Cloud sign-in started: the sign-in link appears in a few seconds."}
+
+
+def cmd_gcp_login_code(data):
+    return send_login_code("gcp-login", data.get("code"), "verification code")
+
+
+def cmd_gcp_cancel(_):
+    for job in ("gcp-login", "gcp-setup"):
+        subprocess.run(["systemctl", "stop", JOBS[job]], capture_output=True)
+    return {"ok": True, "message": "Stopped."}
+
+
+def gcp_project(s, account=None):
+    """The project for read-only checks: the environment's GCP_PROJECT_ID, else the one Setup.ps1 was given, else
+    gcloud's configured project ('' when none)."""
+    missing = missing_or_all(s)
+    return (missing["values"].get("GCP_PROJECT_ID") or s.get("GCP_SETUP_PROJECT")
+            or (account or gcp_account() or {}).get("project", ""))
+
+
+def gcp_regions(s=None):
+    """GCP regions as {display, name, geo}: the project's regions when signed in with a project (kept for a week),
+    else the known list."""
+    cache = os.path.join(STATE_DIR, "gcp-regions.json")
+    names = None
+    try:
+        if time.time() - os.path.getmtime(cache) < 7 * 86400:
+            names = json.load(open(cache, encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    if names is None and gcloud_bin():
+        account = gcp_account()
+        project = gcp_project(s or settings(), account) if account else ""
+        if project:
+            found, err = gcloud_json("compute", "regions", "list", "--project", project, "--format=json(name)", timeout=60)
+            if not err and isinstance(found, list) and found:
+                names = sorted(r["name"] for r in found if r.get("name"))
+                os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+                with open(cache, "w", encoding="utf-8") as fh:
+                    json.dump(names, fh)
+    regions = [{"display": GCP_REGION_NAMES.get(n, n), "name": n, "geo": GCP_GEO.get(n.split("-")[0], "Other")}
+               for n in (names or list(GCP_REGION_NAMES))]
+    return sorted(regions, key=lambda r: (r["geo"], r["name"]))
+
+
+def cmd_gcp_regions(_):
+    return {"ok": True, "regions": gcp_regions()}
+
+
+def cmd_gcp_billing(_):
+    """Open billing accounts of the signed-in Google account, for the billing choice of gcp-setup (read-only).
+    scripts/gcp/Setup.ps1 needs one only for a project without billing: it takes the only open one by itself and
+    stops when there is none or several, so the landing page lists them and explains how to create one."""
+    if not gcloud_bin():
+        return {"ok": True, "signed_in": False, "accounts": []}
+    account = gcp_account()
+    if not account:
+        return {"ok": True, "signed_in": False, "accounts": []}
+    found, err = gcloud_json("billing", "accounts", "list", "--filter=open=true", timeout=60)
+    if err:
+        return {"ok": False, "signed_in": True, "account": account["account"],
+                "message": f"Could not list your billing accounts: {err}"}
+    accounts = [{"id": str(a.get("name", "")).replace("billingAccounts/", ""), "name": a.get("displayName") or ""}
+                for a in (found or []) if a.get("name")]
+    return {"ok": True, "signed_in": True, "account": account["account"],
+            "accounts": [a for a in accounts if GCP_BILLING_RE.match(a["id"])]}
+
+
+def cmd_gcp_setup(data):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    need_available(s, "gcp")
+    region = str(data.get("region") or s.get("GCP_SETUP_REGION") or GCP_SETUP_DEFAULT).strip().lower()
+    if not GCP_BUCKET_LOCATION_RE.match(region):
+        raise Fail("The region must be a GCP region such as europe-west4 (or eu, us, asia).")
+    project = str(data.get("project_id") or "").strip().lower()
+    if project and not GCP_PROJECT_RE.match(project):
+        raise Fail("A project id has 6-30 lowercase letters, digits and hyphens, starting with a letter.")
+    billing = str(data.get("billing_account") or "").strip().upper()
+    if billing and not GCP_BILLING_RE.match(billing):
+        raise Fail("A billing account id looks like 0X0X0X-0X0X0X-0X0X0X.")
+    need_tools("pwsh", "gcloud", "gh")
+    account = gcp_account()
+    if not account:
+        raise Fail("Not signed in to Google Cloud (or the sign-in expired): sign in under Setup > Google Cloud first.")
+    clone = fresh_clone(s, "gcp")
+    script = os.path.join(clone, "scripts", "gcp", "Setup.ps1")
+    if not os.path.exists(script):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/gcp/Setup.ps1 yet.")
+    argv = ["pwsh", "-NoProfile", "-NonInteractive", "-File", script, "-Name", name, "-Repo", repo, "-Region", region]
+    if project:
+        argv += ["-ProjectId", project]
+    if billing:
+        argv += ["-BillingAccount", billing]
+    env = {"GH_TOKEN": token, "GH_CONFIG_DIR": GH_CONFIG_DIR, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", **gcloud_env()}
+    start_job("gcp-setup", argv, env, cwd=clone)
+    save_settings(GCP_SETUP_REGION=region, GCP_SETUP_PROJECT=project or None, GCP_BILLING_ACCOUNT=billing or None)
+    return {"ok": True, "message": f"scripts/gcp/Setup.ps1 started for '{slug}' as {account['account']}"
+                                   f"{f' in project {project}' if project else ''} ({region}): follow it in Activity (a few minutes)."}
+
+
+def is_research_path(path):
+    """A research file path (research/*.json), not one of the schemas (research/config.<cloud>.schema.json)."""
+    return bool(CONFIG_PATH_RE.match(path or "")) and not SCHEMA_FILE_RE.match(path or "")
+
+
+def cloud_of(cfg):
+    """research.cloud of a research file: "aws", or "azure" when missing (benchmarkle's Get-ResearchCloud); another
+    value is returned as is (blocking_problems reports it)."""
+    research = cfg.get("research") if isinstance(cfg, dict) else None
+    cloud = research.get("cloud") if isinstance(research, dict) else None
+    return "azure" if cloud is None else cloud
 
 
 def research_files(s, token):
@@ -585,24 +1153,27 @@ def research_files(s, token):
     code, listing = github("GET", f"/repos/{repo}/contents/research?ref={urllib.parse.quote(ref)}", token)
     if code != 200 or not isinstance(listing, list):
         raise Fail(f"could not list research files in {repo} ({code}).")
-    files = []
-    for item in listing:
-        path = item.get("path", "")
-        if not CONFIG_PATH_RE.match(path) or path.endswith("config.schema.json"):
-            continue
+
+    def entry(path):
         code, raw = github("GET", f"/repos/{repo}/contents/{path}?ref={urllib.parse.quote(ref)}", token, raw=True)
-        entry = {"config": path, "title": path, "scenarios": 0, "vms": 0}
+        item = {"config": path, "title": path, "cloud": "azure", "scenarios": 0, "vms": 0}
         try:
             cfg = raw if isinstance(raw, dict) else json.loads(raw)  # http() already parses JSON bodies
+            cloud = cloud_of(cfg)
             defaults = cfg.get("defaults", {})
-            entry.update(id=cfg["research"].get("id", ""), title=cfg["research"].get("title", path),
-                         description=cfg["research"].get("description", ""),
-                         scenarios=len(cfg.get("scenarios", [])),
-                         vms=sum(int(sc.get("vm_count", defaults.get("vm_count", 1))) for sc in cfg.get("scenarios", [])))
+            builtin = BUILTIN_DEFAULTS.get(cloud, BUILTIN_DEFAULTS["azure"])["vm_count"]
+            item.update(id=cfg["research"].get("id", ""), title=cfg["research"].get("title", path),
+                        description=cfg["research"].get("description", ""), cloud=str(cloud),
+                        scenarios=len(cfg.get("scenarios", [])),
+                        vms=sum(int(sc.get("vm_count", defaults.get("vm_count", builtin))) for sc in cfg.get("scenarios", [])))
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
-        files.append(entry)
-    return files
+        return item
+
+    paths = [item.get("path", "") for item in listing if is_research_path(item.get("path", ""))]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(entry, paths))
 
 
 def cmd_research_list(_):
@@ -644,20 +1215,26 @@ def cmd_run_research(data):
     config = str(data.get("config", ""))
     if not CONFIG_PATH_RE.match(config):
         raise Fail("Pick a research file.")
-    if config not in {f["config"] for f in research_files(s, token)}:
+    files = research_files(s, token)
+    if config not in {f["config"] for f in files}:
         raise Fail(f"{config} isn't in the repository.")
     validate_only = bool(data.get("validate_only"))
     analyse = bool(data.get("analyse", True))
     if not validate_only:
+        cloud = next((f.get("cloud", "azure") for f in files if f["config"] == config), "azure")
+        if cloud not in CLOUDS:
+            raise Fail(f"{config} has research.cloud '{cloud}': the appliance runs Azure and AWS research only.")
         missing = environment_missing(s, token, slug)
         if missing is None:
             raise Fail(f"could not read the variables and secrets of environment '{slug}' on GitHub.")
         if missing["environment"]:
             raise Fail(f"Environment '{slug}' lacks {', '.join(missing['environment'])}: "
-                       "run Testing > 1. Your environment (Set up environment) again. Validate only works without them.")
-        if missing["azure"]:
-            raise Fail(f"Environment '{slug}' has no Azure settings yet ({', '.join(missing['azure'])}): "
-                       "finish Testing > 2. Azure (sign in, pick the subscription, Run Setup.ps1) first. "
+                       "run Setup > GitHub access > Set up environment again. Validate only works without them.")
+        if missing[cloud]:
+            how = ("sign in, pick the subscription, Run Setup.ps1" if cloud == "azure"
+                   else "sign in, Run Setup.ps1")
+            raise Fail(f"{config} is an {CLOUD_LABELS[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "
+                       f"settings yet ({', '.join(missing[cloud])}): finish Setup > {CLOUD_LABELS[cloud]} ({how}) first. "
                        "Validate only works without them.")
     run = dispatch_research(s, token, s["BENCHMARKLE_REF"], slug, config, validate_only, analyse)
     what = "Validation" if validate_only else "Research"
@@ -691,7 +1268,7 @@ def cmd_run_progress(data):
 # ----------------------------------------------------------------------------- Research Builder
 
 def parse_catalogue(text):
-    """Templates from docs/test-scenario-catalogue.md: the base file, then for every "### n.n Title <status>"
+    """Templates from docs/<cloud>/test-scenario-catalogue.md: the base file, then for every "### n.n Title <status>"
     its question, JSON fragment (laid over the base) and caveats; plus the "Not possible yet" table."""
     base_m = re.search(r"^## The base file\s*$.*?```json\s*\n(.*?)\n```", text, re.S | re.M)
     if not base_m:
@@ -727,8 +1304,8 @@ def parse_catalogue(text):
                     if key in fragment:
                         merged[key] = fragment[key]
                 for key, value in (fragment.get("defaults") or {}).items():
-                    if key == "obux" and isinstance(value, dict):
-                        merged["defaults"]["obux"] = {**merged["defaults"].get("obux", {}), **value}
+                    if key in ("obux", "aws") and isinstance(value, dict):  # nested blocks merge per key
+                        merged["defaults"][key] = {**(merged["defaults"].get(key) or {}), **value}
                     else:
                         merged["defaults"][key] = value
                 entry["file"] = merged
@@ -763,8 +1340,7 @@ def my_research_prs(s, token):
             continue
         fcode, files = github("GET", f"/repos/{repo}/pulls/{pr['number']}/files?per_page=50", token)
         paths = [f.get("filename") for f in (files if fcode == 200 and isinstance(files, list) else [])
-                 if CONFIG_PATH_RE.match(f.get("filename") or "") and f.get("status") != "removed"
-                 and not f.get("filename", "").endswith("config.schema.json")]
+                 if is_research_path(f.get("filename")) and f.get("status") != "removed"]
         if paths:
             prs.append({"number": pr["number"], "title": pr.get("title"), "branch": head["ref"], "url": pr.get("html_url"),
                         "path": paths[0]})
@@ -834,41 +1410,98 @@ def cmd_research_prs(_):
     return {"ok": True, "prs": out}
 
 
-def cmd_builder_context(_):
-    s = settings()
-    token = need_token(s)
-    schema_text = repo_text(s, token, SCHEMA_PATH)
-    try:
-        schema = json.loads(schema_text) if schema_text else None
-    except ValueError:
-        schema = None
-    catalogue, catalogue_error = None, ""
-    text = repo_text(s, token, CATALOGUE_PATH)
-    if text is None:
-        catalogue_error = f"{CATALOGUE_PATH} isn't in the repository."
-    else:
+def read_schema(s, token, cloud, with_code=False):
+    """(schema, error) of research/config.<cloud>.schema.json; with_code adds GitHub's status (404: the ref doesn't
+    have this cloud)."""
+    code, raw = github("GET", f"/repos/{s['BENCHMARKLE_REPO']}/contents/{schema_path(cloud)}?ref={urllib.parse.quote(s['BENCHMARKLE_REF'])}",
+                       token, raw=True)
+    result = (None, f"could not read {schema_path(cloud)} ({code}).")
+    if code == 200:
         try:
-            catalogue = parse_catalogue(text)
-        except (ValueError, KeyError, TypeError) as err:
-            catalogue_error = f"could not read the catalogue ({err}); start blank or from an existing file."
-    account = None
-    if subprocess.run(["which", "az"], capture_output=True).returncode == 0:
-        r = az("account", "show", "-o", "json", timeout=30)
-        if r.returncode == 0:
-            a = json.loads(r.stdout)
-            account = {"user": a.get("user", {}).get("name"), "subscription": a.get("name"), "subscription_id": a.get("id")}
-    repo, ref = s["BENCHMARKLE_REPO"], s["BENCHMARKLE_REF"]
+            result = (raw if isinstance(raw, dict) else json.loads(raw), "")
+        except ValueError:
+            result = (None, f"{schema_path(cloud)} isn't valid JSON.")
+    return result + (code,) if with_code else result
+
+
+def read_catalogue(s, token, cloud):
+    """(catalogue, error) of docs/<cloud>/test-scenario-catalogue.md."""
+    text = repo_text(s, token, catalogue_path(cloud))
+    if text is None:
+        return None, f"{catalogue_path(cloud)} isn't in the repository."
+    try:
+        return parse_catalogue(text), ""
+    except (ValueError, KeyError, TypeError) as err:
+        return None, f"could not read the catalogue ({err}); start blank or from an existing file."
+
+
+def claude_state():
     key = read_env(CREDENTIALS_FILE).get("SAVED_ANTHROPIC_API_KEY", "")
     sdk = os.path.exists(CLAUDE_HELPER) and subprocess.run([CLAUDE_PYTHON, "-c", "import anthropic"], capture_output=True).returncode == 0 \
         if os.path.exists(CLAUDE_PYTHON) else False
-    claude = {"available": bool(key) and sdk, "key": bool(key), "sdk": sdk}
-    return {"ok": True, "repo": repo, "ref": ref, "login": s.get("GITHUB_LOGIN", ""), "claude": claude,
-            "environment": s.get("BENCHMARKLE_ENV", ""), "schema": schema, "schema_error": "" if schema else f"could not read {SCHEMA_PATH}.",
-            "research": research_files(s, token), "catalogue": catalogue, "catalogue_error": catalogue_error,
-            "prs": my_research_prs(s, token), "builtin_defaults": BUILTIN_DEFAULTS, "default_execution": DEFAULT_EXECUTION,
-            "influx_placeholder": INFLUX_PLACEHOLDER, "azure": account, "locations": azure_locations() if account else [],
-            "docs": {name: f"https://github.com/{repo}/blob/{urllib.parse.quote(ref)}/docs/{name}.md"
-                     for name in ("designing-a-research", "test-scenario-catalogue", "framework-limits")}}
+    return {"available": bool(key) and sdk, "key": bool(key), "sdk": sdk}
+
+
+def cmd_builder_context(_):
+    s = settings()
+    token = need_token(s)
+    repo, ref = s["BENCHMARKLE_REPO"], s["BENCHMARKLE_REF"]
+    blob = f"https://github.com/{repo}/blob/{urllib.parse.quote(ref)}"
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        jobs = {("schema", c): pool.submit(read_schema, s, token, c, True) for c in CLOUDS}
+        jobs.update({("catalogue", c): pool.submit(read_catalogue, s, token, c) for c in CLOUDS})
+        jobs[("account", "azure")] = pool.submit(azure_account)
+        jobs[("account", "aws")] = pool.submit(aws_account)
+        jobs[("account", "gcp")] = pool.submit(gcp_account)
+        jobs["gcp_regions"] = pool.submit(gcp_regions, s)
+        jobs["research"] = pool.submit(research_files, s, token)
+        jobs["prs"] = pool.submit(my_research_prs, s, token)
+        jobs["missing"] = pool.submit(missing_or_all, s)
+        jobs["claude"] = pool.submit(claude_state)
+        done = {k: f.result() for k, f in jobs.items()}
+    clouds = {}
+    for cloud in CLOUDS:
+        schema, schema_error, code = done[("schema", cloud)]
+        catalogue, catalogue_error = done[("catalogue", cloud)]
+        available = code != 404  # the configured ref has no research/config.<cloud>.schema.json: not offered
+        if not available:
+            schema_error, catalogue, catalogue_error = "", None, ""
+        account = done[("account", cloud)]
+        if account and cloud == "azure":
+            account = {k: account[k] for k in ("user", "subscription", "subscription_id")}
+        if cloud == "azure":
+            regions = azure_locations() if account else []
+        elif cloud == "aws":
+            regions = aws_regions()
+        else:
+            regions = done["gcp_regions"]
+        clouds[cloud] = {
+            "label": CLOUD_LABELS[cloud], "available": available,
+            "unavailable_reason": "" if available else f"benchmarkle {ref} has no {CLOUD_LABELS[cloud]} support yet",
+            "schema": schema, "schema_error": schema_error,
+            "catalogue": catalogue, "catalogue_error": catalogue_error,
+            "builtin_defaults": BUILTIN_DEFAULTS[cloud],
+            "docs": {"readme": f"{blob}/docs/{cloud}/README.md", "catalogue": f"{blob}/{catalogue_path(cloud)}",
+                     "limits": f"{blob}/docs/{cloud}/framework-limits.md"},
+            "account": account, "regions": regions,
+            "ready": not done["missing"][cloud], "missing": done["missing"][cloud],
+        }
+    return {"ok": True, "repo": repo, "ref": ref, "login": s.get("GITHUB_LOGIN", ""),
+            "environment": s.get("BENCHMARKLE_ENV", ""), "clouds": clouds,
+            "shared_docs": {"index": f"{blob}/docs/README.md", "designing": f"{blob}/docs/designing-a-research.md",
+                            "limits": f"{blob}/docs/framework-limits.md"},
+            "research": done["research"], "prs": done["prs"], "default_execution": DEFAULT_EXECUTION,
+            "influx_placeholder": INFLUX_PLACEHOLDER, "claude": done["claude"],
+            "environment_missing": done["missing"]["environment"],
+            # Before multi-cloud (Azure only): kept for a Research Builder page that doesn't read "clouds" yet.
+            "schema": clouds["azure"]["schema"], "schema_error": clouds["azure"]["schema_error"],
+            "catalogue": clouds["azure"]["catalogue"], "catalogue_error": clouds["azure"]["catalogue_error"],
+            "builtin_defaults": BUILTIN_DEFAULTS["azure"], "azure": clouds["azure"]["account"],
+            "locations": clouds["azure"]["regions"],
+            "docs": {"designing-a-research": f"{blob}/docs/designing-a-research.md",
+                     "test-scenario-catalogue": f"{blob}/{catalogue_path('azure')}",
+                     "framework-limits": f"{blob}/docs/framework-limits.md"}}
 
 
 def run_claude(request, key):
@@ -889,15 +1522,19 @@ def run_claude(request, key):
 
 
 def cmd_claude_research(data):
-    """Ask Claude to design a research from a description, using benchmarkle's own guides; then check the result
-    with the builder's rules and let Claude repair it once if needed."""
+    """Ask Claude to design a research from a description, using benchmarkle's own guides for the cloud; then check
+    the result with the builder's rules and let Claude repair it once if needed."""
     s = settings()
     token = need_token(s)
     key = read_env(CREDENTIALS_FILE).get("SAVED_ANTHROPIC_API_KEY", "")
     if not key:
-        raise Fail("Save an Anthropic API key first (Testing > Anthropic API key).")
+        raise Fail("Save an Anthropic API key first (Setup > Anthropic API key).")
     if not os.path.exists(CLAUDE_PYTHON):
         raise Fail("The Anthropic SDK isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    cloud = str(data.get("cloud") or "azure")
+    if cloud not in CLOUDS:
+        raise Fail("Pick Azure, AWS or GCP.")
+    need_available(s, cloud)
     prompt = str(data.get("prompt", "")).strip()
     if len(prompt) < 10:
         raise Fail("Describe what you want to test (a sentence or two).")
@@ -905,26 +1542,41 @@ def cmd_claude_research(data):
         raise Fail("The description is too long (8000 characters at most).")
     current = data.get("current") if isinstance(data.get("current"), dict) else None
     docs = {}
-    for path in GUIDE_PATHS:
+    for path in guide_paths(cloud):
         text = repo_text(s, token, path)
         if text is None:
             raise Fail(f"could not read {path} from the repository.")
-        docs[path.rsplit("/", 1)[-1]] = text
-    schema = json.loads(docs["config.schema.json"])
-    context = {"existing_ids": [r.get("id") for r in research_files(s, token) if r.get("id")],
-               "locations": [l.get("display") for l in azure_locations()],
-               "azure_subscription": ""}
-    out = run_claude({"mode": "design", "prompt": prompt, "docs": docs, "context": context, "current": current}, key)
+        docs[path] = text
+    schema = json.loads(docs[schema_path(cloud)])
+    if cloud == "azure":
+        regions = [l.get("display") for l in azure_locations()]
+        account = (azure_account() or {}).get("subscription") or ""
+    elif cloud == "aws":
+        regions = [f"{r['name']} ({r['display']})" for r in aws_regions()]
+        account = (aws_account() or {}).get("account_id") or ""
+    else:
+        regions = [f"{r['name']} ({r['display']})" for r in gcp_regions(s)]
+        account = gcp_project(s) or ""
+    context = {"cloud": cloud, "existing_ids": [r.get("id") for r in research_files(s, token) if r.get("id")],
+               "locations": regions, "account": account}
+    out = run_claude({"mode": "design", "cloud": cloud, "prompt": prompt, "docs": docs, "context": context, "current": current}, key)
     usage = [out.get("usage") or {}]
-    problems = blocking_problems(out["research"], schema)
+
+    def check(cfg):
+        found = blocking_problems(cfg, schema)
+        if cloud_of(cfg) != cloud:
+            found.append(f"research.cloud must be {cloud if cloud != 'azure' else 'azure (or left out)'}")
+        return found
+
+    problems = check(out["research"])
     if out["research"].get("research", {}).get("id") in context["existing_ids"]:
         problems.append(f"research.id {out['research']['research']['id']} is already used")
     repaired = False
     if problems:
-        fixed = run_claude({"mode": "repair", "prompt": prompt, "docs": docs, "context": context,
+        fixed = run_claude({"mode": "repair", "cloud": cloud, "prompt": prompt, "docs": docs, "context": context,
                             "current": out["research"], "problems": problems}, key)
         usage.append(fixed.get("usage") or {})
-        fixed_problems = blocking_problems(fixed["research"], schema)
+        fixed_problems = check(fixed["research"])
         if len(fixed_problems) < len(problems):
             out["research"], out["caveats"], problems, repaired = fixed["research"], fixed["caveats"] or out["caveats"], fixed_problems, True
             out["explanation"] = fixed.get("explanation") or out["explanation"]
@@ -938,7 +1590,7 @@ def cmd_research_file(data):
     s = settings()
     token = need_token(s)
     path, branch = str(data.get("path", "")), str(data.get("branch", "") or "")
-    if not CONFIG_PATH_RE.match(path) or path.endswith("config.schema.json"):
+    if not is_research_path(path):
         raise Fail("Pick a research file.")
     if branch and not BRANCH_RE.match(branch):
         raise Fail("That isn't a research branch.")
@@ -1009,18 +1661,67 @@ def schema_errors(schema, value, node=None, path="", root=None):
 
 
 def effective_scenarios(cfg):
+    """The merged settings of every scenario (benchmarkle's Merge-ScenarioSetting): the cloud's built-in defaults,
+    then "defaults", then the scenario; nested blocks (obux, and aws on AWS) merge per key."""
     out = []
-    defaults = cfg.get("defaults") or {}
+    cloud = cloud_of(cfg)
+    cloud = cloud if cloud in CLOUDS else "azure"
+    builtin, nested = BUILTIN_DEFAULTS[cloud], NESTED[cloud]
+    defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
     for sc in cfg.get("scenarios") or []:
-        eff = {**BUILTIN_DEFAULTS, **{k: v for k, v in defaults.items() if k not in ("name", "obux")},
-               **{k: v for k, v in sc.items() if k != "obux"}}
-        eff["obux"] = {**BUILTIN_DEFAULTS["obux"], **(defaults.get("obux") or {}), **(sc.get("obux") or {})}
+        if not isinstance(sc, dict):
+            continue
+        eff = {**{k: v for k, v in builtin.items() if k not in nested},
+               **{k: v for k, v in defaults.items() if k != "name" and k not in nested},
+               **{k: v for k, v in sc.items() if k not in nested}}
+        for key in nested:
+            eff[key] = {**builtin[key], **(defaults.get(key) if isinstance(defaults.get(key), dict) else {}),
+                        **(sc.get(key) if isinstance(sc.get(key), dict) else {})}
         out.append(eff)
     return out
 
 
+def aws_volume_problems(sc):
+    """benchmarkle's Test-ScenarioSetting rules for the merged AWS root volume of one scenario."""
+    a = sc.get("aws") or {}
+    kind = a.get("root_volume_type")
+    has_iops, has_tp = a.get("root_volume_iops") is not None, a.get("root_volume_throughput") is not None
+    where, found = f"scenario {sc.get('name')}", []
+    if kind in ("io1", "io2") and not has_iops:
+        found.append(f"{where}: aws.root_volume_iops is required for root_volume_type {kind}")
+    if kind == "gp2" and has_iops:
+        found.append(f"{where}: aws.root_volume_iops is not allowed with root_volume_type gp2 (set IOPS per scenario, not in defaults, to compare volume types)")
+    if kind != "gp3" and has_tp:
+        found.append(f"{where}: aws.root_volume_throughput is only allowed with root_volume_type gp3 (not {kind})")
+    return found
+
+
+def gcp_disk_problems(sc):
+    """benchmarkle's Test-ScenarioSetting rules for the merged GCP boot disk and zone of one scenario."""
+    g = sc.get("gcp") or {}
+    kind = g.get("boot_disk_type")
+    has_iops, has_tp = g.get("boot_disk_iops") is not None, g.get("boot_disk_throughput") is not None
+    where, found = f"scenario {sc.get('name')}", []
+    if kind == "pd-extreme" and not has_iops:
+        found.append(f"{where}: gcp.boot_disk_iops is required for boot_disk_type pd-extreme")
+    if kind in ("pd-balanced", "pd-ssd", "pd-standard") and has_iops:
+        found.append(f"{where}: gcp.boot_disk_iops is not allowed with boot_disk_type {kind} (set IOPS per scenario, not in defaults, to compare disk types)")
+    if kind != "hyperdisk-balanced" and has_tp:
+        found.append(f"{where}: gcp.boot_disk_throughput is only allowed with boot_disk_type hyperdisk-balanced (not {kind})")
+    zone = g.get("zone")
+    if isinstance(zone, str) and zone and not zone.startswith(f"{sc.get('location')}-"):
+        found.append(f"{where}: gcp.zone {zone} is not a zone of location {sc.get('location')}")
+    return found
+
+
 def blocking_problems(cfg, schema):
+    """What stops a research from being submitted: the cloud's schema, then the rules across merged settings."""
+    if not isinstance(cfg, dict):
+        return ["the research must be a JSON object"]
     problems = schema_errors(schema, cfg) if schema else []
+    cloud = cloud_of(cfg)
+    if cloud not in CLOUDS:
+        problems.append(f"research.cloud must be aws or gcp, or left out for Azure (not {cloud})")
     scenarios = effective_scenarios(cfg) if isinstance(cfg.get("scenarios"), list) else []
     names = [sc.get("name") for sc in scenarios]
     if len(names) != len(set(names)):
@@ -1032,12 +1733,18 @@ def blocking_problems(cfg, schema):
     if counts and isinstance(failed, int) and failed >= min(counts):
         problems.append(f"execution.max_failed_vms ({failed}) must be below the smallest vm_count ({min(counts)})")
     for sc in scenarios:
+        if cloud == "aws":
+            problems += aws_volume_problems(sc)
+            continue
+        if cloud == "gcp":
+            problems += gcp_disk_problems(sc)
+            continue
         if sc.get("os_disk_placement", "None") != "None" and (sc.get("os_disk_type") != "Standard_LRS" or sc.get("os_disk_caching") != "ReadOnly"):
             problems.append(f"scenario {sc.get('name')}: an ephemeral OS disk needs os_disk_type Standard_LRS and os_disk_caching ReadOnly")
         if sc.get("os_disk_type") == "PremiumV2_LRS":
             problems.append(f"scenario {sc.get('name')}: PremiumV2_LRS can't be an OS disk")
     text = json.dumps(cfg)
-    if re.search(r"github_pat_|ghp_[A-Za-z0-9]{20}|sk-ant-|-----BEGIN", text):
+    if re.search(r"github_pat_|ghp_[A-Za-z0-9]{20}|sk-ant-|-----BEGIN|AKIA[0-9A-Z]{16}|\"private_key\"", text):
         problems.append("the file looks like it contains a secret")
     return problems
 
@@ -1114,15 +1821,14 @@ def vm_sizes(sub_id, loc):
     return sizes
 
 
-def cmd_azure_check(data):
+def azure_check(cfg):
     """Read-only Azure checks for the builder: image SKUs, VM sizes (restrictions, vCPUs, local disks) and quota."""
     s = settings()
-    cfg = data.get("file")
-    if not isinstance(cfg, dict):
-        raise Fail("No research to check.")
+    if not os.path.exists("/usr/bin/az"):
+        raise Fail("The Azure CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
     r = az("account", "show", "-o", "json", timeout=30)
     if r.returncode != 0:
-        raise Fail("Not signed in to Azure: sign in under Testing > 2. Azure first.")
+        raise Fail("Not signed in to Azure: sign in under Setup > Azure first.")
     sub_args = ["--subscription", s["AZURE_SUBSCRIPTION"]] if UUID_RE.match(s.get("AZURE_SUBSCRIPTION", "")) else []
     account = json.loads(r.stdout)
     if sub_args:
@@ -1238,8 +1944,378 @@ def cmd_azure_check(data):
             results.append({"level": "fail", "text": f"{label}: {sc['os_disk_size_gb']} GB doesn't fit the {local:.0f} GiB local disk"})
         else:
             results.append({"level": "ok", "text": f"{label}: {sc['os_disk_size_gb']} GB fits the {local:.0f} GiB local disk"})
-    return {"ok": True, "subscription": account.get("name"), "subscription_id": account.get("id"), "results": results,
+    return {"ok": True, "cloud": "azure", "account": account.get("name"), "subscription": account.get("name"),
+            "subscription_id": account.get("id"), "results": results,
             "sizes": {f"{k[0]}|{k[1]}": v for k, v in sizes.items()}}
+
+
+def check_cached(key, ttl, fetch):
+    """fetch() -> (value, error), kept for ttl seconds in the state directory when it succeeded."""
+    folder = os.path.join(STATE_DIR, "check-cache")
+    path = os.path.join(folder, re.sub(r"[^A-Za-z0-9._-]", "_", key)[:200] + ".json")
+    try:
+        if time.time() - os.path.getmtime(path) < ttl:
+            return json.load(open(path, encoding="utf-8")), None
+    except (OSError, ValueError):
+        pass
+    value, err = fetch()
+    if not err:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(value, fh)
+    return value, err
+
+
+def aws_check(cfg):
+    """Read-only AWS checks for the builder, per region: the AMI filter resolves (newest match), the instance types are
+    offered (vCPUs, memory, architecture, EBS limits), the On-Demand Standard vCPU quota fits the largest scenario,
+    and the root volume settings are within EBS's limits."""
+    if not aws_bin():
+        raise Fail("The AWS CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    account = aws_account()
+    if not account:
+        raise Fail("Not signed in to AWS (or the sign-in expired): sign in under Setup > AWS first.")
+    acct = account["account_id"]
+    scenarios = effective_scenarios(cfg)
+    regions = sorted({str(sc.get("location", "")) for sc in scenarios})
+    bad = [r for r in regions if not AWS_REGION_RE.match(r)]
+    if bad:
+        raise Fail(f"{', '.join(bad)} isn't an AWS region name (such as eu-central-1).")
+    results, jobs = [], {}
+
+    def ami(region, owner, name):
+        return check_cached(f"ami-{acct}-{region}-{owner}-{name}", 6 * 3600, lambda: aws_json(
+            "ec2", "describe-images", "--region", region, "--owners", owner, "--filters", f"Name=name,Values={name}",
+            "--query", "sort_by(Images,&CreationDate)[-1].{name:Name,id:ImageId,arch:Architecture,created:CreationDate}",
+            timeout=90))
+
+    def types(region, names):
+        def fetch():
+            offered, err = aws_json("ec2", "describe-instance-type-offerings", "--region", region, "--location-type", "region",
+                                    "--filters", f"Name=instance-type,Values={','.join(names)}",
+                                    "--query", "InstanceTypeOfferings[].InstanceType", timeout=60)
+            if err:
+                return None, err
+            info, err = aws_json("ec2", "describe-instance-types", "--region", region,
+                                 "--filters", f"Name=instance-type,Values={','.join(names)}",
+                                 "--query", "InstanceTypes[].{name:InstanceType,vcpus:VCpuInfo.DefaultVCpus,"
+                                            "memory_mib:MemoryInfo.SizeInMiB,arch:ProcessorInfo.SupportedArchitectures,"
+                                            "ebs:EbsInfo.EbsOptimizedInfo}", timeout=60)
+            if err:
+                return None, err
+            return {"offered": sorted(offered or []), "info": {i["name"]: i for i in info or []}}, None
+        return check_cached(f"types-{acct}-{region}-{'_'.join(sorted(names))}", 86400, fetch)
+
+    def quota(region):
+        return check_cached(f"quota-{acct}-{region}-{AWS_STANDARD_QUOTA}", 600, lambda: aws_json(
+            "service-quotas", "get-service-quota", "--region", region, "--service-code", "ec2",
+            "--quota-code", AWS_STANDARD_QUOTA, "--query", "Quota.Value", timeout=60))
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for region in regions:
+            here = [sc for sc in scenarios if sc["location"] == region]
+            for sc in here:
+                a = sc["aws"]
+                key = ("ami", region, str(a.get("ami_owner")), str(a.get("ami_name")))
+                if key not in jobs:
+                    jobs[key] = pool.submit(ami, *key[1:])
+            jobs[("types", region)] = pool.submit(types, region, sorted({str(sc["vm_size"]) for sc in here}))
+            jobs[("quota", region)] = pool.submit(quota, region)
+        done = {k: f.result() for k, f in jobs.items()}
+
+    amis = {}
+    for (kind, region, *rest), (value, err) in done.items():
+        if kind != "ami":
+            continue
+        owner, name = rest
+        label = f"AMI {name} (owner {owner}) in {region}"
+        if err:
+            results.append({"level": "fail", "text": f"{label}: could not look it up ({err[:160]})"})
+        elif not value or not value.get("name"):
+            results.append({"level": "fail", "text": f"{label}: no image matches (deprecated AMIs don't count; check the name and the owner)"})
+        else:
+            amis[(region, owner, name)] = value
+            results.append({"level": "ok", "text": f"{label}: newest match {value['name']} ({value.get('arch')})"})
+
+    sizes = {}
+    for region in regions:
+        value, err = done[("types", region)]
+        here = [sc for sc in scenarios if sc["location"] == region]
+        for name in sorted({str(sc["vm_size"]) for sc in here}):
+            if err:
+                results.append({"level": "warn", "text": f"{name} in {region}: could not check ({err[:160]})"})
+                continue
+            info = value["info"].get(name)
+            if name not in value["offered"] or not info:
+                results.append({"level": "fail", "text": f"{name} in {region}: not offered in this region"})
+                continue
+            ebs = info.get("ebs") or {}
+            sizes[(region, name.lower())] = {
+                "name": name, "vcpus": int(info.get("vcpus") or 0), "memory_gib": round((info.get("memory_mib") or 0) / 1024, 1),
+                "arch": info.get("arch") or [], "ebs_baseline_iops": ebs.get("BaselineIops"), "ebs_max_iops": ebs.get("MaximumIops"),
+                "ebs_baseline_mbps": ebs.get("BaselineThroughputInMBps"), "ebs_max_mbps": ebs.get("MaximumThroughputInMBps")}
+            s_ = sizes[(region, name.lower())]
+            results.append({"level": "ok", "text": f"{name} in {region}: offered, {s_['vcpus']} vCPUs, {s_['memory_gib']:g} GiB"})
+        for sc in here:
+            a, info = sc["aws"], sizes.get((region, str(sc["vm_size"]).lower()))
+            image = amis.get((region, str(a.get("ami_owner")), str(a.get("ami_name"))))
+            if info and image and image.get("arch") and info["arch"] and image["arch"] not in info["arch"]:
+                results.append({"level": "fail", "text": f"scenario {sc.get('name')}: the AMI is {image['arch']}, {sc['vm_size']} runs "
+                                                         f"{'/'.join(info['arch'])} (Windows needs x86_64)"})
+
+    # quota: scenarios run one at a time, so the largest scenario per region must fit
+    for region in regions:
+        need, other = 0, set()
+        for sc in scenarios:
+            info = sizes.get((region, str(sc["vm_size"]).lower()))
+            if sc["location"] != region or not info:
+                continue
+            family = str(sc["vm_size"]).split(".")[0]
+            if AWS_STANDARD_FAMILY_RE.match(family):
+                need = max(need, info["vcpus"] * int(sc["vm_count"]))
+            else:
+                other.add(family)
+        for family in sorted(other):
+            results.append({"level": "warn", "text": f"quota for {family} in {region}: not checked (only the On-Demand Standard "
+                                                     "A, C, D, H, I, M, R, T, Z quota is); check it in the Service Quotas console"})
+        if not need:
+            continue
+        limit, err = done[("quota", region)]
+        if err or limit is None:
+            results.append({"level": "warn", "text": f"vCPU quota in {region}: could not read ({(err or 'no value')[:160]})"})
+            continue
+        limit = int(float(limit))
+        results.append({"level": "ok" if need <= limit else "fail",
+                        "text": f"On-Demand Standard vCPU quota in {region}: largest scenario needs {need} of {limit} "
+                                "(instances already running there count against it)"})
+
+    # root volume: EBS limits (AWS checks them only at deploy time) and the instance type's EBS limits
+    fine = {}
+    for sc in scenarios:
+        a, where = sc["aws"], f"scenario {sc.get('name')}"
+        kind, size = a.get("root_volume_type"), sc.get("os_disk_size_gb")
+        limits = EBS_LIMITS.get(kind)
+        iops = a.get("root_volume_iops")
+        tp = a.get("root_volume_throughput")
+        if kind == "gp3":
+            iops, tp = iops or 3000, tp or 125
+        if not limits or not isinstance(iops, int) or not isinstance(size, int):
+            continue
+        lo, hi = limits["iops"]
+        text = f"{where}: {kind} {size} GiB, {iops} IOPS" + (f", {tp} MB/s" if kind == "gp3" else "")
+        if not lo <= iops <= hi:
+            results.append({"level": "fail", "text": f"{text}: {kind} allows {lo}-{hi} IOPS"})
+        elif iops > limits["per_gib"] * size:
+            results.append({"level": "fail", "text": f"{text}: {kind} allows at most {limits['per_gib']} IOPS per GiB "
+                                                     f"({limits['per_gib'] * size} for {size} GiB): raise os_disk_size_gb"})
+        elif kind == "gp3" and isinstance(tp, int) and not limits["throughput"][0] <= tp <= limits["throughput"][1]:
+            results.append({"level": "fail", "text": f"{text}: gp3 allows {limits['throughput'][0]}-{limits['throughput'][1]} MB/s"})
+        elif kind == "gp3" and isinstance(tp, int) and tp > iops * limits["mbps_per_iops"]:
+            results.append({"level": "fail", "text": f"{text}: gp3 allows at most 0.25 MB/s per IOPS ({int(iops * 0.25)} MB/s "
+                                                     f"at {iops} IOPS)"})
+        else:
+            info = sizes.get((sc["location"], str(sc["vm_size"]).lower())) or {}
+            caps = [f"{info['ebs_baseline_iops']} IOPS" if info.get("ebs_baseline_iops") and iops > info["ebs_baseline_iops"] else "",
+                    f"{info['ebs_baseline_mbps']:g} MB/s" if info.get("ebs_baseline_mbps") and kind == "gp3" and tp > info["ebs_baseline_mbps"] else ""]
+            caps = [c for c in caps if c]
+            if caps:
+                results.append({"level": "warn", "text": f"{text}: above the EBS baseline of {sc['vm_size']} ({', '.join(caps)}; it bursts "
+                                                         "above it for 30 minutes at most), so the instance may cap the volume"})
+            else:
+                fine.setdefault(text.split(": ", 1)[1], []).append(str(sc.get("name")))
+    for volume, names in fine.items():
+        results.append({"level": "ok", "text": f"scenario{'s' if len(names) > 1 else ''} {', '.join(names)}: {volume}: within EBS limits"})
+    return {"ok": True, "cloud": "aws", "account": acct, "arn": account.get("arn"), "results": results,
+            "sizes": {f"{k[0]}|{k[1]}": v for k, v in sizes.items()}}
+
+
+def gcp_check(cfg):
+    """Read-only Google Cloud checks for the builder, per region: the image (family or pinned name) resolves and fits
+    the boot disk, the machine types are offered in an UP zone of the region (vCPUs, memory, architecture), the
+    regional CPU quotas (total and the series') fit the largest scenario, and the boot disk type suits the series."""
+    if not gcloud_bin():
+        raise Fail("The Google Cloud CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    account = gcp_account()
+    if not account:
+        raise Fail("Not signed in to Google Cloud (or the sign-in expired): sign in under Setup > Google Cloud first.")
+    s = settings()
+    project = gcp_project(s, account)
+    scenarios = effective_scenarios(cfg)
+    regions = sorted({str(sc.get("location", "")) for sc in scenarios})
+    bad = [r for r in regions if not GCP_REGION_RE.match(r)]
+    if bad:
+        raise Fail(f"{', '.join(bad)} isn't a GCP region name (such as europe-west4).")
+    results, jobs, user = [], {}, account["account"]
+    if not project:
+        results.append({"level": "warn", "text": "machine types, zones and quota not checked: no GCP project yet "
+                                                 "(Setup > Google Cloud creates it, or set one with gcloud)"})
+
+    def image(img_project, family, name):
+        args = (["compute", "images", "describe", name] if name else ["compute", "images", "describe-from-family", family])
+        return check_cached(f"gcp-image-{user}-{img_project}-{name or 'family-' + family}", 6 * 3600, lambda: gcloud_json(
+            *args, "--project", img_project, "--format=json(name,architecture,diskSizeGb,status)", timeout=90))
+
+    def machine_types(region, names):
+        plain = [n for n in names if "-custom-" not in n]
+        if not plain:
+            return {}, None
+        return check_cached(f"gcp-types-{project}-{region}-{'_'.join(plain)}", 86400, lambda: gcloud_json(
+            "compute", "machine-types", "list", "--project", project,
+            f"--filter=zone~^{region}- AND name=({' '.join(plain)})",
+            "--format=json(name,zone,guestCpus,memoryMb,architecture)", timeout=120))
+
+    def zones(region):
+        return check_cached(f"gcp-zones-{project}-{region}", 3600, lambda: gcloud_json(
+            "compute", "zones", "list", "--project", project, f"--filter=name~^{region}- AND status=UP",
+            "--format=json(name)", timeout=60))
+
+    def quotas(region):
+        return check_cached(f"gcp-quota-{project}-{region}", 600, lambda: gcloud_json(
+            "compute", "regions", "describe", region, "--project", project, "--format=json(quotas)", timeout=60))
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for sc in scenarios:
+            g = sc["gcp"]
+            key = ("image", str(g.get("image_project")), str(g.get("image_family")), str(g.get("image") or ""))
+            if key not in jobs:
+                jobs[key] = pool.submit(image, *key[1:])
+        if project:
+            for region in regions:
+                here = [sc for sc in scenarios if sc["location"] == region]
+                jobs[("types", region)] = pool.submit(machine_types, region, sorted({str(sc["vm_size"]) for sc in here}))
+                jobs[("zones", region)] = pool.submit(zones, region)
+                jobs[("quota", region)] = pool.submit(quotas, region)
+        done = {k: f.result() for k, f in jobs.items()}
+
+    images = {}
+    for key, (value, err) in done.items():
+        if key[0] != "image":
+            continue
+        _, img_project, family, name = key
+        label = f"image {name} (project {img_project})" if name else f"image family {family} (project {img_project})"
+        if err:
+            results.append({"level": "fail", "text": f"{label}: not found ({err[:160]})"})
+            continue
+        images[key[1:]] = value or {}
+        arch = (value or {}).get("architecture") or "X86_64"
+        results.append({"level": "ok" if arch == "X86_64" else "fail",
+                        "text": f"{label}: {'newest ' if not name else ''}{(value or {}).get('name')} ({arch}, {(value or {}).get('diskSizeGb')} GB)"})
+    for sc in scenarios:
+        g = sc["gcp"]
+        img = images.get((str(g.get("image_project")), str(g.get("image_family")), str(g.get("image") or "")))
+        try:
+            need_gb = int((img or {}).get("diskSizeGb") or 0)
+        except (TypeError, ValueError):
+            need_gb = 0
+        if need_gb and isinstance(sc.get("os_disk_size_gb"), int) and sc["os_disk_size_gb"] < need_gb:
+            results.append({"level": "fail", "text": f"scenario {sc.get('name')}: os_disk_size_gb {sc['os_disk_size_gb']} is smaller "
+                                                     f"than the image ({need_gb} GB)"})
+
+    sizes = {}
+    for region in (regions if project else []):
+        here = [sc for sc in scenarios if sc["location"] == region]
+        up, zerr = done[("zones", region)]
+        up = {z.get("name") for z in up or []}
+        value, err = done[("types", region)]
+        offered = {}
+        for item in (value or []):
+            zone = str(item.get("zone", "")).rsplit("/", 1)[-1]
+            entry = offered.setdefault(item["name"], {"name": item["name"], "vcpus": int(item.get("guestCpus") or 0),
+                                                      "memory_gib": round((item.get("memoryMb") or 0) / 1024, 1),
+                                                      "arch": [item.get("architecture") or "X86_64"], "zones": []})
+            if not up or zone in up:
+                entry["zones"].append(zone)
+        for name in sorted({str(sc["vm_size"]) for sc in here}):
+            if "-custom-" in name:
+                m = re.match(r"^([a-z0-9]+)-custom-(\d+)-(\d+)", name)
+                if m:
+                    sizes[(region, name)] = {"name": name, "vcpus": int(m.group(2)), "memory_gib": round(int(m.group(3)) / 1024, 1),
+                                             "arch": ["X86_64"], "zones": []}
+                results.append({"level": "warn", "text": f"{name} in {region}: custom machine type, availability not checked"})
+                continue
+            if err:
+                results.append({"level": "warn", "text": f"{name} in {region}: could not check ({err[:160]})"})
+                continue
+            info = offered.get(name)
+            if not info or not info["zones"]:
+                results.append({"level": "fail", "text": f"{name} in {region}: not offered in an UP zone of this region"})
+                continue
+            sizes[(region, name)] = info
+            arm = info["arch"][0] == "ARM64"
+            results.append({"level": "fail" if arm else "ok",
+                            "text": f"{name} in {region}: {'Arm64, no Windows' if arm else 'offered'}, {info['vcpus']} vCPUs, "
+                                    f"{info['memory_gib']:g} GB (zones {', '.join(sorted(info['zones']))})"})
+        for sc in here:
+            zone = sc["gcp"].get("zone")
+            info = sizes.get((region, str(sc["vm_size"])))
+            if zone and info and info["zones"] and zone not in info["zones"]:
+                results.append({"level": "fail", "text": f"scenario {sc.get('name')}: {sc['vm_size']} isn't offered in zone {zone} "
+                                                         f"(or the zone isn't UP); it is in {', '.join(sorted(info['zones']))}"})
+        # quota: scenarios run one at a time, so the largest scenario must fit
+        qvalue, qerr = done[("quota", region)]
+        if qerr:
+            results.append({"level": "warn", "text": f"quota in {region}: could not read ({qerr[:160]})"})
+            continue
+        q = {x.get("metric"): x for x in (qvalue or {}).get("quotas") or []}
+        needs = {}
+        for sc in here:
+            info = sizes.get((region, str(sc["vm_size"])))
+            if not info:
+                continue
+            n = int(sc["vm_count"])
+            series = str(sc["vm_size"]).split("-")[0].upper()
+            for metric, amount in (("CPUS", info["vcpus"] * n), (f"{series}_CPUS", info["vcpus"] * n), ("IN_USE_ADDRESSES", n)):
+                needs[metric] = max(needs.get(metric, 0), amount)
+            disk = {"pd-balanced": "SSD_TOTAL_GB", "pd-ssd": "SSD_TOTAL_GB", "pd-standard": "DISKS_TOTAL_GB"}.get(sc["gcp"].get("boot_disk_type"))
+            if disk and isinstance(sc.get("os_disk_size_gb"), int):
+                needs[disk] = max(needs.get(disk, 0), sc["os_disk_size_gb"] * n)
+        for metric, need in needs.items():
+            if metric not in q:
+                continue
+            free = int(float(q[metric].get("limit") or 0) - float(q[metric].get("usage") or 0))
+            results.append({"level": "ok" if need <= free else "fail",
+                            "text": f"quota {metric} in {region}: largest scenario needs {need}, {free} of {int(float(q[metric].get('limit') or 0))} free"})
+
+    # boot disk: machine series support, and provisioned performance (Google checks the exact limits at deploy time)
+    fine = {}
+    for sc in scenarios:
+        g, where = sc["gcp"], f"scenario {sc.get('name')}"
+        kind, series = g.get("boot_disk_type"), str(sc["vm_size"]).split("-")[0]
+        text = f"{kind} {sc.get('os_disk_size_gb')} GB" + (f", {g['boot_disk_iops']} IOPS" if g.get("boot_disk_iops") else "") \
+            + (f", {g['boot_disk_throughput']} MB/s" if g.get("boot_disk_throughput") else "")
+        if series in GCP_HYPERDISK_ONLY and not str(kind).startswith("hyperdisk"):
+            results.append({"level": "fail", "text": f"{where}: {series.upper()} machine types support Hyperdisk only, not {kind}"})
+        elif series in GCP_PD_ONLY and str(kind).startswith("hyperdisk"):
+            results.append({"level": "fail", "text": f"{where}: {series.upper()} machine types support pd-* boot disks only, not {kind}"})
+        elif kind == "pd-extreme" and isinstance(sc.get("os_disk_size_gb"), int) and sc["os_disk_size_gb"] < 500:
+            results.append({"level": "warn", "text": f"{where}: {text}: pd-extreme disks are usually 500 GB or larger; Google checks it at deploy time"})
+        elif kind == "hyperdisk-balanced" and isinstance(g.get("boot_disk_iops"), int) and isinstance(sc.get("os_disk_size_gb"), int) \
+                and g["boot_disk_iops"] > 500 * sc["os_disk_size_gb"]:
+            results.append({"level": "warn", "text": f"{where}: {text}: more than 500 IOPS per GB; Google checks the limits at deploy time"})
+        else:
+            fine.setdefault(text, []).append(str(sc.get("name")))
+    for disk, names in fine.items():
+        results.append({"level": "ok", "text": f"scenario{'s' if len(names) > 1 else ''} {', '.join(names)}: {disk}: no boot disk problem found"})
+    return {"ok": True, "cloud": "gcp", "account": user, "project": project, "results": results,
+            "sizes": {f"{k[0]}|{k[1]}": v for k, v in sizes.items()}}
+
+
+def cmd_cloud_check(data):
+    """Read-only checks of a research in its own cloud (research.cloud)."""
+    cfg = data.get("file")
+    if not isinstance(cfg, dict):
+        raise Fail("No research to check.")
+    cloud = cloud_of(cfg)
+    if cloud == "aws":
+        return aws_check(cfg)
+    if cloud == "azure":
+        return azure_check(cfg)
+    if cloud == "gcp":
+        need_available(settings(), "gcp")
+        return gcp_check(cfg)
+    raise Fail(f"research.cloud '{cloud}' isn't a cloud the appliance can check (azure, aws or gcp).")
 
 
 def cmd_submit_research(data):
@@ -1250,8 +2326,10 @@ def cmd_submit_research(data):
     cfg, mode = data.get("file"), str(data.get("mode", "new"))
     if not isinstance(cfg, dict) or mode not in ("new", "edit", "update"):
         raise Fail("Nothing to submit.")
-    schema_text = repo_text(s, token, SCHEMA_PATH)
-    schema = json.loads(schema_text) if schema_text else None
+    cloud = cloud_of(cfg)
+    schema, schema_error = read_schema(s, token, cloud if cloud in CLOUDS else "azure")
+    if schema_error:
+        raise Fail(schema_error)
     problems = blocking_problems(cfg, schema)
     if problems:
         raise Fail("The research isn't ready: " + "; ".join(problems[:5]))
@@ -1336,7 +2414,7 @@ def cmd_submit_research(data):
     if data.get("validate", True):
         slug = s.get("BENCHMARKLE_ENV")
         if not slug:
-            note = " Validation skipped: set up your environment first (Testing > 1)."
+            note = " Validation skipped: set up your environment first (Setup > GitHub access > Set up environment)."
         else:
             try:
                 run = dispatch_research(s, token, branch, slug, path, True, False)
@@ -1367,8 +2445,12 @@ COMMANDS = {
     "azure-subscriptions": cmd_azure_subscriptions, "azure-setup": cmd_azure_setup,
     "research-list": cmd_research_list, "run-research": cmd_run_research, "runs": cmd_runs,
     "run-progress": cmd_run_progress, "builder-context": cmd_builder_context, "research-file": cmd_research_file,
-    "azure-check": cmd_azure_check, "submit-research": cmd_submit_research, "pr-status": cmd_pr_status, "claude-research": cmd_claude_research,
+    "cloud-check": cmd_cloud_check, "azure-check": cmd_cloud_check, "submit-research": cmd_submit_research, "pr-status": cmd_pr_status, "claude-research": cmd_claude_research,
     "research-prs": cmd_research_prs,
+    "aws-login": cmd_aws_login, "aws-login-code": cmd_aws_login_code, "aws-cancel": cmd_aws_cancel,
+    "aws-regions": cmd_aws_regions, "aws-setup": cmd_aws_setup,
+    "gcp-login": cmd_gcp_login, "gcp-login-code": cmd_gcp_login_code, "gcp-cancel": cmd_gcp_cancel,
+    "gcp-regions": cmd_gcp_regions, "gcp-billing": cmd_gcp_billing, "gcp-setup": cmd_gcp_setup,
 }
 
 

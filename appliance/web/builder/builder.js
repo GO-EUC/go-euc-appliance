@@ -1,7 +1,10 @@
 // GO-EUC appliance: Research Builder.
-// A guided editor for GO-EUC/benchmarkle research files, based on its guides (docs/designing-a-research.md,
-// docs/test-scenario-catalogue.md, docs/framework-limits.md). It talks to /api/benchmarkle/* on the appliance,
-// which holds the GitHub token and the Azure sign-in. The draft lives in this browser (localStorage).
+// A guided editor for GO-EUC/benchmarkle research files, based on its guides (docs/designing-a-research.md and, per
+// cloud, docs/<cloud>/README.md, test-scenario-catalogue.md and framework-limits.md). A research runs on one cloud:
+// Azure (research.cloud missing or "azure"), AWS EC2 (research.cloud "aws") or Google Compute Engine (research.cloud
+// "gcp"). A cloud is offered when the appliance says benchmarkle has it (builder-context clouds.<cloud>.available).
+// It talks to /api/benchmarkle/* on the appliance, which holds the GitHub token and the cloud sign-ins. The draft
+// lives in this browser (localStorage).
 'use strict';
 
 const API = '/api/benchmarkle/';
@@ -10,65 +13,160 @@ const SETUP_MIN = 50; // estimate per attempt besides OBUX: provision, configure
 const JOB_LIMIT_MIN = 300; // research.yml: timeout of one scenario job, all attempts included
 const STEPS = ['Start', 'Question', 'Fixed settings', 'What varies', 'Scenarios', 'Sample & time', 'Check', 'Submit'];
 
-// Scenario settings: label, kind, what InfluxDB records (null = not recorded), notes from the guides.
-const SETTINGS = {
-  location: { label: 'Location', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. The analysis shows CPU metrics only when only the region differs.' },
-  vm_size: { label: 'VM size', kind: 'text', rec: 'tag sku', note: 'The analysis adds CPU and memory metrics when the size differs. Sizes have different disk caps, which changes storage results too.' },
-  image_publisher: { label: 'Image publisher', kind: 'text', rec: null, note: 'Not recorded: only image_sku is. Server images (MicrosoftWindowsServer) are untested as a desktop.' },
-  image_offer: { label: 'Image offer', kind: 'text', rec: null, note: 'Not recorded, but a different image_sku is enough for the analysis.' },
-  image_sku: { label: 'Image SKU', kind: 'text', rec: 'tag image_sku', note: 'Updates are installed during configure: you compare release plus today\'s updates. Run it in one go.' },
-  image_version: { label: 'Image version', kind: 'text', rec: null, note: 'Not recorded, and every scenario installs the current updates, so patch-level differences mostly disappear (catalogue 1.6).' },
-  os_disk_type: { label: 'OS disk type', kind: 'enum', rec: 'tag disk_sku', note: '' },
-  os_disk_size_gb: { label: 'OS disk size (GB)', kind: 'int', min: 128, max: 4095, rec: 'tag disk_size', note: 'Disks come in size tiers (P10 128, P15 256, P20 512, P30 1024, P40 2048, P50 4096 GiB). Test on tier boundaries.' },
-  os_disk_caching: { label: 'Disk caching', kind: 'enum', rec: null, note: 'Not recorded and not detected as a storage change: the report gets CPU metrics only. The scenario name is the only label.' },
-  os_disk_placement: { label: 'Ephemeral placement', kind: 'enum', rec: 'disk_sku = Ephemeral_<placement>', note: 'Ephemeral needs Standard_LRS, ReadOnly caching, a VM size with a local disk and a size that fits it.' },
-  vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the analysis shows CPU metrics only.' },
+// Scenario settings per cloud: label, kind, what InfluxDB records (null = not recorded), notes from the guides.
+// Keys with a dot are nested blocks in the file (obux.email = defaults.obux.email); the draft keeps them flat.
+const OBUX_SETTINGS = {
   'obux.timeout_minutes': { label: 'OBUX timeout (min)', kind: 'int', min: 10, max: 240, rec: null, note: 'Not recorded.' },
   'obux.email': { label: 'OBUX contact email', kind: 'text', rec: null, note: '' },
 };
-const FIXED_ORDER = ['location', 'vm_size', 'image_publisher', 'image_offer', 'image_sku', 'image_version', 'os_disk_type',
-  'os_disk_size_gb', 'os_disk_caching', 'os_disk_placement', 'vm_count', 'obux.timeout_minutes', 'obux.email'];
-const VARY_KEYS = ['image_sku', 'image_offer', 'image_publisher', 'image_version', 'vm_size', 'os_disk_type', 'os_disk_size_gb',
-  'os_disk_caching', 'os_disk_placement', 'location', 'vm_count'];
-const UNRECORDED = new Set(['location', 'image_publisher', 'image_offer', 'image_version', 'os_disk_caching', 'obux.timeout_minutes']);
-// The analysis adds disk metrics only when one of these differs (framework-limits.md, Analysis).
-const DISK_PROFILE = new Set(['os_disk_type', 'os_disk_size_gb', 'vm_size', 'image_sku', 'os_disk_placement']);
-const FALLBACK_ENUMS = {
-  os_disk_type: ['Standard_LRS', 'StandardSSD_LRS', 'Premium_LRS', 'PremiumV2_LRS', 'StandardSSD_ZRS', 'Premium_ZRS'],
-  os_disk_caching: ['None', 'ReadOnly', 'ReadWrite'],
-  os_disk_placement: ['None', 'CacheDisk', 'ResourceDisk', 'NvmeDisk'],
+const AZURE = {
+  label: 'Azure',
+  settings: Object.assign({
+    location: { label: 'Location', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. The analysis shows CPU metrics only when only the region differs.' },
+    vm_size: { label: 'VM size', kind: 'text', rec: 'tag sku', note: 'The analysis adds CPU and memory metrics when the size differs. Sizes have different disk caps, which changes storage results too.' },
+    image_publisher: { label: 'Image publisher', kind: 'text', rec: null, note: 'Not recorded: only image_sku is. Server images (MicrosoftWindowsServer) are untested as a desktop.' },
+    image_offer: { label: 'Image offer', kind: 'text', rec: null, note: 'Not recorded, but a different image_sku is enough for the analysis.' },
+    image_sku: { label: 'Image SKU', kind: 'text', rec: 'tag image_sku', note: 'Updates are installed during configure: you compare release plus today\'s updates. Run it in one go.' },
+    image_version: { label: 'Image version', kind: 'text', rec: null, note: 'Not recorded, and every scenario installs the current updates, so patch-level differences mostly disappear (catalogue 1.6).' },
+    os_disk_type: { label: 'OS disk type', kind: 'enum', rec: 'tag disk_sku', note: '' },
+    os_disk_size_gb: { label: 'OS disk size (GB)', kind: 'int', min: 128, max: 4095, rec: 'tag disk_size', note: 'Disks come in size tiers (P10 128, P15 256, P20 512, P30 1024, P40 2048, P50 4096 GiB). Test on tier boundaries.' },
+    os_disk_caching: { label: 'Disk caching', kind: 'enum', rec: null, note: 'Not recorded and not detected as a storage change: the report gets CPU metrics only. The scenario name is the only label.' },
+    os_disk_placement: { label: 'Ephemeral placement', kind: 'enum', rec: 'disk_sku = Ephemeral_<placement>', note: 'Ephemeral needs Standard_LRS, ReadOnly caching, a VM size with a local disk and a size that fits it.' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the analysis shows CPU metrics only.' },
+  }, OBUX_SETTINGS),
+  fixed: ['location', 'vm_size', 'image_publisher', 'image_offer', 'image_sku', 'image_version', 'os_disk_type',
+    'os_disk_size_gb', 'os_disk_caching', 'os_disk_placement', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
+  vary: ['image_sku', 'image_offer', 'image_publisher', 'image_version', 'vm_size', 'os_disk_type', 'os_disk_size_gb',
+    'os_disk_caching', 'os_disk_placement', 'location', 'vm_count'],
+  unrecorded: new Set(['location', 'image_publisher', 'image_offer', 'image_version', 'os_disk_caching', 'obux.timeout_minutes']),
+  // The analysis adds disk metrics only when one of these differs (framework-limits.md, Analysis).
+  diskProfile: new Set(['os_disk_type', 'os_disk_size_gb', 'vm_size', 'image_sku', 'os_disk_placement']),
+  cpuOnly: 'caching, location or vm_count',
+  enums: {
+    os_disk_type: ['Standard_LRS', 'StandardSSD_LRS', 'Premium_LRS', 'PremiumV2_LRS', 'StandardSSD_ZRS', 'Premium_ZRS'],
+    os_disk_caching: ['None', 'ReadOnly', 'ReadWrite'],
+    os_disk_placement: ['None', 'CacheDisk', 'ResourceDisk', 'NvmeDisk'],
+  },
+  // Used when the appliance isn't signed in to Azure (the list then comes from the Azure sign-in): [geo, [[value, label]]]
+  regions: [
+    ['Europe', ['West Europe', 'North Europe', 'France Central', 'Germany West Central', 'Italy North', 'Norway East', 'Poland Central', 'Spain Central', 'Sweden Central', 'Switzerland North']],
+    ['UK', ['UK South', 'UK West']],
+    ['US', ['East US', 'East US 2', 'Central US', 'South Central US', 'West US 2', 'West US 3']],
+    ['Asia Pacific', ['Australia East', 'Southeast Asia', 'East Asia', 'Japan East', 'Central India', 'Korea Central']],
+    ['Other', ['Canada Central', 'Brazil South', 'South Africa North', 'UAE North']],
+  ].map(([geo, list]) => [geo, list.map((name) => [name, name])]),
+  check: 'image, VM size and quota',
 };
+const AWS = {
+  label: 'AWS',
+  settings: Object.assign({
+    location: { label: 'Region', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. The analysis shows CPU metrics only when only the region differs. vCPU and VPC quotas are per region.' },
+    vm_size: { label: 'Instance type', kind: 'text', rec: 'tag sku', note: 'The analysis adds CPU and memory metrics when the type differs. The size also sets the EBS and network bandwidth, so storage results change too. Windows needs x86_64: no Graviton (m7g, c8g).' },
+    'aws.ami_owner': { label: 'AMI owner', kind: 'text', rec: null, note: 'Not recorded. amazon, self or an account id; a custom AMI must run EC2Launch and generate the Administrator password (catalogue 1.3).' },
+    'aws.ami_name': { label: 'AMI name filter', kind: 'text', rec: 'tag image_sku (the resolved AMI name)', note: 'The newest match is used, so two scenarios can get different monthly AMIs; the resolved name is recorded. Pin a full, dated name to fix one AMI. Windows Server Full only: Core has no desktop for OBUX.' },
+    os_disk_size_gb: { label: 'Root volume size (GB)', kind: 'int', min: 30, max: 16384, rec: 'tag disk_size', note: 'gp3 performance does not depend on size; gp2 gives 3 IOPS per GiB (bursting to 3,000 below 1,000 GiB).' },
+    'aws.root_volume_type': { label: 'Root volume type', kind: 'enum', rec: 'tag disk_sku', note: 'gp3 vs gp2 vs io1/io2. io1/io2 need IOPS; gp2 takes no IOPS; throughput is gp3 only.' },
+    'aws.root_volume_iops': { label: 'Volume IOPS', kind: 'int', min: 100, max: 256000, optional: 'AWS default (gp3: 3000)', rec: 'part of disk_sku', note: 'Required for io1/io2, not allowed with gp2. EBS allows at most 500 (gp3), 50 (io1) or 1000 (io2) IOPS per GiB. A small instance can cap a fast volume.' },
+    'aws.root_volume_throughput': { label: 'Volume throughput (MB/s)', kind: 'int', min: 125, max: 2000, optional: 'AWS default (gp3: 125)', rec: 'part of disk_sku', note: 'gp3 only, at most 0.25 MB/s per IOPS.' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the analysis shows CPU metrics only.' },
+  }, OBUX_SETTINGS),
+  fixed: ['location', 'vm_size', 'aws.ami_owner', 'aws.ami_name', 'os_disk_size_gb', 'aws.root_volume_type', 'aws.root_volume_iops',
+    'aws.root_volume_throughput', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
+  vary: ['vm_size', 'aws.ami_name', 'aws.ami_owner', 'aws.root_volume_type', 'aws.root_volume_iops', 'aws.root_volume_throughput',
+    'os_disk_size_gb', 'location', 'vm_count'],
+  unrecorded: new Set(['location', 'aws.ami_owner', 'obux.timeout_minutes']),
+  diskProfile: new Set(['vm_size', 'aws.ami_name', 'aws.root_volume_type', 'aws.root_volume_iops', 'aws.root_volume_throughput', 'os_disk_size_gb']),
+  cpuOnly: 'the region, the AMI owner or vm_count',
+  enums: { 'aws.root_volume_type': ['gp3', 'gp2', 'io1', 'io2'] },
+  // Used when the appliance doesn't know the regions (the list then comes from the AWS sign-in).
+  regions: [
+    ['Europe', [['eu-central-1', 'Frankfurt'], ['eu-west-1', 'Ireland'], ['eu-west-2', 'London'], ['eu-west-3', 'Paris'], ['eu-north-1', 'Stockholm'], ['eu-south-1', 'Milan'], ['eu-central-2', 'Zurich'], ['eu-south-2', 'Spain']]],
+    ['US', [['us-east-1', 'N. Virginia'], ['us-east-2', 'Ohio'], ['us-west-1', 'N. California'], ['us-west-2', 'Oregon']]],
+    ['Asia Pacific', [['ap-southeast-1', 'Singapore'], ['ap-southeast-2', 'Sydney'], ['ap-northeast-1', 'Tokyo'], ['ap-northeast-2', 'Seoul'], ['ap-south-1', 'Mumbai']]],
+    ['Other', [['ca-central-1', 'Canada Central'], ['sa-east-1', 'São Paulo'], ['me-central-1', 'UAE'], ['af-south-1', 'Cape Town']]],
+  ].map(([geo, list]) => [geo, list.map(([name, city]) => [name, `${name} · ${city}`])]),
+  check: 'instance types, AMI and vCPU quota',
+};
+const GCP = {
+  label: 'GCP',
+  settings: Object.assign({
+    location: { label: 'Region', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. The analysis shows CPU metrics only when only the region differs. The CPU, external IP and disk quotas are per region.' },
+    'gcp.zone': { label: 'Zone', kind: 'text', optional: 'first zone that offers the type', rec: null, note: 'Not recorded. A zone of the region (europe-west4-a). Without it each machine type gets the first UP zone of the region that offers it, which can differ between types. A scenario in another region needs its own zone.' },
+    vm_size: { label: 'Machine type', kind: 'text', rec: 'tag sku', note: 'The analysis adds CPU and memory metrics when the type differs. The vCPU count also sets the network bandwidth and the disk caps. Windows needs x86_64: no Arm (t2a, c4a). Custom types read n2-custom-4-16384.' },
+    'gcp.image_project': { label: 'Image project', kind: 'text', rec: null, note: 'Not recorded. windows-cloud has the license-included Windows Server images; your own project for a golden image (catalogue 1.3).' },
+    'gcp.image_family': { label: 'Image family', kind: 'text', rec: 'tag image_sku (the resolved image name)', note: 'The newest non-deprecated image of the family is used, so two scenarios can get different monthly images; the resolved name is recorded. Desktop Experience families only (windows-2025, windows-2022): -core has no desktop for OBUX.' },
+    'gcp.image': { label: 'Exact image (pinned)', kind: 'text', optional: 'newest image of the family', rec: 'tag image_sku', note: 'Pins one image and wins over the family (windows-server-2025-dc-v20251111). Google deprecates and later deletes old images.' },
+    os_disk_size_gb: { label: 'Boot disk size (GB)', kind: 'int', min: 50, max: 65536, rec: 'tag disk_size', note: 'The Windows images are 50 GB. Persistent Disk performance grows with the size (capped by the vCPU count); Hyperdisk Balanced performance is set, not sized.' },
+    'gcp.boot_disk_type': { label: 'Boot disk type', kind: 'enum', rec: 'tag disk_sku', note: 'The machine series must support the type: C4 and N4 only Hyperdisk, N2, N2D, E2 and T2D only pd-*, C3 both. pd-extreme needs IOPS and a large machine type.' },
+    'gcp.boot_disk_iops': { label: 'Boot disk IOPS', kind: 'int', min: 100, max: 160000, optional: 'GCE default', rec: 'part of disk_sku', note: 'Required for pd-extreme, optional for hyperdisk-balanced, not allowed with pd-balanced, pd-ssd and pd-standard.' },
+    'gcp.boot_disk_throughput': { label: 'Boot disk throughput (MB/s)', kind: 'int', min: 140, max: 2400, optional: 'GCE default', rec: 'part of disk_sku', note: 'hyperdisk-balanced only. Set IOPS and throughput explicitly: GCE\'s defaults depend on the disk size.' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the analysis shows CPU metrics only. Every VM needs an external IP (IN_USE_ADDRESSES quota).' },
+  }, OBUX_SETTINGS),
+  fixed: ['location', 'gcp.zone', 'vm_size', 'gcp.image_project', 'gcp.image_family', 'gcp.image', 'os_disk_size_gb', 'gcp.boot_disk_type',
+    'gcp.boot_disk_iops', 'gcp.boot_disk_throughput', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
+  vary: ['vm_size', 'gcp.image_family', 'gcp.image', 'gcp.image_project', 'gcp.boot_disk_type', 'gcp.boot_disk_iops', 'gcp.boot_disk_throughput',
+    'os_disk_size_gb', 'location', 'gcp.zone', 'vm_count'],
+  unrecorded: new Set(['location', 'gcp.zone', 'gcp.image_project', 'obux.timeout_minutes']),
+  diskProfile: new Set(['vm_size', 'gcp.image_family', 'gcp.image', 'gcp.boot_disk_type', 'gcp.boot_disk_iops', 'gcp.boot_disk_throughput', 'os_disk_size_gb']),
+  cpuOnly: 'the region, the zone, the image project or vm_count',
+  enums: { 'gcp.boot_disk_type': ['pd-balanced', 'pd-ssd', 'pd-standard', 'pd-extreme', 'hyperdisk-balanced'] },
+  // Used when the appliance doesn't know the regions (the list then comes from the Google Cloud sign-in).
+  regions: [
+    ['Europe', [['europe-west4', 'Netherlands'], ['europe-west1', 'Belgium'], ['europe-west3', 'Frankfurt'], ['europe-west2', 'London'], ['europe-west9', 'Paris'], ['europe-north1', 'Finland'], ['europe-west6', 'Zurich'], ['europe-southwest1', 'Madrid'], ['europe-west8', 'Milan'], ['europe-central2', 'Warsaw']]],
+    ['US', [['us-central1', 'Iowa'], ['us-east1', 'South Carolina'], ['us-east4', 'N. Virginia'], ['us-west1', 'Oregon'], ['us-west2', 'Los Angeles'], ['us-south1', 'Dallas']]],
+    ['Asia Pacific', [['asia-southeast1', 'Singapore'], ['asia-northeast1', 'Tokyo'], ['asia-east1', 'Taiwan'], ['asia-south1', 'Mumbai'], ['australia-southeast1', 'Sydney']]],
+    ['Other', [['northamerica-northeast1', 'Montréal'], ['southamerica-east1', 'São Paulo'], ['me-west1', 'Tel Aviv'], ['africa-south1', 'Johannesburg']]],
+  ].map(([geo, list]) => [geo, list.map(([name, city]) => [name, `${name} · ${city}`])]),
+  check: 'machine types, image and CPU quota',
+};
+const CLOUDS = { azure: AZURE, aws: AWS, gcp: GCP };
+const CLOUD_IDS = Object.keys(CLOUDS);
+const CLOUD_BLURB = { azure: 'Windows 11 and marketplace images', aws: 'EC2, Windows Server AMIs', gcp: 'Compute Engine, Windows Server images' };
+const SETUP_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' }; // the cards under Setup > Cloud providers
+const an = (label) => (/^[AEIOU]/.test(label) ? 'an' : 'a'); // an Azure / an AWS / a GCP research
+// GCP machine series (the part before the first dash) and the boot disk types they take (docs/gcp/framework-limits.md).
+const GCP_HYPERDISK_ONLY = ['c4', 'n4'];
+const GCP_PD_ONLY = ['n2', 'n2d', 'e2', 't2d'];
 const BAD_DISK_TYPES = { PremiumV2_LRS: 'fail', StandardSSD_ZRS: 'warn', Premium_ZRS: 'warn' };
-// Used when the appliance isn't signed in to Azure (the list then comes from the Azure sign-in).
-const FALLBACK_LOCATIONS = [
-  ['Europe', ['West Europe', 'North Europe', 'France Central', 'Germany West Central', 'Italy North', 'Norway East', 'Poland Central', 'Spain Central', 'Sweden Central', 'Switzerland North']],
-  ['UK', ['UK South', 'UK West']],
-  ['US', ['East US', 'East US 2', 'Central US', 'South Central US', 'West US 2', 'West US 3']],
-  ['Asia Pacific', ['Australia East', 'Southeast Asia', 'East Asia', 'Japan East', 'Central India', 'Korea Central']],
-  ['Other', ['Canada Central', 'Brazil South', 'South Africa North', 'UAE North']],
-];
-function locationGroups() {
-  if (ctx && ctx.locations && ctx.locations.length) {
-    const groups = {};
-    for (const l of ctx.locations) (groups[l.geo || 'Other'] = groups[l.geo || 'Other'] || []).push(l.display);
-    const order = ['Europe', 'UK', 'US', 'Canada', 'Mexico', 'South America', 'Asia Pacific', 'Middle East', 'Africa'];
-    return Object.entries(groups).sort((a, b) => ((order.indexOf(a[0]) + 1) || 99) - ((order.indexOf(b[0]) + 1) || 99));
-  }
-  return FALLBACK_LOCATIONS;
-}
-function locationSelect(value, onchange, placeholder) {
-  const groups = locationGroups();
-  const known = groups.some(([, list]) => list.includes(value));
-  return h('select', { onchange: (e) => onchange(e.target.value) },
-    placeholder ? h('option', { value: '' }, placeholder) : null,
-    !known && value ? h('option', { value, selected: true }, `${value} (not in the list)`) : null,
-    groups.map(([geo, list]) => h('optgroup', { label: geo }, list.map((name) => h('option', { value: name, selected: name === value }, name)))));
-}
+const EBS_IOPS_PER_GIB = { gp3: 500, io1: 50, io2: 1000 };
 
 let ctx = null; // builder-context from the appliance
 let draft = null;
 let saveTimer = null;
+let startCloud = 'azure'; // the cloud the Start step creates a research for
 const tracking = { run: null, pr: null, timers: [] };
+
+// The cloud of a draft (old drafts without one are Azure), its settings and its part of builder-context.
+const cloudOf = (d) => (d && ['aws', 'gcp'].includes(d.cloud) ? d.cloud : 'azure');
+const cloud = () => CLOUDS[cloudOf(draft)];
+const cloudCtx = (c) => (ctx.clouds && ctx.clouds[c || cloudOf(draft)]) || {};
+// A cloud is offered when the appliance has it and benchmarkle's ref supports it (a missing "available" is an older
+// appliance: Azure and AWS were always available there).
+const offered = (c) => !!(ctx.clouds && ctx.clouds[c]) && ctx.clouds[c].available !== false;
+const unavailableReason = (c) => (!(ctx.clouds && ctx.clouds[c]) ? 'not supported by this appliance version yet' : ctx.clouds[c].unavailable_reason || `benchmarkle has no ${CLOUDS[c].label} support yet`);
+function setting(key) {
+  return cloud().settings[key] || { label: key, kind: 'text', rec: null, note: `Not a setting of ${an(cloud().label)} ${cloud().label} research: remove it.` };
+}
+
+function locationGroups() {
+  const regions = cloudCtx().regions;
+  if (regions && regions.length) {
+    const byName = cloudOf(draft) !== 'azure'; // AWS and GCP files hold the region name, Azure files its display name
+    const groups = {};
+    for (const l of regions) (groups[l.geo || 'Other'] = groups[l.geo || 'Other'] || []).push(byName ? [l.name, l.display && l.display !== l.name ? `${l.name} · ${l.display}` : l.name] : [l.display, l.display]);
+    const order = ['Europe', 'UK', 'US', 'Canada', 'Mexico', 'South America', 'Asia Pacific', 'Middle East', 'Africa'];
+    return Object.entries(groups).sort((a, b) => ((order.indexOf(a[0]) + 1) || 99) - ((order.indexOf(b[0]) + 1) || 99));
+  }
+  return cloud().regions;
+}
+function locationSelect(value, onchange, placeholder) {
+  const groups = locationGroups();
+  const known = groups.some(([, list]) => list.some(([v]) => v === value));
+  return h('select', { onchange: (e) => onchange(e.target.value) },
+    placeholder ? h('option', { value: '' }, placeholder) : null,
+    !known && value ? h('option', { value, selected: true }, `${value} (not in the list)`) : null,
+    groups.map(([geo, list]) => h('optgroup', { label: geo }, list.map(([v, label]) => h('option', { value: v, selected: v === value }, label)))));
+}
 
 // ----------------------------------------------------------------------------- helpers
 
@@ -97,14 +195,28 @@ const SLUG40 = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SLUG24 = /^[a-z0-9][a-z0-9-]{0,23}$/;
 function fmtMin(min) { const hh = Math.floor(min / 60), mm = Math.round(min % 60); return hh ? `${hh} h ${String(mm).padStart(2, '0')} m` : `${mm} m`; }
 function enumOf(key) {
-  const p = ctx && ctx.schema && ctx.schema.definitions && ctx.schema.definitions.scenarioSettings.properties[key];
-  return (p && p.enum) || FALLBACK_ENUMS[key] || [];
+  const schema = cloudCtx().schema;
+  let p = schema && schema.definitions && schema.definitions.scenarioSettings;
+  for (const part of key.split('.')) p = p && p.properties && p.properties[part];
+  return (p && p.enum) || cloud().enums[key] || [];
 }
 function vcpusOf(size, location) {
-  const az = draft && draft.azure && draft.azure.sizes;
-  const loc = String(location || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const hit = az && az[`${loc}|${String(size).toLowerCase()}`];
+  const sizes = draft && draft.check && draft.check.sizes;
+  const s = String(size || '').toLowerCase();
+  const loc = String(location || '').toLowerCase();
+  const hit = sizes && (sizes[`${loc}|${s}`] || sizes[`${loc.replace(/[^a-z0-9]/g, '')}|${s}`]);
   if (hit && hit.vcpus) return hit.vcpus;
+  if (cloudOf(draft) === 'aws') {
+    // EC2 sizes: medium 1, large 2, xlarge 4, Nxlarge 4N (a guess until the AWS check knows the type)
+    const m = /\.(?:(medium)|(large)|(\d*)xlarge)$/.exec(s);
+    return !m ? 0 : m[1] ? 1 : m[2] ? 2 : 4 * (Number(m[3]) || 1);
+  }
+  if (cloudOf(draft) === 'gcp') {
+    // <series>-<type>-<vCPUs>, custom <series>-custom-<vCPUs>-<MB>; the shared-core E2 types have 2 vCPUs
+    if (/^e2-(micro|small|medium)$/.test(s)) return 2;
+    const m = /^[a-z0-9]+-(?:custom-(\d+)-\d+|[a-z]+-(\d+))/.exec(s);
+    return m ? Number(m[1] || m[2]) : 0;
+  }
   const m = /^Standard_[A-Za-z]+?(\d+)/.exec(size || '');
   return m ? Number(m[1]) : 0;
 }
@@ -119,51 +231,66 @@ async function api(path, body) {
 
 // ----------------------------------------------------------------------------- draft model
 
-function flatDefaults(defaults) {
+const NESTED = ['aws', 'gcp', 'obux']; // blocks merged per key; the draft keeps their keys flat as "block.key"
+const isSet = (v) => v !== undefined && v !== null && v !== '';
+function flatten(obj) {
   const out = {};
-  const b = ctx.builtin_defaults;
-  for (const key of FIXED_ORDER) {
-    if (key.startsWith('obux.')) {
-      const sub = key.slice(5);
-      const v = defaults && defaults.obux && defaults.obux[sub] !== undefined ? defaults.obux[sub] : b.obux[sub];
-      out[key] = v;
-    } else {
-      out[key] = defaults && defaults[key] !== undefined ? defaults[key] : b[key];
-    }
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (NESTED.includes(k) && v && typeof v === 'object' && !Array.isArray(v)) for (const [sk, sv] of Object.entries(v)) out[`${k}.${sk}`] = sv;
+    else out[k] = v;
   }
   return out;
 }
-function flatScenario(sc) {
-  const s = {};
-  for (const [k, v] of Object.entries(sc)) {
-    if (k === 'name') continue;
-    if (k === 'obux' && v && typeof v === 'object') for (const [ok, ov] of Object.entries(v)) s[`obux.${ok}`] = ov;
-    else s[k] = v;
+function nest(flat) {
+  const out = {};
+  for (const [k, v] of Object.entries(flat)) {
+    if (!isSet(v)) continue;
+    const dot = k.indexOf('.');
+    if (dot > 0) (out[k.slice(0, dot)] = out[k.slice(0, dot)] || {})[k.slice(dot + 1)] = v;
+    else out[k] = v;
   }
+  // top-level settings first, then the nested blocks (as the benchmarkle examples are written)
+  return Object.fromEntries(Object.entries(out).sort((a, b) => (typeof a[1] === 'object') - (typeof b[1] === 'object')));
+}
+// Every setting of the cloud pinned: the file's value, else the built-in default. Optional settings without a
+// built-in default (AWS IOPS and throughput) stay unset. Keys that aren't settings of the cloud are kept, so the
+// schema check reports them.
+function flatDefaults(defaults, c) {
+  const flat = flatten(defaults);
+  const builtin = flatten((ctx.clouds && ctx.clouds[c] && ctx.clouds[c].builtin_defaults) || {});
+  const out = {};
+  for (const key of CLOUDS[c].fixed) out[key] = key in flat ? flat[key] : builtin[key];
+  for (const [key, v] of Object.entries(flat)) if (!(key in out) && key !== 'name') out[key] = v;
+  return out;
+}
+function flatScenario(sc) {
+  const s = flatten(sc);
+  delete s.name;
   return { name: sc.name || '', s };
 }
-function blankDraft() {
+function blankDraft(c) {
+  c = cloudOf({ cloud: c });
   return {
-    v: 1, mode: 'new', path: '', branch: '', prNumber: null, prUrl: '', template: '', origId: '',
+    v: 1, cloud: c, mode: 'new', path: '', branch: '', prNumber: null, prUrl: '', template: '', origId: '',
     question: '', title: '', id: '', idTouched: false,
-    defaults: flatDefaults({ vm_count: 10, obux: { timeout_minutes: 60 } }),
+    defaults: flatDefaults({ vm_count: 10, obux: { timeout_minutes: 60 } }, c),
     vary: [], values: {}, aa: false,
     scenarios: [],
     execution: clone(ctx.default_execution),
     influx: clone(ctx.influx_placeholder),
-    step: 0, validate: true, prTitle: '', prBody: '', prBodyTouched: false, azure: null, azureKey: '', submitted: null,
+    step: 0, validate: true, prTitle: '', prBody: '', prBodyTouched: false, check: null, checkKey: '', submitted: null,
   };
 }
 function draftFromFile(cfg, meta) {
-  const d = blankDraft();
-  Object.assign(d, meta || {});
   const r = cfg.research || {};
+  const d = blankDraft(r.cloud);
+  Object.assign(d, meta || {});
   d.question = r.description || ''; d.title = r.title || ''; d.id = r.id || ''; d.idTouched = true;
-  d.defaults = flatDefaults(cfg.defaults || {});
+  d.defaults = flatDefaults(cfg.defaults || {}, d.cloud);
   d.scenarios = (cfg.scenarios || []).map(flatScenario);
   d.vary = [...new Set(d.scenarios.flatMap((sc) => Object.keys(sc.s)))];
   d.values = {};
-  for (const key of d.vary) d.values[key] = [...new Set(d.scenarios.map((sc) => (key in sc.s ? sc.s[key] : d.defaults[key])))];
+  for (const key of d.vary) d.values[key] = [...new Set(d.scenarios.map((sc) => (key in sc.s ? sc.s[key] : d.defaults[key])))].filter(isSet);
   d.execution = Object.assign(clone(ctx.default_execution), cfg.execution || {});
   if (meta && meta.keepInflux && cfg.influx) d.influx = clone(cfg.influx);
   return d;
@@ -172,27 +299,27 @@ function effective(sc) { return Object.assign({}, draft.defaults, sc.s, { name: 
 function toFile(d) {
   const research = { id: d.id, title: d.title };
   if (d.question.trim()) research.description = d.question.trim();
-  const defaults = {};
-  const obux = {};
-  for (const key of FIXED_ORDER) {
-    const v = d.defaults[key];
-    if (key.startsWith('obux.')) {
-      if (key === 'obux.email' && !v) continue;
-      obux[key.slice(5)] = v;
-    } else defaults[key] = v;
-  }
-  defaults.obux = obux;
-  const scenarios = d.scenarios.map((sc) => {
-    const out = { name: sc.name };
-    const ob = {};
-    for (const [k, v] of Object.entries(sc.s)) {
-      if (k.startsWith('obux.')) ob[k.slice(5)] = v; else out[k] = v;
-    }
-    if (Object.keys(ob).length) out.obux = ob;
-    return out;
-  });
+  if (cloudOf(d) !== 'azure') research.cloud = cloudOf(d); // Azure is the default: no cloud key
+  const flat = Object.assign({}, d.defaults);
+  if (!flat['obux.email']) delete flat['obux.email'];
+  const defaults = nest(flat);
+  defaults.obux = defaults.obux || {};
+  const scenarios = d.scenarios.map((sc) => Object.assign({ name: sc.name }, nest(sc.s)));
   return { research, influx: d.influx, defaults, scenarios, execution: d.execution };
 }
+// AWS and GCP: a volume type that takes no IOPS or throughput drops them (as the cloud requires), like ephemeral does
+// on Azure. GCP: a zone that isn't in the region is dropped too (the default zone of the region is then used).
+function fixVolume(obj) {
+  const type = obj['aws.root_volume_type'];
+  if (type === 'gp2') delete obj['aws.root_volume_iops'];
+  if (type && type !== 'gp3') delete obj['aws.root_volume_throughput'];
+  const disk = obj['gcp.boot_disk_type'];
+  if (/^pd-(balanced|ssd|standard)$/.test(disk || '')) delete obj['gcp.boot_disk_iops'];
+  if (disk && disk !== 'hyperdisk-balanced') delete obj['gcp.boot_disk_throughput'];
+  if (isSet(obj['gcp.zone']) && isSet(obj.location) && !String(obj['gcp.zone']).startsWith(`${obj.location}-`)) delete obj['gcp.zone'];
+}
+// Settings whose change runs fixVolume (and redraws the step).
+const fixes = (key) => key === 'aws.root_volume_type' || key === 'gcp.boot_disk_type' || (key === 'location' && cloudOf(draft) === 'gcp');
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -267,6 +394,10 @@ function checks() {
   const file = toFile(d);
   const scs = d.scenarios.map(effective);
   const ids = new Set((ctx.research || []).map((r) => r.id).filter(Boolean));
+  const c = cloud();
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp', azure = cloudOf(d) === 'azure';
+  // 0 the cloud itself (a draft from before benchmarkle's ref lost the cloud, or an older appliance)
+  if (!offered(cloudOf(d))) add('fail', 1, `${c.label} research can't run: ${unavailableReason(cloudOf(d))}. Switch the cloud, or wait until benchmarkle has it.`);
   // 1 question
   if (d.question.trim()) add('ok', 1, 'One question, written in the description', true);
   else add('warn', 1, 'Write the question down (research.description): it is shown in the plan summary and helps whoever reads the data later', true);
@@ -279,8 +410,10 @@ function checks() {
   else add('ok', 1, 'New, valid research id', true);
   if (d.mode === 'edit' && d.id === d.origId) add('warn', 1, 'Editing an existing research: past runs of this id get mixed with new ones in the analysis. Change the id if the question changed');
   // 2 fixed settings
-  add('ok', 2, 'Every setting pinned in defaults (the builder writes all of them)', true);
-  for (const sc of scs) {
+  const unset = c.fixed.filter((k) => !setting(k).optional && k !== 'obux.email' && !isSet(d.defaults[k]));
+  if (unset.length) add('fail', 2, `Fixed settings without a value: ${unset.map((k) => setting(k).label).join(', ')}`, true);
+  else add('ok', 2, 'Every setting pinned in defaults (the builder writes all of them)', true);
+  if (azure) for (const sc of scs) {
     const lvl = BAD_DISK_TYPES[sc.os_disk_type];
     if (lvl === 'fail') add('fail', sc === scs[0] ? 2 : 4, `${sc.name || 'defaults'}: PremiumV2_LRS can't be an OS disk (fails at deploy time)`);
     if (lvl === 'warn') add('warn', 2, `${sc.name}: ${sc.os_disk_type}: the Terraform sets no zones; zonal setups are untested`);
@@ -291,6 +424,56 @@ function checks() {
     if (/^win10-/.test(sc.image_sku) && !/-g2$/.test(sc.image_sku) && /_v[5-7]$/.test(sc.vm_size)) add('warn', 2, `${sc.name}: v5-v7 sizes need a Generation 2 image: use the -g2 Windows 10 SKU`);
     if (/^Standard_B/i.test(sc.vm_size)) add('warn', 2, `${sc.name}: burstable B-series sizes depend on CPU credits; results vary with credit balance (catalogue 2.6)`);
     if (/Server/i.test(sc.image_publisher)) add('warn', 2, `${sc.name}: Windows Server images are untested as a desktop OS (catalogue 1.5)`);
+  }
+  if (aws) scs.forEach((sc, i) => {
+    // The volume rules of Benchmarkle.psm1 (Test-ScenarioSetting), after merging defaults and the scenario.
+    const own = d.scenarios[i].s;
+    const type = sc['aws.root_volume_type'];
+    const iops = sc['aws.root_volume_iops'], tput = sc['aws.root_volume_throughput'];
+    const inherited = (k) => (k in own ? '' : ', inherited from the fixed settings: a scenario can\'t remove it, so leave it out of the fixed settings and set it per scenario');
+    if ((type === 'io1' || type === 'io2') && !isSet(iops)) add('fail', 4, `${sc.name}: ${type} needs Volume IOPS (aws.root_volume_iops)`, true);
+    if (type === 'gp2' && isSet(iops)) add('fail', i || 'aws.root_volume_iops' in own ? 4 : 2, `${sc.name}: gp2 takes no IOPS (${iops}${inherited('aws.root_volume_iops')})`, true);
+    if (type !== 'gp3' && isSet(tput)) add('fail', i || 'aws.root_volume_throughput' in own ? 4 : 2, `${sc.name}: throughput is gp3 only, not ${type} (${tput} MB/s${inherited('aws.root_volume_throughput')})`, true);
+    const perGib = EBS_IOPS_PER_GIB[type];
+    if (perGib && isSet(iops) && iops > perGib * sc.os_disk_size_gb) add('fail', 4, `${sc.name}: ${iops} IOPS on ${sc.os_disk_size_gb} GiB is over ${type}'s ${perGib} IOPS per GiB (fails at deploy time): raise the volume size`);
+    if (type === 'gp3' && isSet(tput) && tput > 0.25 * (isSet(iops) ? iops : 3000)) add('fail', 4, `${sc.name}: gp3 allows at most 0.25 MB/s per IOPS: ${tput} MB/s needs ${Math.ceil(tput * 4)} IOPS (fails at deploy time)`);
+    const family = String(sc.vm_size || '').split('.')[0];
+    if (/^[a-z]+\d+g[a-z]*$/.test(family)) add('fail', 4, `${sc.name}: ${sc.vm_size} is Graviton (Arm64): there are no Windows AMIs for it`);
+    if (/^g\d/.test(family)) add('warn', 4, `${sc.name}: GPU instance types get no driver and no GPU counters (catalogue 7.x)`);
+    if (/^t\d/.test(family)) add('warn', 2, `${sc.name}: T-family instances run in unlimited mode: results show full speed, not the baseline, and CPU above it is billed extra (catalogue 2.6)`);
+    if (/-flex$/.test(family)) add('warn', 2, `${sc.name}: flex instances reach full CPU speed most of the time, not all of it: compare the spread too (catalogue 2.7)`);
+    if (/\.metal/.test(sc.vm_size)) add('warn', 2, `${sc.name}: bare metal types are untested`);
+    if (/-Core-/i.test(sc['aws.ami_name'])) add('fail', 2, `${sc.name}: a Windows Server Core AMI has no desktop: every VM fails the benchmark`);
+    else if (sc['aws.ami_owner'] === 'amazon' && !/^Windows_Server-2025-English-Full-/.test(sc['aws.ami_name'] || '')) add('warn', 2, `${sc.name}: only Windows Server 2025 Full has run end to end: start another AMI with a small pilot`);
+  });
+  if (gcp) {
+    add('warn', 2, 'Nothing has run on GCP yet (benchmarkle docs/gcp/README.md): start with a small pilot (vm_count 2, max_attempts 1) and read the logs');
+    scs.forEach((sc, i) => {
+      // The boot disk and zone rules of Benchmarkle.psm1 (Test-ScenarioSetting), after merging defaults and the scenario.
+      const own = d.scenarios[i].s;
+      const type = sc['gcp.boot_disk_type'];
+      const iops = sc['gcp.boot_disk_iops'], tput = sc['gcp.boot_disk_throughput'], zone = sc['gcp.zone'];
+      const inherited = (k, what) => (k in own ? '' : `, inherited from the fixed settings: a scenario can't remove it, so ${what}`);
+      const step = (k) => (i || k in own ? 4 : 2);
+      if (type === 'pd-extreme' && !isSet(iops)) add('fail', 4, `${sc.name}: pd-extreme needs Boot disk IOPS (gcp.boot_disk_iops)`, true);
+      if (/^pd-(balanced|ssd|standard)$/.test(type || '') && isSet(iops)) add('fail', step('gcp.boot_disk_iops'), `${sc.name}: ${type} takes no IOPS (${iops}${inherited('gcp.boot_disk_iops', 'leave it out of the fixed settings and set it per scenario')})`, true);
+      if (type !== 'hyperdisk-balanced' && isSet(tput)) add('fail', step('gcp.boot_disk_throughput'), `${sc.name}: throughput is hyperdisk-balanced only, not ${type} (${tput} MB/s${inherited('gcp.boot_disk_throughput', 'leave it out of the fixed settings and set it per scenario')})`, true);
+      if (isSet(zone) && !String(zone).startsWith(`${sc.location}-`)) add('fail', step('gcp.zone'), `${sc.name}: zone ${zone} is not in region ${sc.location}${inherited('gcp.zone', 'a scenario in another region must set its own zone')}`, true);
+      const size = String(sc.vm_size || '');
+      const series = size.split('-')[0];
+      if (/^[a-z]\d+a$/.test(series)) add('fail', 4, `${sc.name}: ${size} is Arm64: there are no Windows images for it`);
+      if (GCP_HYPERDISK_ONLY.includes(series) && /^pd-/.test(type || '')) add('warn', 4, `${sc.name}: ${series.toUpperCase()} machine types take only Hyperdisk, not ${type} (fails at deploy time): use hyperdisk-balanced`);
+      if (GCP_PD_ONLY.includes(series) && type === 'hyperdisk-balanced') add('warn', 4, `${sc.name}: ${series.toUpperCase()} machine types take only Persistent Disk (pd-*), not Hyperdisk (fails at deploy time)`);
+      if (type === 'pd-extreme' && !/^m\d/.test(series) && vcpusOf(size, sc.location) < 64) add('warn', 4, `${sc.name}: pd-extreme only works on large machine types (N2 with 64+ vCPUs, M-series): ${size} fails at deploy time`);
+      if (type === 'hyperdisk-balanced' && (!isSet(iops) || !isSet(tput))) add('warn', 2, `${sc.name}: set Boot disk IOPS and throughput for hyperdisk-balanced: GCE's defaults depend on the disk size and reading them back into disk_sku is untested`);
+      if (type === 'pd-standard') add('warn', 2, `${sc.name}: pd-standard is a hard disk: configure (Windows Update) can take much longer, so check the time budget (catalogue 3.1)`);
+      if (/^(e2-(micro|small|medium)|f1-micro|g1-small)$/.test(size)) add('warn', 2, `${sc.name}: ${size} is a shared-core type, too small for Windows with OBUX (catalogue 2.6)`);
+      else if (series === 'e2') add('warn', 2, `${sc.name}: E2 runs on whatever Intel or AMD platform GCE has, on a shared host: compare the spread too, and use more VMs (catalogue 2.6)`);
+      if (/^[ag]\d+$/.test(series)) add('warn', 4, `${sc.name}: accelerator (GPU) machine types get no driver and no GPU counters (catalogue 7.x)`);
+      const image = String(sc['gcp.image'] || sc['gcp.image_family'] || '');
+      if (/(^|-)core(-|$)/.test(image)) add('fail', 2, `${sc.name}: a Windows Server Core image has no desktop: every VM fails the benchmark`);
+      if (sc['gcp.image_project'] && sc['gcp.image_project'] !== 'windows-cloud') add('warn', 2, `${sc.name}: a custom image must keep the windows-server license, be x86_64 and run the GCE Windows guest environment; start with a small pilot (catalogue 1.3)`);
+    });
   }
   if (d.influx.url === ctx.influx_placeholder.url) add('info', 2, 'influx.url is the placeholder: your environment\'s INFLUX_URL replaces it at run time');
   if (!d.defaults['obux.email']) add('info', 2, 'No OBUX email: the environment\'s OBUX_EMAIL is used when set');
@@ -303,10 +486,19 @@ function checks() {
   else if (new Set(names).size !== names.length) add('fail', 4, 'Scenario names must be unique', true);
   else if (names.some((n) => /^(test|scenario|s|run)?-?\d+$/.test(n))) add('warn', 4, 'Name scenarios after the difference (premium-512-readonly, not test2)', true);
   else if (scs.length) add('ok', 4, 'Scenario names are valid and unique', true);
-  const varied = VARY_KEYS.filter((k) => new Set(scs.map((s) => JSON.stringify(s[k]))).size > 1);
-  const unrecorded = varied.filter((k) => UNRECORDED.has(k));
-  if (unrecorded.length) add('warn', 4, `${unrecorded.map((k) => SETTINGS[k].label).join(', ')} isn't recorded in InfluxDB: the scenario name is the only label`);
-  if (varied.length && !varied.some((k) => DISK_PROFILE.has(k))) add('warn', 4, 'Only caching, location or vm_count differ: the analysis shows CPU metrics only, no disk metrics');
+  const varied = c.vary.filter((k) => new Set(scs.map((s) => JSON.stringify(s[k]))).size > 1);
+  const unrecorded = varied.filter((k) => c.unrecorded.has(k));
+  if (unrecorded.length) add('warn', 4, `${unrecorded.map((k) => setting(k).label).join(', ')} isn't recorded in InfluxDB: the scenario name is the only label`);
+  if (varied.length && !varied.some((k) => c.diskProfile.has(k))) add('warn', 4, `Only ${c.cpuOnly} differ: the analysis shows CPU metrics only, no disk metrics`);
+  if (aws && varied.includes('os_disk_size_gb') && scs.every((s) => s['aws.root_volume_type'] === 'gp3') && !varied.some((k) => /iops|throughput/.test(k))) {
+    add('warn', 4, 'gp3 performance does not depend on the volume size: a gp3 size test measures nothing (use gp2, catalogue 3.3)');
+  }
+  if (gcp && varied.includes('os_disk_size_gb') && scs.every((s) => s['gcp.boot_disk_type'] === 'hyperdisk-balanced') && !varied.some((k) => /iops|throughput/.test(k))) {
+    add('warn', 4, 'Hyperdisk Balanced performance is set, not sized: a size test measures almost nothing (use pd-balanced, catalogue 3.3)');
+  }
+  if (gcp && varied.includes('vm_size') && scs.some((s) => !isSet(s['gcp.zone']))) {
+    add('warn', 4, 'No zone pinned: each machine type gets the first zone of the region that offers it, which can differ between types and isn\'t recorded. Set a zone that offers all of them (Fixed settings)');
+  }
   if (scs.length > 1 && !varied.length) add('info', 4, 'Nothing differs between the scenarios: an A/A noise-floor test');
   if (scs.length > 2) add('info', 4, 'More than 2 scenarios: report.md shows Δ% only against the first comparison; all comparisons are in data.json');
   if (varied.length > 1) add('info', 4, 'Several settings vary: scenarios run hours apart, so alternate the variants to spread drift');
@@ -325,22 +517,30 @@ function checks() {
   else if (est.worstScenario > JOB_LIMIT_MIN * 0.8) add('warn', 5, `A scenario can take ${fmtMin(est.worstScenario)} with retries: close to the ${JOB_LIMIT_MIN}-minute job limit`, true);
   else if (scs.length) add('ok', 5, `Attempts × time per scenario (${fmtMin(est.worstScenario)}) under ${JOB_LIMIT_MIN} minutes`, true);
   if (est.maxVms > 50) add('warn', 5, 'More than 50 VMs: Ansible works in batches, so the VMs no longer start OBUX together');
+  if (gcp && est.maxVms > 8) add('info', 5, `Every GCP VM has an external IP: the region's IN_USE_ADDRESSES quota must allow ${est.maxVms} (new projects often have 8)`);
   // 6 check
   const json = JSON.stringify(file);
   if (/github_pat_|ghp_[A-Za-z0-9]{20}|sk-ant-|-----BEGIN/.test(json)) add('fail', 6, 'The file looks like it contains a secret', true);
   else add('ok', 6, 'No secrets in the file', true);
-  if (ctx.schema) for (const e of schemaErrors(ctx.schema, file)) add('fail', /^\/research/.test(e) ? 1 : /^\/defaults/.test(e) ? 2 : /^\/execution/.test(e) ? 5 : 4, `Schema: ${e}`);
-  if (draft.azure && draft.azureKey === azureKey()) {
-    for (const r of draft.azure.results) add(r.level, 6, `Azure: ${r.text}`);
-  } else add('warn', 6, 'Azure not checked yet: image, VM size and quota (Check step)', true);
+  const schema = cloudCtx().schema;
+  if (schema) for (const e of schemaErrors(schema, file)) add('fail', /^\/research/.test(e) ? 1 : /^\/defaults/.test(e) ? 2 : /^\/execution/.test(e) ? 5 : 4, `Schema: ${e}`);
+  else if (offered(cloudOf(d))) add('warn', 6, `The ${c.label} schema couldn't be read: the file is checked when you submit it`);
+  if (checkFresh()) {
+    for (const r of d.check.results) add(r.level, 6, `${c.label}: ${r.text}`);
+  } else add('warn', 6, `${c.label} not checked yet: ${c.check} (Check step)`, true);
   return out;
 }
-function azureKey() {
-  return JSON.stringify(draft.scenarios.map((sc) => {
+// What the cloud check looked at: a check is stale when one of these changed.
+function checkKey() {
+  return JSON.stringify([cloudOf(draft), draft.scenarios.map((sc) => {
     const e = effective(sc);
-    return [e.location, e.vm_size, e.vm_count, e.image_publisher, e.image_offer, e.image_sku, e.image_version, e.os_disk_placement, e.os_disk_size_gb];
-  }));
+    if (cloudOf(draft) === 'gcp') return [e.location, e['gcp.zone'], e.vm_size, e.vm_count, e['gcp.image_project'], e['gcp.image_family'], e['gcp.image'], e['gcp.boot_disk_type'], e['gcp.boot_disk_iops'], e['gcp.boot_disk_throughput'], e.os_disk_size_gb];
+    return cloudOf(draft) === 'aws'
+      ? [e.location, e.vm_size, e.vm_count, e['aws.ami_owner'], e['aws.ami_name'], e['aws.root_volume_type'], e['aws.root_volume_iops'], e['aws.root_volume_throughput'], e.os_disk_size_gb]
+      : [e.location, e.vm_size, e.vm_count, e.image_publisher, e.image_offer, e.image_sku, e.image_version, e.os_disk_placement, e.os_disk_size_gb];
+  })]);
 }
+const checkFresh = () => !!(draft.check && draft.checkKey === checkKey());
 const RANK = { fail: 0, warn: 1, info: 2, ok: 3 };
 function stepLevel(list, step) {
   const own = list.filter((c) => c.step === step);
@@ -362,10 +562,18 @@ function renderNav() {
     type: 'button', class: `step ${draft && draft.step === i ? 'current' : ''} ${stepLevel(list, i)}`,
     disabled: !draft && i > 0, onclick: () => { draft.step = i; changed(true); },
   }, h('span', { class: 'dot' }), `${i + 1}  ${name}`)));
-  const docs = ctx && ctx.docs;
-  put(document.getElementById('guides'), ...(docs ? [
-    ['designing-a-research', 'Designing a research'], ['test-scenario-catalogue', 'Test scenario catalogue'], ['framework-limits', 'Framework limits'],
-  ].map(([k, label]) => h('a', { href: docs[k], target: '_blank', rel: 'noopener' }, label, ' ↗')) : []));
+  if (!ctx) return;
+  const c = cloud(), docs = cloudCtx(), shared = ctx.shared_docs || {};
+  const cloudDocs = docs.docs || {};
+  put(document.getElementById('cloud'), draft ? h('span', { class: `badge cloud ${cloudOf(draft)}` }, c.label) : null);
+  put(document.getElementById('guides'), ...[
+    [shared.designing, 'Designing a research'],
+    [cloudDocs.readme && `${cloudDocs.readme}#settings-reference`, `${c.label} settings reference`],
+    [cloudDocs.catalogue, `${c.label} scenario catalogue`],
+    [shared.limits, 'Framework limits'],
+    [cloudDocs.limits, `${c.label} framework limits`],
+    [shared.index, 'All documentation'],
+  ].filter(([href]) => href).map(([href, label]) => h('a', { href, target: '_blank', rel: 'noopener' }, label, ' ↗')));
 }
 function renderSummary() {
   const box = document.getElementById('summary');
@@ -386,6 +594,7 @@ function renderSummary() {
       : h('li', { class: 'ok' }, 'Nothing to fix.')),
     h('h3', {}, 'Estimate'),
     h('table', { class: 'kv' },
+      h('tr', {}, h('td', {}, 'Cloud'), h('td', {}, cloud().label)),
       h('tr', {}, h('td', {}, 'Scenarios'), h('td', {}, est.scenarios)),
       h('tr', {}, h('td', {}, 'VM deployments'), h('td', {}, est.deployments)),
       h('tr', {}, h('td', {}, 'Peak vCPUs'), h('td', {}, est.peak ? `${est.peak} (largest scenario)` : '?')),
@@ -418,28 +627,74 @@ function renderStep() {
 
 function startFrom(newDraft) {
   const hasContent = draft && (draft.title || draft.scenarios.length);
-  if (hasContent && !confirm('Replace the current draft?')) return;
-  draft = newDraft; draft.step = 1; changed(true);
+  const other = hasContent && cloudOf(draft) !== cloudOf(newDraft);
+  const question = other
+    ? `Replace your ${cloud().label} draft "${draft.title || '(untitled)'}" with a new ${CLOUDS[cloudOf(newDraft)].label} research? Settings don't carry over between clouds.`
+    : 'Replace the current draft?';
+  if (hasContent && !confirm(question)) return;
+  draft = newDraft; startCloud = cloudOf(draft); draft.step = 1; changed(true);
+}
+// What the appliance knows about a cloud: signed in (for the Check step), and whether your environment can run it.
+function cloudStatus(c) {
+  const cc = cloudCtx(c), label = CLOUDS[c].label;
+  const acc = cc.account;
+  const who = !acc ? null : c === 'aws' ? `account ${acc.account_id || acc.arn || '?'}`
+    : c === 'gcp' ? `${acc.account || '?'}${acc.project ? ` · project ${acc.project}` : ''}` : `subscription ${acc.subscription || acc.subscription_id || '?'}`;
+  if (!offered(c)) return [h('span', { class: 'badge warn' }, `${label}: ${unavailableReason(c)}`)];
+  return [
+    h('span', { class: `badge ${acc ? 'ok' : ''}` }, acc ? `signed in: ${who}` : 'not signed in on the appliance'),
+    ' ',
+    cc.ready === false
+      ? h('span', { class: 'badge warn', title: (cc.missing || []).join(', ') }, `environment not set up for ${label}`)
+      : cc.ready ? h('span', { class: 'badge ok' }, `environment ready for ${label}`) : null,
+  ];
+}
+function cloudPicker() {
+  const pick = (c) => {
+    if (c === startCloud) return;
+    startCloud = c;
+    if (!started()) draft = Object.assign(blankDraft(c), { step: 0, lastPr: draft && draft.lastPr });
+    changed(true);
+  };
+  const cc = cloudCtx(startCloud), label = CLOUDS[startCloud].label;
+  const setupName = SETUP_NAME[startCloud];
+  const notes = [];
+  if (offered(startCloud)) {
+    if (!cc.account) notes.push(`Sign in under Setup > ${setupName} on the appliance page for the Check step.`);
+    if (cc.ready === false) notes.push(`A run needs ${(cc.missing || []).join(', ') || `the ${label} variables`} in your GitHub environment (Setup > ${setupName}); you can still design and submit.`);
+  }
+  return h('div', { class: 'cloud-pick' },
+    h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Cloud' }, CLOUD_IDS.map((c) => h('button', {
+      type: 'button', role: 'radio', 'aria-checked': String(c === startCloud), class: c === startCloud ? 'on' : '',
+      disabled: !offered(c), title: offered(c) ? null : unavailableReason(c), onclick: () => pick(c),
+    }, h('strong', {}, CLOUDS[c].label), h('span', {}, offered(c) ? CLOUD_BLURB[c] : unavailableReason(c))))),
+    h('div', { class: 'cloud-state' }, cloudStatus(startCloud), notes.map((n) => h('p', { class: 'hint' }, n))));
 }
 
 function stepStart() {
   const sel = { template: null };
-  const out = stepHead(0, 'Start from a template from the Test scenario catalogue, from scratch, or from an existing research file. Your draft is kept in this browser.');
+  const label = CLOUDS[startCloud].label;
+  const out = stepHead(0, 'Pick the cloud, then start from a template of its scenario catalogue, from scratch, or from an existing research file. One research runs on one cloud. Your draft is kept in this browser.');
   if (ctx.load_error) out.push(h('p', { class: 'error' }, ctx.load_error));
+  out.push(cloudPicker());
   const cards = [];
   if (draft && (draft.title || draft.scenarios.length)) {
     cards.push(h('div', { class: 'card' }, h('h3', {}, 'Continue your draft'),
-      h('p', {}, `${draft.title || '(untitled)'} · ${draft.scenarios.length} scenario(s) · ${draft.mode === 'new' ? 'new research' : draft.mode === 'edit' ? `edit of ${draft.path}` : `PR #${draft.prNumber}`}`),
-      h('button', { type: 'button', class: 'primary', onclick: () => { draft.step = 1; changed(true); } }, 'Continue')));
+      h('p', {}, `${draft.title || '(untitled)'} · ${cloud().label} · ${draft.scenarios.length} scenario(s) · ${draft.mode === 'new' ? 'new research' : draft.mode === 'edit' ? `edit of ${draft.path}` : `PR #${draft.prNumber}`}`),
+      h('button', { type: 'button', class: 'primary', onclick: () => { startCloud = cloudOf(draft); draft.step = 1; changed(true); } }, 'Continue')));
   }
   const ai = ctx.claude || {};
   if (ai.key) cards.unshift(askClaudeCard(ai));
-  cards.push(h('div', { class: 'card' }, h('h3', {}, 'Blank research'), h('p', {}, 'Built-in defaults, 10 VMs per scenario; you add the scenarios.'),
-    h('button', { type: 'button', onclick: () => startFrom(blankDraft()) }, 'Start blank')));
+  else out.push(h('p', { class: 'hint' }, 'Save an Anthropic API key under Setup > Anthropic API key on the appliance page to let Claude design a research from your own words.'));
+  cards.push(h('div', { class: 'card' }, h('h3', {}, `Blank ${label} research`), h('p', {}, `${label} built-in defaults, 10 VMs per scenario; you add the scenarios.`),
+    h('button', { type: 'button', onclick: () => startFrom(blankDraft(startCloud)) }, 'Start blank')));
   const files = (ctx.research || []);
-  const fileSel = h('select', {}, files.map((f) => h('option', { value: f.config }, `${f.title} (${f.config})`)));
+  const cloudTag = (f) => CLOUDS[cloudOf(f)].label;
+  const fileSel = h('select', {}, files.map((f) => h('option', { value: f.config }, `${cloudTag(f)} · ${f.title} (${f.config})`)));
+  const firstOfCloud = files.find((f) => cloudOf(f) === startCloud);
+  if (firstOfCloud) fileSel.value = firstOfCloud.config;
   cards.push(h('div', { class: 'card' }, h('h3', {}, 'Edit an existing research file'),
-    h('p', {}, 'Opens a pull request that changes the file on a dated branch.'), fileSel,
+    h('p', {}, 'Opens a pull request that changes the file on a dated branch. The cloud comes from the file.'), fileSel,
     h('button', { type: 'button', disabled: !files.length, onclick: async () => {
       const r = await api('research-file', { path: fileSel.value });
       if (!r.ok) { alert(r.message); return; }
@@ -458,9 +713,9 @@ function stepStart() {
     } }, 'Load')));
   out.push(h('div', { class: 'grid' }, cards));
 
-  out.push(h('h3', {}, 'From the Test scenario catalogue'));
-  const cat = ctx.catalogue;
-  if (!cat) { out.push(h('p', { class: 'error' }, ctx.catalogue_error || 'The catalogue is unavailable.')); return out; }
+  out.push(h('h3', {}, `From the ${label} scenario catalogue`));
+  const cat = cloudCtx(startCloud).catalogue;
+  if (!cat) { out.push(h('p', { class: 'error' }, cloudCtx(startCloud).catalogue_error || 'The catalogue is unavailable.')); return out; }
   const detail = h('div', { class: 'template-detail' }, h('p', { class: 'hint' }, 'Pick a test type below to see what it answers and its caveats.'));
   out.push(detail);
   const byCat = {};
@@ -503,37 +758,46 @@ function aiCost(usage) {
 }
 function askClaudeCard(ai) {
   const hasDraft = draft && (draft.title || draft.scenarios.length);
-  const prompt = h('textarea', { rows: 5, placeholder: 'For example: "Does an ephemeral OS disk make Windows 11 25H2 logons faster than Premium SSD on a 4-vCPU AMD VM?" or "Compare D4as_v6 and D4as_v7 with 10 VMs each in Sweden Central."' },
+  const label = CLOUDS[startCloud].label;
+  const prompt = h('textarea', { rows: 5, placeholder: startCloud === 'aws'
+    ? 'For example: "Does gp3 at 6000 IOPS make Windows Server 2025 faster than the 3000 IOPS default on m7i.xlarge?" or "Compare m7i.xlarge and m7a.xlarge with 10 VMs each in eu-west-1."'
+    : startCloud === 'gcp'
+      ? 'For example: "Does pd-ssd beat pd-balanced at 128 GB on n2-standard-4, Windows Server 2025?" or "Compare n2-standard-4 and n2d-standard-4 with 10 VMs each in europe-west4."'
+      : 'For example: "Does an ephemeral OS disk make Windows 11 25H2 logons faster than Premium SSD on a 4-vCPU AMD VM?" or "Compare D4as_v6 and D4as_v7 with 10 VMs each in Sweden Central."' },
     (draft && draft.ai && draft.ai.prompt) || '');
   const change = h('input', { type: 'checkbox' });
   const status = h('p', { class: 'hint' });
-  const button = h('button', { type: 'button', class: 'primary', disabled: !ai.available, onclick: async () => {
+  const button = h('button', { type: 'button', class: 'primary', disabled: !ai.available || !offered(startCloud), onclick: async () => {
     const text = prompt.value.trim();
     if (text.length < 10) { status.textContent = 'Describe what you want to test (a sentence or two).'; return; }
     const useCurrent = change.checked && hasDraft;
+    const target = useCurrent ? cloudOf(draft) : startCloud;
     button.disabled = true;
     status.className = 'hint';
     const started = Date.now();
     const tick = setInterval(() => {
       const s = Math.round((Date.now() - started) / 1000);
-      status.textContent = `Claude is designing the research with the benchmarkle guides... ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} (usually one to three minutes)`;
+      status.textContent = `Claude is designing the ${CLOUDS[target].label} research with the benchmarkle guides... ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} (usually one to three minutes)`;
     }, 1000);
-    const r = await api('claude-research', { prompt: text, current: useCurrent ? toFile(draft) : null });
+    const r = await api('claude-research', { prompt: text, cloud: target, current: useCurrent ? toFile(draft) : null });
     clearInterval(tick);
     button.disabled = false;
     if (!r.ok) { status.textContent = r.message; status.className = 'error'; return; }
     const keep = useCurrent ? { mode: draft.mode, path: draft.path, branch: draft.branch, prNumber: draft.prNumber, prUrl: draft.prUrl, origId: draft.origId, keepInflux: true } : { mode: 'new' };
-    const d = draftFromFile(r.research, keep);
+    const research = r.research || {};
+    research.research = research.research || {};
+    if (target !== 'azure') research.research.cloud = target; else delete research.research.cloud; // the cloud asked for
+    const d = draftFromFile(research, keep);
     if (useCurrent) { d.influx = clone(draft.influx); d.submitted = draft.submitted; } else d.influx = clone(ctx.influx_placeholder);
     if (/@example\.com$/.test(d.defaults['obux.email'] || '')) d.defaults['obux.email'] = '';
     d.ai = { prompt: text, explanation: r.explanation, caveats: r.caveats || [], problems: r.problems || [], repaired: r.repaired, usage: r.usage, at: new Date().toISOString() };
     if (useCurrent) { draft = d; draft.step = 1; changed(true); } else startFrom(d);
   } }, 'Design with Claude');
   return h('div', { class: 'card wide ai' },
-    h('h3', {}, 'Ask Claude ', h('span', { class: 'badge ok' }, 'uses your Anthropic API key')),
-    h('p', {}, "Describe the test in your own words. Claude designs the research with benchmarkle's own guides (Designing a research, the Test scenario catalogue, Framework limits and the schema); the builder then checks it, and you review and adjust it in the steps before anything is submitted."),
+    h('h3', {}, `Ask Claude for ${an(label)} ${label} research `, h('span', { class: 'badge ok' }, 'uses your Anthropic API key')),
+    h('p', {}, `Describe the test in your own words. Claude designs the research with benchmarkle's own guides (Designing a research, and the ${label} settings reference, scenario catalogue, framework limits and schema); the builder then checks it, and you review and adjust it in the steps before anything is submitted.`),
     prompt,
-    hasDraft ? h('label', { class: 'check' }, change, 'Change my current draft instead of starting a new research') : null,
+    hasDraft ? h('label', { class: 'check' }, change, `Change my current ${cloud().label} draft instead of starting a new research`) : null,
     button,
     !ai.available ? h('p', { class: 'error' }, "The Anthropic SDK isn't installed on the appliance yet: run Maintenance > Run Full Appliance Update.") : null,
     status,
@@ -552,11 +816,24 @@ function aiNotes() {
     h('button', { type: 'button', onclick: () => { draft.ai = null; changed(true); } }, 'Hide'));
 }
 
+function switchCloud(c) {
+  const d = draft;
+  if (c === cloudOf(d)) return;
+  if ((d.scenarios.length || d.vary.length) && !confirm(`Switch this research to ${CLOUDS[c].label}? Its settings and scenarios don't carry over: you start again from the ${CLOUDS[c].label} defaults. The question, title, id and sample settings are kept.`)) { render(); return; }
+  d.defaults = flatDefaults({ vm_count: d.defaults.vm_count, obux: { timeout_minutes: d.defaults['obux.timeout_minutes'], email: d.defaults['obux.email'] || undefined } }, c);
+  Object.assign(d, { cloud: c, scenarios: [], vary: [], values: {}, aa: false, check: null, checkKey: '' });
+  startCloud = c;
+  changed(true);
+}
 function stepQuestion() {
   const d = draft;
   const idInput = h('input', { type: 'text', value: d.id, maxlength: 40, oninput: (e) => { d.id = e.target.value.trim(); d.idTouched = true; changed(); } });
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp';
   return [
-    ...stepHead(1, 'Write the question down, with one variable. Good: "Does ReadOnly caching beat ReadWrite on a 512 GB Premium SSD?" Too broad: "Which disk and VM size is best?"'),
+    ...stepHead(1, aws
+      ? 'Write the question down, with one variable. Good: "Does gp3 at 6,000 IOPS beat the 3,000 IOPS default on m7i.xlarge, Windows Server 2025?" Too broad: "Which instance and volume is best?"'
+      : gcp ? 'Write the question down, with one variable. Good: "Does pd-ssd beat pd-balanced at 128 GB on n2-standard-4, Windows Server 2025?" Too broad: "Which machine type and disk is best?"'
+        : 'Write the question down, with one variable. Good: "Does ReadOnly caching beat ReadWrite on a 512 GB Premium SSD?" Too broad: "Which disk and VM size is best?"'),
     aiNotes(),
     field('What do you want to find out?', h('textarea', { rows: 3, oninput: (e) => { d.question = e.target.value; changed(); } }, d.question),
       h('p', { class: 'hint' }, 'Stored as research.description: shown in the plan summary and to whoever reads the data later.')),
@@ -566,54 +843,90 @@ function stepQuestion() {
       changed();
     } }), h('p', { class: 'hint' }, '3-120 characters, stored with every data point.')),
     field('Research id', idInput, h('p', { class: 'hint' }, `Lowercase a-z, 0-9 and -, max 40. Becomes research/${d.mode === 'new' ? '<id>' : ''}.json and the research tag in InfluxDB; the analysis finds runs by it.`)),
+    field('Cloud', h('select', { class: 'narrow', onchange: (e) => switchCloud(e.target.value) },
+      CLOUD_IDS.map((c) => h('option', { value: c, selected: c === cloudOf(d), disabled: !offered(c) }, offered(c) ? CLOUDS[c].label : `${CLOUDS[c].label} (${unavailableReason(c)})`))),
+    h('p', { class: 'hint' }, aws
+      ? 'Written as research.cloud "aws". AWS runs license-included Windows Server AMIs (no Windows 11), so results are not like-for-like with Azure Windows 11 runs: compare AWS instance types with each other.'
+      : gcp ? 'Written as research.cloud "gcp". Google Cloud runs license-included Windows Server images (no Windows 11), so results are not like-for-like with Azure Windows 11 runs: compare machine types with each other. Nothing has run on GCP yet: start with a small pilot.'
+        : 'Azure is the default cloud: the file has no research.cloud. A cross-cloud comparison is two researches, one per cloud.')),
     issuesFor(1), navButtons(1)];
 }
 
+const dlId = (key) => `dl-${key.replace(/\./g, '-')}`;
 function settingInput(key, value, onchange, opts) {
-  const meta = SETTINGS[key];
+  const meta = setting(key);
   opts = opts || {};
   if (meta.kind === 'enum') {
-    return h('select', { onchange: (e) => onchange(e.target.value) }, enumOf(key).map((v) =>
-      h('option', { value: v, selected: v === value }, v + (BAD_DISK_TYPES[v] ? ' (fails or untested)' : ''))));
+    const list = enumOf(key);
+    return h('select', { onchange: (e) => onchange(e.target.value) },
+      !list.includes(value) ? h('option', { value: value === undefined ? '' : value, selected: true }, isSet(value) ? `${value} (not allowed)` : '') : null,
+      list.map((v) => h('option', { value: v, selected: v === value }, v + (BAD_DISK_TYPES[v] ? ' (fails or untested)' : ''))));
   }
   if (meta.kind === 'location') return locationSelect(value, onchange);
   if (meta.kind === 'int') {
-    return h('input', { type: 'number', min: meta.min, max: meta.max, value, oninput: (e) => { const n = parseInt(e.target.value, 10); if (!Number.isNaN(n)) onchange(n); } });
+    return h('input', { type: 'number', min: meta.min, max: meta.max, value: isSet(value) ? value : '', placeholder: meta.optional ? (opts.compact ? 'not set' : meta.optional) : null, oninput: (e) => {
+      const n = parseInt(e.target.value, 10);
+      if (!Number.isNaN(n)) onchange(n); else if (meta.optional && e.target.value === '') onchange(undefined);
+    } });
   }
-  return h('input', { type: 'text', value: value === undefined ? '' : value, list: opts.list ? `dl-${key.replace('.', '-')}` : null, oninput: (e) => onchange(e.target.value.trim()) });
+  return h('input', { type: 'text', value: value === undefined ? '' : value, list: opts.list ? dlId(key) : null, oninput: (e) => onchange(e.target.value.trim()) });
 }
 function suggestions() {
   const vals = {};
-  const add = (k, v) => { if (v === undefined || v === '' || typeof v === 'object') return; (vals[k] = vals[k] || new Set()).add(String(v)); };
-  const files = [...((ctx.catalogue && ctx.catalogue.templates) || []).map((t) => t.file).filter(Boolean)];
+  const add = (k, v) => { if (!isSet(v) || typeof v === 'object') return; (vals[k] = vals[k] || new Set()).add(String(v)); };
+  const cat = cloudCtx().catalogue;
+  const files = ((cat && cat.templates) || []).map((t) => t.file).filter(Boolean);
   for (const f of files) {
-    for (const [k, v] of Object.entries(f.defaults || {})) add(k, v);
-    for (const sc of f.scenarios || []) for (const [k, v] of Object.entries(sc)) add(k, v);
+    for (const [k, v] of Object.entries(flatten(f.defaults))) add(k, v);
+    for (const sc of f.scenarios || []) for (const [k, v] of Object.entries(flatten(sc))) add(k, v);
   }
   return vals;
 }
 function datalists() {
   const vals = suggestions();
-  return Object.entries(vals).filter(([k]) => SETTINGS[k] && SETTINGS[k].kind === 'text').map(([k, set]) =>
-    h('datalist', { id: `dl-${k.replace('.', '-')}` }, [...set].sort().map((v) => h('option', { value: v }))));
+  return Object.entries(vals).filter(([k]) => setting(k).kind === 'text' && cloud().settings[k]).map(([k, set]) =>
+    h('datalist', { id: dlId(k) }, [...set].sort().map((v) => h('option', { value: v }))));
 }
 function tierLabel(gb) {
   const tiers = [[128, 'P10/E10'], [256, 'P15/E15'], [512, 'P20/E20'], [1024, 'P30/E30'], [2048, 'P40/E40'], [4096, 'P50/E50']];
   const t = tiers.find(([size]) => gb <= size);
   return t ? `billed and capped as the ${t[0]} GiB tier (${t[1]})${gb !== t[0] ? ': test on tier boundaries' : ''}` : '';
 }
+// AWS: what the root volume delivers with these settings (gp3 is set, gp2 grows with size).
+function volumeLabel(v) {
+  const type = v['aws.root_volume_type'], gb = Number(v.os_disk_size_gb) || 0;
+  if (type === 'gp2') return `gp2 at ${gb} GiB: ${Math.min(16000, Math.max(100, 3 * gb)).toLocaleString()} IOPS baseline${gb < 1000 ? ', bursting to 3,000 on credits' : ''}`;
+  if (type === 'gp3') return `gp3: ${(isSet(v['aws.root_volume_iops']) ? v['aws.root_volume_iops'] : 3000).toLocaleString()} IOPS, ${isSet(v['aws.root_volume_throughput']) ? v['aws.root_volume_throughput'] : 125} MB/s at any size`;
+  return '';
+}
+
+// GCP: what the boot disk delivers with these settings (Persistent Disk grows with size, Hyperdisk is set).
+function bootDiskLabel(v) {
+  const type = v['gcp.boot_disk_type'];
+  if (type === 'hyperdisk-balanced') return `hyperdisk-balanced: ${isSet(v['gcp.boot_disk_iops']) ? `${v['gcp.boot_disk_iops'].toLocaleString()} IOPS` : 'GCE default IOPS'}, ${isSet(v['gcp.boot_disk_throughput']) ? `${v['gcp.boot_disk_throughput']} MB/s` : 'GCE default MB/s'} at any size`;
+  if (/^pd-/.test(type || '')) return `${type}: performance grows with the size, capped by the machine type's vCPUs`;
+  return '';
+}
 
 function stepFixed() {
   const d = draft;
-  const rows = FIXED_ORDER.map((key) => {
-    const meta = SETTINGS[key];
-    const builtin = key.startsWith('obux.') ? ctx.builtin_defaults.obux[key.slice(5)] : ctx.builtin_defaults[key];
+  const c = cloud();
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp';
+  const builtins = flatten(cloudCtx().builtin_defaults);
+  const extra = Object.keys(d.defaults).filter((k) => !c.fixed.includes(k));
+  const rows = c.fixed.concat(extra).map((key) => {
+    const meta = setting(key);
+    const known = !!c.settings[key];
+    const builtin = builtins[key];
     const note = h('span', { class: 'hint' });
     const setNote = () => {
-      const bits = [meta.rec ? `recorded as ${meta.rec}` : 'not recorded in InfluxDB'];
-      if (key !== 'obux.email' && builtin !== undefined && builtin !== '' && builtin !== d.defaults[key]) bits.push(`built-in default ${builtin}`);
-      if (key === 'os_disk_size_gb') bits.push(tierLabel(d.defaults[key]));
+      const bits = [!known ? meta.note : meta.rec ? `recorded as ${meta.rec}` : 'not recorded in InfluxDB'];
+      if (key !== 'obux.email' && isSet(builtin) && builtin !== d.defaults[key]) bits.push(`built-in default ${builtin}`);
+      if (key === 'os_disk_size_gb') bits.push(aws ? volumeLabel(d.defaults) : gcp ? bootDiskLabel(d.defaults) : tierLabel(d.defaults[key]));
       if (key === 'image_version') bits.push('pin a version to compare across runs');
+      if (key === 'aws.ami_name') bits.push('pin a full, dated name to compare across runs');
+      if (key === 'gcp.image_family') bits.push('or pin one image below to compare across runs');
+      if (meta.optional && !isSet(d.defaults[key])) bits.push(aws ? 'not set: the AWS default applies' : `not set: ${meta.optional}`);
       if (key === 'vm_count') bits.push('your sample size: at least 5, preferably 10');
       if (key === 'obux.email') bits.push('optional; your environment\'s OBUX_EMAIL overrides it');
       note.textContent = bits.filter(Boolean).join(' · ');
@@ -625,15 +938,21 @@ function stepFixed() {
         d.defaults.os_disk_type = 'Standard_LRS'; d.defaults.os_disk_caching = 'ReadOnly';
         changed(true); return;
       }
+      if (fixes(key)) { fixVolume(d.defaults); changed(true); return; }
       setNote(); changed();
     }, { list: true });
     const varied = d.vary.includes(key);
-    return h('tr', {}, h('td', {}, meta.label, varied ? h('span', { class: 'badge warn' }, 'varies') : null), h('td', {}, input), h('td', {}, note));
+    return h('tr', {}, h('td', {}, meta.label, varied ? h('span', { class: 'badge warn' }, 'varies') : null),
+      h('td', {}, input),
+      h('td', {}, note, !known ? h('button', { type: 'button', class: 'small', onclick: () => { delete d.defaults[key]; changed(true); } }, 'Remove') : null));
   });
   return [
     ...stepHead(2, 'Pin everything that stays the same, explicitly, even when it equals the built-in default: built-in defaults can change, and an explicit file is a record of what was tested. Scenarios then contain only the setting that differs.'),
     h('table', { class: 'form' }, rows), datalists(),
-    h('p', { class: 'hint' }, 'PremiumV2_LRS and the ZRS disk types pass the schema but fail or are untested at deploy time. Choosing an ephemeral placement sets Standard_LRS and ReadOnly, as Azure requires.'),
+    h('p', { class: 'hint' }, aws
+      ? 'Leave Volume IOPS and throughput empty when scenarios compare volume types: a scenario can\'t remove a value it inherits, gp2 takes neither and io1/io2 no throughput. Choosing gp2 or io1/io2 here clears what that type doesn\'t take.'
+      : gcp ? 'Leave Boot disk IOPS and throughput empty when scenarios compare disk types: a scenario can\'t remove a value it inherits, and pd-balanced, pd-ssd and pd-standard take neither (pd-extreme needs IOPS). Leave the zone empty when scenarios compare regions. Choosing a disk type or region here clears what no longer fits.'
+        : 'PremiumV2_LRS and the ZRS disk types pass the schema but fail or are untested at deploy time. Choosing an ephemeral placement sets Standard_LRS and ReadOnly, as Azure requires.'),
     issuesFor(2), navButtons(2)];
 }
 
@@ -649,10 +968,25 @@ function scenarioName(values) {
       case 'vm_count': return `${s}vms`;
       case 'location': return slugify(s.replace(/\s+/g, ''), 20);
       case 'image_version': return `v${slugify(s, 18)}`;
+      case 'aws.ami_name': {
+        const m = /^Windows_Server-(\d{4})-.*?(?:-(\d{4})\.(\d{2})\.\d{2})?$/.exec(s);
+        return m ? `ws${m[1]}${m[2] ? `-${m[2]}-${m[3]}` : ''}` : slugify(s.replace(/\*/g, ''), 20);
+      }
+      case 'aws.ami_owner': return s === 'self' ? 'own-ami' : `${slugify(s, 16)}-ami`;
+      case 'aws.root_volume_iops': return `${s}iops`;
+      case 'aws.root_volume_throughput': return `${s}mbps`;
+      case 'gcp.image_family': { const m = /^windows-(\d{4})$/.exec(s); return m ? `ws${m[1]}` : slugify(s, 20); }
+      case 'gcp.image': { const m = /^windows-server-(\d{4})-dc-v(\d{8})$/.exec(s); return m ? `ws${m[1]}-${m[2].slice(0, 6)}` : slugify(s, 20); }
+      case 'gcp.image_project': return s === 'windows-cloud' ? 'google-image' : `${slugify(s, 16)}-image`;
+      case 'gcp.boot_disk_type': return s === 'hyperdisk-balanced' ? 'hdb' : slugify(s, 20); // hdb-6000iops-200mbps
+      case 'gcp.boot_disk_iops': return `${s}iops`;
+      case 'gcp.boot_disk_throughput': return `${s}mbps`;
       default: return slugify(s, 20);
     }
   };
-  return slugify(Object.entries(values).map(([k, v]) => part(k, v)).join('-'), 24);
+  let entries = Object.entries(values);
+  if (cloudOf(draft) !== 'azure') entries = entries.sort((x, y) => cloud().vary.indexOf(x[0]) - cloud().vary.indexOf(y[0])); // gp3-6000iops-250mbps
+  return slugify(entries.map(([k, v]) => part(k, v)).join('-'), 24);
 }
 function uniqueNames(list) {
   const seen = {};
@@ -669,8 +1003,8 @@ function stepVary() {
   const list = h('div', { class: 'vary' });
   const draw = () => {
     put(list, ...d.vary.map((key) => {
-      const meta = SETTINGS[key];
-      const current = d.values[key] || [d.defaults[key]];
+      const meta = setting(key);
+      const current = d.values[key] || [d.defaults[key]].filter(isSet);
       let editor;
       if (meta.kind === 'enum') {
         editor = h('div', { class: 'chips' }, enumOf(key).map((v) => h('label', { class: 'check' },
@@ -686,7 +1020,7 @@ function stepVary() {
             h('button', { type: 'button', class: 'icon', title: 'Remove', onclick: () => { d.values[key] = current.filter((x) => x !== v); changed(); draw(); showCount(); } }, '\u2715')))),
           locationSelect('', (v) => { if (v && !current.includes(v)) { d.values[key] = [...current, v]; changed(); draw(); showCount(); } }, '+ add a region to compare'));
       } else {
-        editor = h('input', { type: 'text', value: current.join(', '), list: `dl-${key}`, placeholder: 'values, comma-separated (the first is the baseline)',
+        editor = h('input', { type: 'text', value: current.join(', '), list: dlId(key), placeholder: 'values, comma-separated (the first is the baseline)',
           oninput: (e) => { d.values[key] = e.target.value.split(',').map((x) => x.trim()).filter(Boolean).map((x) => (meta.kind === 'int' ? parseInt(x, 10) : x)).filter((x) => x === x); changed(); showCount(); } });
       }
       return h('div', { class: 'card' }, h('h3', {}, meta.label, ' ', h('span', { class: `badge ${meta.rec ? 'ok' : 'warn'}` }, meta.rec ? `recorded: ${meta.rec}` : 'not recorded')),
@@ -703,17 +1037,31 @@ function stepVary() {
       // over the run (scenarios run hours apart; this spreads drift, as the guide recommends).
       for (const key of [...d.vary].reverse()) {
         const values = d.values[key] || [];
-        if (!values.length) { alert(`Give at least one value for ${SETTINGS[key].label}.`); return; }
+        if (!values.length) { alert(`Give at least one value for ${setting(key).label}.`); return; }
         const next = [];
         for (const row of rows) for (const v of values) next.push(Object.assign({}, row, { [key]: v }));
         rows = next;
       }
     }
     if (d.scenarios.length && !confirm(`Replace the ${d.scenarios.length} current scenario(s) with ${rows.length} new one(s)?`)) return;
-    const names = uniqueNames(d.aa ? ['baseline-a', 'baseline-b'] : rows.map((r) => scenarioName(r)));
+    // AWS and GCP: when the volume type varies, IOPS and throughput go into the scenarios that take them, and on GCP
+    // when the region varies, the zone goes into the scenarios of its region (a scenario can't remove a value it
+    // inherits from the fixed settings).
+    const perScenario = [];
+    if (cloudOf(d) === 'aws' && d.vary.includes('aws.root_volume_type')) perScenario.push('aws.root_volume_iops', 'aws.root_volume_throughput');
+    if (cloudOf(d) === 'gcp' && d.vary.includes('gcp.boot_disk_type')) perScenario.push('gcp.boot_disk_iops', 'gcp.boot_disk_throughput');
+    if (cloudOf(d) === 'gcp' && d.vary.includes('location')) perScenario.push('gcp.zone');
+    if (perScenario.length) {
+      const keep = {};
+      for (const k of perScenario) { if (!d.vary.includes(k) && isSet(d.defaults[k])) keep[k] = d.defaults[k]; delete d.defaults[k]; }
+      rows = rows.map((r) => { const x = Object.assign({}, keep, r); fixVolume(x); return x; });
+    }
+    // a zone that only moved into the scenario of its region isn't part of the name
+    const named = (r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'gcp.zone' || d.vary.includes(k)));
+    const names = uniqueNames(d.aa ? ['baseline-a', 'baseline-b'] : rows.map((r) => scenarioName(named(r))));
     d.scenarios = rows.map((r, i) => ({ name: names[i], s: Object.fromEntries(Object.entries(r).filter(([k]) => k)) }));
     // the baseline values become the fixed defaults, so the first scenario differs from nothing
-    if (!d.aa) for (const key of d.vary) d.defaults[key] = d.values[key][0];
+    if (!d.aa) for (const key of d.vary) if (!perScenario.includes(key)) d.defaults[key] = d.values[key][0];
     d.step = 4; changed(true);
   };
   const countP = h('p', { class: 'hint' });
@@ -721,12 +1069,12 @@ function stepVary() {
   draw(); showCount();
   return [
     ...stepHead(3, 'Pick the setting you compare: one variable gives the cleanest answer. With several, every combination becomes a scenario you run one after another.'),
-    h('div', { class: 'chips big' }, VARY_KEYS.map((key) => h('label', { class: 'check' },
+    h('div', { class: 'chips big' }, cloud().vary.map((key) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: d.vary.includes(key), disabled: d.aa, onchange: (e) => {
         d.vary = e.target.checked ? [...d.vary, key] : d.vary.filter((k) => k !== key);
-        if (e.target.checked && !d.values[key]) d.values[key] = [d.defaults[key]];
+        if (e.target.checked && !d.values[key]) d.values[key] = [d.defaults[key]].filter(isSet);
         changed(); draw(); showCount();
-      } }), SETTINGS[key].label)),
+      } }), setting(key).label)),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.aa, onchange: (e) => { d.aa = e.target.checked; changed(true); } }), 'Nothing: an A/A noise-floor test (two identical scenarios)')),
     list, datalists(),
     countP,
@@ -740,7 +1088,7 @@ function stepScenarios() {
   const keys = [...new Set([...d.vary, ...d.scenarios.flatMap((sc) => Object.keys(sc.s))])];
   const move = (i, j) => { const [sc] = d.scenarios.splice(i, 1); d.scenarios.splice(j, 0, sc); changed(true); };
   const addCol = h('select', { onchange: (e) => { if (e.target.value) { d.vary = [...new Set([...d.vary, e.target.value])]; changed(true); } } },
-    h('option', { value: '' }, '+ add a setting column'), VARY_KEYS.concat(['obux.timeout_minutes']).filter((k) => !keys.includes(k)).map((k) => h('option', { value: k }, SETTINGS[k].label)));
+    h('option', { value: '' }, '+ add a setting column'), cloud().vary.concat(['obux.timeout_minutes']).filter((k) => !keys.includes(k)).map((k) => h('option', { value: k }, setting(k).label)));
   const rows = d.scenarios.map((sc, i) => h('tr', { class: i === 0 ? 'baseline' : '' },
     h('td', { class: 'order' },
       h('button', { type: 'button', class: 'icon', title: 'Up', disabled: i === 0, onclick: () => move(i, i - 1) }, '↑'),
@@ -748,15 +1096,16 @@ function stepScenarios() {
       h('button', { type: 'button', class: `icon ${i === 0 ? 'star' : ''}`, title: i === 0 ? 'Baseline' : 'Make this the baseline', onclick: () => i && move(i, 0) }, i === 0 ? '★' : '☆')),
     h('td', {}, h('input', { type: 'text', value: sc.name, maxlength: 24, oninput: (e) => { sc.name = e.target.value.trim(); changed(); } })),
     keys.map((key) => h('td', {}, settingInput(key, key in sc.s ? sc.s[key] : d.defaults[key], (v) => {
-      if (v === d.defaults[key]) delete sc.s[key]; else sc.s[key] = v;
+      if (!isSet(v) || v === d.defaults[key]) delete sc.s[key]; else sc.s[key] = v;
       if (key === 'os_disk_placement' && v !== 'None') { sc.s.os_disk_type = 'Standard_LRS'; sc.s.os_disk_caching = 'ReadOnly'; changed(true); return; }
+      if (fixes(key)) { fixVolume(sc.s); changed(true); return; }
       changed();
-    }, { list: true }))),
+    }, { list: true, compact: true }))),
     h('td', {}, h('button', { type: 'button', class: 'icon', title: 'Remove', onclick: () => { d.scenarios.splice(i, 1); changed(true); } }, '✕'))));
   return [
     ...stepHead(4, 'The first scenario is the baseline: every other scenario is compared with it, so put your reference (current production, the cheapest, the older OS) first. Each scenario contains only what differs from the fixed settings.'),
     h('table', { class: 'scenarios' },
-      h('tr', {}, h('th', {}, ''), h('th', {}, 'Name'), keys.map((k) => h('th', {}, SETTINGS[k].label)), h('th', {}, '')),
+      h('tr', {}, h('th', {}, ''), h('th', {}, 'Name'), keys.map((k) => h('th', {}, setting(k).label)), h('th', {}, '')),
       rows),
     datalists(),
     h('div', { class: 'row-buttons' },
@@ -775,7 +1124,11 @@ function stepScenarios() {
         d.scenarios.forEach((sc, i) => { sc.name = names[i]; }); changed(true);
       } }, 'Suggest names'),
       addCol),
-    h('p', { class: 'hint' }, 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (premium-512-readonly, not test2): caching, location, image version and the OBUX timeout are stored nowhere else.'),
+    h('p', { class: 'hint' }, cloudOf(d) === 'aws'
+      ? 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (m7a-xlarge, gp3-6000-250, not test2): the region, the AMI owner and the OBUX timeout are stored nowhere else. An empty cell inherits the fixed setting; a scenario can\'t remove an inherited IOPS or throughput.'
+      : cloudOf(d) === 'gcp'
+        ? 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (n2d-standard-4, hdb-6000-200, not test2): the region, the zone, the image project and the OBUX timeout are stored nowhere else. An empty cell inherits the fixed setting; a scenario can\'t remove an inherited IOPS, throughput or zone.'
+        : 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (premium-512-readonly, not test2): caching, location, image version and the OBUX timeout are stored nowhere else.'),
     issuesFor(4), navButtons(4)];
 }
 
@@ -821,33 +1174,40 @@ function stepCheck() {
     const items = list.filter((c) => c.level === level);
     return items.length ? [h('h4', {}, `${title} (${items.length})`), h('ul', { class: 'checks inline' }, items.map((c) => h('li', { class: c.level, onclick: () => { d.step = c.step; changed(true); } }, c.text)))] : [];
   };
-  const azureBox = h('div', { class: 'card' });
-  const drawAzure = (busy, message) => {
-    const fresh = d.azure && d.azureKey === azureKey();
-    put(azureBox, 
-      h('h3', {}, 'Azure ', h('span', { class: 'badge' }, ctx.azure ? `signed in: ${ctx.azure.subscription}` : 'not signed in')),
-      h('p', {}, 'Checks, read-only, with the appliance\'s Azure sign-in: the image SKUs exist in the region, the VM sizes are offered and not restricted, the vCPU quota fits the largest scenario, and ephemeral disks fit the local disk.'),
+  const c = cloud();
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp';
+  const signedIn = !!cloudCtx().account && offered(cloudOf(d));
+  const checkBox = h('div', { class: 'card' });
+  const drawCheck = (busy, message) => {
+    const ch = d.check;
+    const fresh = checkFresh();
+    put(checkBox,
+      h('h3', {}, `${c.label} `, cloudStatus(cloudOf(d))),
+      h('p', {}, aws
+        ? 'Checks, read-only, with the appliance\'s AWS sign-in: the instance types are offered in each region, the AMI filter finds a Windows AMI, and the On-Demand vCPU quota fits the largest scenario. EBS limits are only checked by AWS when it deploys.'
+        : gcp ? 'Checks, read-only, with the appliance\'s Google Cloud sign-in: the machine types are offered in the region (or the zone), the image family resolves to a license-included Windows Server image, and the CPU and external IP quotas fit the largest scenario. Disk type support and Hyperdisk limits are only checked by GCE when it deploys.'
+          : 'Checks, read-only, with the appliance\'s Azure sign-in: the image SKUs exist in the region, the VM sizes are offered and not restricted, the vCPU quota fits the largest scenario, and ephemeral disks fit the local disk.'),
       message ? h('p', { class: 'error' }, message) : null,
-      d.azure && fresh ? h('p', { class: 'hint' }, `Last checked ${new Date(d.azure.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} in ${d.azure.subscription}: `
-        + `${d.azure.results.filter((x) => x.level === 'ok').length} passed, ${d.azure.results.filter((x) => x.level !== 'ok').length} to look at (listed above).`) : null,
-      d.azure && !fresh ? h('p', { class: 'hint' }, 'The scenarios changed since the last check.') : null,
-      h('button', { type: 'button', class: 'primary', disabled: busy || !ctx.azure, onclick: async () => {
-        drawAzure(true);
-        const r = await api('azure-check', { file: toFile(d) });
-        if (!r.ok) { drawAzure(false, r.message); return; }
-        d.azure = { results: r.results, sizes: r.sizes, subscription: r.subscription, at: new Date().toISOString() };
-        d.azureKey = azureKey();
+      ch && fresh ? h('p', { class: 'hint' }, `Last checked ${new Date(ch.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} in ${ch.account}: `
+        + `${ch.results.filter((x) => x.level === 'ok').length} passed, ${ch.results.filter((x) => x.level !== 'ok').length} to look at (listed above).`) : null,
+      ch && !fresh ? h('p', { class: 'hint' }, 'The scenarios changed since the last check.') : null,
+      h('button', { type: 'button', class: 'primary', disabled: busy || !signedIn, onclick: async () => {
+        drawCheck(true);
+        const r = await api('cloud-check', { file: toFile(d) });
+        if (!r.ok) { drawCheck(false, r.message); return; }
+        d.check = { cloud: r.cloud || cloudOf(d), results: r.results || [], sizes: r.sizes || {}, account: r.account || r.subscription || '?', at: new Date().toISOString() };
+        d.checkKey = checkKey();
         changed(true);
-      } }, busy ? 'Checking Azure...' : (d.azure ? 'Check again' : 'Check Azure')),
-      !ctx.azure ? h('p', { class: 'hint' }, 'Sign in under Testing > 2. Azure on the appliance page first.') : null);
+      } }, busy ? `Checking ${c.label}...` : (ch ? 'Check again' : `Check ${c.label}`)),
+      !signedIn && offered(cloudOf(d)) ? h('p', { class: 'hint' }, `Sign in under Setup > ${SETUP_NAME[cloudOf(d)]} on the appliance page first.`) : null);
   };
-  drawAzure(false);
+  drawCheck(false);
   const json = JSON.stringify(toFile(d), null, 2);
   return [
     ...stepHead(6, 'The checklist from Designing a research, evaluated for your file, plus the pitfalls from Framework limits.'),
     draft.ai && draft.ai.caveats.length ? h('details', { class: 'card' }, h('summary', {}, `Claude's caveats (${draft.ai.caveats.length})`), h('ul', {}, draft.ai.caveats.map((c) => h('li', {}, c)))) : null,
     ...group('fail', 'Must fix'), ...group('warn', 'Worth a look'), ...group('info', 'Good to know'), ...group('ok', 'Done'),
-    azureBox,
+    checkBox,
     h('h3', {}, `research/${d.mode === 'new' ? d.id : (d.path || '').replace(/^research\//, '').replace(/\.json$/, '')}.json`),
     h('div', { class: 'row-buttons' },
       h('button', { type: 'button', onclick: () => navigator.clipboard.writeText(json) }, 'Copy JSON'),
@@ -868,13 +1228,13 @@ function prBody() {
   lines.push('## Question', '', d.question.trim() || '_(none given)_', '');
   lines.push('## Scenarios', '', `| # | Scenario | ${keys.map((k) => `\`${k}\``).join(' | ')} |`, `|---|---|${keys.map(() => '---').join('|')}|`);
   d.scenarios.forEach((sc, i) => lines.push(`| ${i === 0 ? '★ ' : ''}${i + 1} | \`${sc.name}\` | ${keys.map((k) => (k in sc.s ? `\`${sc.s[k]}\`` : '·')).join(' | ')} |`));
-  lines.push('', '★ = baseline. Fixed settings: ' + FIXED_ORDER.filter((k) => k !== 'obux.email').map((k) => `\`${k}\` ${d.defaults[k]}`).join(', ') + '.', '');
+  lines.push('', `★ = baseline. Cloud: ${cloud().label}. Fixed settings: ` + cloud().fixed.filter((k) => k !== 'obux.email' && isSet(d.defaults[k])).map((k) => `\`${k}\` ${d.defaults[k]}`).join(', ') + '.', '');
   lines.push('## Estimate', '', `${est.scenarios} scenarios, ${est.deployments} VM deployments, peak ${est.peak || '?'} vCPUs, about ${fmtMin(est.total)} (up to ${fmtMin(est.totalRetries)} with retries).`, '');
   lines.push('## Checklist', '');
   for (const c of list.filter((x) => x.checklist)) lines.push(`- [${c.level === 'ok' ? 'x' : ' '}] ${c.text}`);
   const warns = list.filter((c) => c.level === 'warn' && !c.checklist);
   if (warns.length) { lines.push('', '**Warnings**', ''); for (const c of warns) lines.push(`- ${c.text}`); }
-  if (d.azure && d.azureKey === azureKey()) lines.push('', `Azure checked in ${d.azure.subscription}: ${d.azure.results.filter((r) => r.level === 'ok').length} ok, ${d.azure.results.filter((r) => r.level !== 'ok').length} warning(s) or problem(s).`);
+  if (checkFresh()) lines.push('', `${cloud().label} checked in ${d.check.account}: ${d.check.results.filter((r) => r.level === 'ok').length} ok, ${d.check.results.filter((r) => r.level !== 'ok').length} warning(s) or problem(s).`);
   lines.push('', '---', '_Created with the GO-EUC appliance Research Builder. A maintainer reviews and approves this pull request before it is merged; the research can be run from `main` after that._');
   return lines.join('\n');
 }
@@ -902,7 +1262,7 @@ function stepSubmit() {
       h('button', { type: 'button', onclick: () => { d.prBodyTouched = false; changed(true); } }, 'Regenerate')) : null,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.validate && !!ctx.environment, disabled: !ctx.environment,
       onchange: (e) => { d.validate = e.target.checked; changed(); } }),
-    ctx.environment ? `Validate the file on the branch afterwards (validate-only run in ${ctx.environment}, no cost)` : 'Validate on the branch (set up your environment under Testing > 1 first)'),
+    ctx.environment ? `Validate the file on the branch afterwards (validate-only run in ${ctx.environment}, no cost)` : 'Validate on the branch (set up your environment under Setup > GitHub access first)'),
     fails.length ? h('ul', { class: 'checks inline' }, fails.map((c) => h('li', { class: 'fail', onclick: () => { d.step = c.step; changed(true); } }, c.text))) : null,
     h('button', { type: 'button', class: 'primary', disabled: !!fails.length, onclick: async (e) => {
       e.target.disabled = true; e.target.textContent = 'Submitting...';
@@ -912,7 +1272,7 @@ function stepSubmit() {
       d.submitted = { at: new Date().toISOString(), pr: r.pr, run: r.run, steps: r.steps, message: r.message };
       // From now on this draft continues the pull request.
       Object.assign(d, { mode: 'update', branch: r.branch, path: r.path, prNumber: r.pr.number, prUrl: r.pr.url, origId: d.id });
-      ctx.research.push({ id: d.id, config: r.path, title: d.title });
+      ctx.research.push({ id: d.id, config: r.path, title: d.title, cloud: cloudOf(d) });
       try { if (window.opener && r.run && window.opener.followRun) window.opener.followRun(r.run); } catch (err) { /* opener closed or elsewhere */ }
       changed(true);
     } }, d.mode === 'update' ? `Update pull request #${d.prNumber}` : 'Open pull request'),
@@ -931,7 +1291,7 @@ function settlePr(pr) {
   else Object.assign(draft, { mode: 'new', branch: '', prNumber: null, prUrl: '', path: '' });
   draft.submitted = null; draft.prTitle = ''; draft.prBodyTouched = false;
   tracking.timers.forEach(clearTimeout); tracking.timers = [];
-  if (pr.state === 'merged' && !ctx.research.some((r) => r.config === draft.path)) ctx.research.push({ id: draft.id, config: draft.path, title: draft.title });
+  if (pr.state === 'merged' && !ctx.research.some((r) => r.config === draft.path)) ctx.research.push({ id: draft.id, config: draft.path, title: draft.title, cloud: cloudOf(draft) });
   changed(true);
   return true;
 }
@@ -949,7 +1309,7 @@ function prBanner() {
     h('p', {}, h('span', { class: `badge ${merged ? 'ok' : ''}` }, merged ? 'merged' : 'closed'), ' ',
       h('a', { href: p.url, target: '_blank', rel: 'noopener' }, `Pull request #${p.number} \u2197`)),
     h('p', { class: 'hint' }, merged
-      ? `The research is on main and can be run from the Testing section. This draft now edits ${draft.path}: submitting again opens a new pull request.`
+      ? `The research is on main and can be run under Testing > Run a research on the appliance page. This draft now edits ${draft.path}: submitting again opens a new pull request.`
       : 'It was closed without merging. Submitting again opens a new pull request.'),
     h('button', { type: 'button', class: 'small', onclick: () => { draft.lastPr = null; changed(true); } }, 'Dismiss'));
 }
@@ -999,16 +1359,35 @@ async function init() {
   const r = await api('builder-context');
   if (!r.ok) {
     put(main, h('h2', {}, 'Research Builder'), h('p', { class: 'error' }, r.message),
-      h('p', {}, 'The builder needs GitHub access on the appliance (Testing > GitHub access) with Contents and Pull requests read and write.'));
+      h('p', {}, 'The builder needs GitHub access on the appliance (Setup > GitHub access) with Contents and Pull requests read and write.'));
     return;
   }
   ctx = r;
+  if (!ctx.clouds) {
+    // An appliance from before AWS support: Azure only, in the old shape.
+    ctx.clouds = { azure: { label: 'Azure', schema: r.schema, schema_error: r.schema_error, catalogue: r.catalogue, catalogue_error: r.catalogue_error,
+      builtin_defaults: r.builtin_defaults, account: r.azure, regions: r.locations || [],
+      docs: r.docs ? { catalogue: r.docs['test-scenario-catalogue'], limits: r.docs['framework-limits'] } : {} } };
+    ctx.shared_docs = r.docs ? { designing: r.docs['designing-a-research'] } : {};
+  }
   document.getElementById('repo').textContent = `${ctx.repo} @ ${ctx.ref}${ctx.login ? ` · ${ctx.login}` : ''}`;
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
-    if (saved && saved.v === 1) { draft = saved; draft.step = 0; }
+    if (saved && saved.v === 1) {
+      draft = saved; draft.step = 0;
+      draft.cloud = cloudOf(saved); // drafts from before AWS support are Azure
+      if (saved.azure && !saved.check) {
+        draft.check = Object.assign({ cloud: 'azure', account: saved.azure.subscription }, saved.azure);
+        draft.checkKey = `["azure",${saved.azureKey}]`; // the same key as checkKey() writes
+      }
+      delete draft.azure; delete draft.azureKey;
+    }
   } catch (err) { draft = null; }
-  if (!draft) draft = Object.assign(blankDraft(), { step: 0 });
+  // An empty draft of a cloud that isn't offered (any more) starts over on Azure; a started one keeps its cloud and
+  // the checklist says why it can't run.
+  if (draft && !offered(cloudOf(draft)) && !started()) draft = Object.assign(blankDraft('azure'), { step: 0, lastPr: draft.lastPr });
+  if (!draft) draft = Object.assign(blankDraft('azure'), { step: 0 });
+  startCloud = cloudOf(draft);
   render();
   syncPr();
 }

@@ -258,13 +258,16 @@ SET_HOSTNAME_CMD = "/usr/local/bin/go-euc-set-hostname.sh"
 BENCHMARKLE_CMD = "/usr/local/bin/go-euc-benchmarkle.py"
 # Testing section (GO-EUC/benchmarkle): GET and POST routes -> go-euc-benchmarkle.py commands.
 BENCHMARKLE_GET = {"status": "status", "research": "research-list", "runs": "runs",
-                   "azure-subscriptions": "azure-subscriptions", "builder-context": "builder-context",
-                   "research-prs": "research-prs"}
+                   "azure-subscriptions": "azure-subscriptions", "aws-regions": "aws-regions", "gcp-regions": "gcp-regions",
+                   "gcp-billing": "gcp-billing",
+                   "builder-context": "builder-context", "research-prs": "research-prs"}
 BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "clear-github-token",
                     "environment": "setup-environment", "azure-login": "azure-login", "azure-cancel": "azure-cancel",
-                    "azure-setup": "azure-setup", "run": "run-research", "run-progress": "run-progress",
-                    "research-file": "research-file", "azure-check": "azure-check", "submit-research": "submit-research",
-                    "pr-status": "pr-status", "claude-research": "claude-research"}
+                    "azure-setup": "azure-setup", "aws-login": "aws-login", "aws-login-code": "aws-login-code",
+                    "aws-cancel": "aws-cancel", "aws-setup": "aws-setup", "gcp-login": "gcp-login",
+                    "gcp-login-code": "gcp-login-code", "gcp-cancel": "gcp-cancel", "gcp-setup": "gcp-setup", "run": "run-research", "run-progress": "run-progress",
+                    "research-file": "research-file", "cloud-check": "cloud-check", "azure-check": "cloud-check",
+                    "submit-research": "submit-research", "pr-status": "pr-status", "claude-research": "claude-research"}
 
 
 def _benchmarkle(command, payload=b""):

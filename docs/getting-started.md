@@ -11,7 +11,7 @@ The GO-EUC appliance is a ready-made Ubuntu virtual machine that collects and sh
 - **Telegraf** packages and ready-made configs for the Windows machines you test
 - optional **infrastructure collectors**: the appliance itself gathers VMware vSphere, Nutanix Prism Element or Proxmox VE metrics
 - **Portainer**, for managing the appliance's containers
-- a **landing page** at `https://<appliance-ip>/` that ties it all together
+- a **landing page** at `https://<appliance-ip>/` that ties it all together: Services first, then **Setup** (numbered steps: public host name, web ports, certificates, Anthropic key, GitHub access and your benchmarkle environment, cloud providers), **Testing**, the collectors, Telegraf and Maintenance. Click a section's heading (or a Setup step's) to fold it once it's done; the page remembers it, and the Activity panel on the right folds to a strip
 
 ## 2. Requirements
 
@@ -37,7 +37,7 @@ The GO-EUC appliance is a ready-made Ubuntu virtual machine that collects and sh
   | `dl.influxdata.com` | 443 | Telegraf for Windows package download (optional) |
   | `goeucartifacts4hiu9i.blob.core.windows.net` | 443 | dashboard updates (optional) |
   | `acme-v02.api.letsencrypt.org` | 443 | Let's Encrypt certificates (optional) |
-  | `packages.microsoft.com`, `cli.github.com` | 443 | PowerShell, Azure CLI and GitHub CLI for the Testing section (optional: setup continues without them) |
+  | `packages.microsoft.com`, `cli.github.com`, `awscli.amazonaws.com`, `packages.cloud.google.com` | 443 | PowerShell, Azure CLI, GitHub CLI, AWS CLI and Google Cloud CLI for benchmarkle testing (optional: setup continues without them) |
 
   First boot checks the required sites before installing anything. If they aren't reachable, setup stops with a clear message instead of failing halfway (see [Troubleshooting](#8-troubleshooting)).
 
@@ -146,10 +146,10 @@ The wizard keeps extra settings in `config.env`. The same works for the other ov
 Under **Infrastructure collectors** on the landing page, fill in the card for VMware vSphere, Nutanix Prism Element or Proxmox VE and click *Save and Start*. See [Infrastructure collectors](../README.md#infrastructure-collectors-vsphere-nutanix-proxmox-ve).
 
 **Trusted certificate and access from the internet (optional)**
-If the appliance has a public DNS name and port 80 is reachable from the internet, use **Certificates → Let's Encrypt setup** on the landing page. Renewals are automatic. [External access](external-access.md) explains the DNS record and port forwarding: straight to the appliance, through a reverse proxy you already run, or on the alternative ports.
+If the appliance has a public DNS name and port 80 is reachable from the internet, use **Setup → 3 Certificates** on the landing page. Renewals are automatic. [External access](external-access.md) explains the DNS record and port forwarding: straight to the appliance, through a reverse proxy you already run, or on the alternative ports.
 
 **Web ports (optional)**
-If ports 80/443 are taken, switch the appliance to 8080/4443 under **Maintenance → Web ports** (or `sudo go-euc-set-ports alternative`). The landing page then lives at `https://<appliance-ip>:4443/`.
+If ports 80/443 are taken, switch the appliance to 8080/4443 under **Setup → 2 Web ports** (or `sudo go-euc-set-ports alternative`). The landing page then lives at `https://<appliance-ip>:4443/`.
 
 **Keep it up to date**
 Use **Maintenance → Run Full Appliance Update** now and then. It updates Ubuntu, the containers, the dashboards and Telegraf.

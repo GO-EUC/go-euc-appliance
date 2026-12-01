@@ -874,7 +874,7 @@ EOF
 
   cat > "${NGINX_CONF_DIR}/default.conf" <<'EOF'
 # The HTTP -> HTTPS redirect below includes the HTTPS port when it is not 443; it is rewritten
-# by go-euc-set-ports (landing page: Maintenance > Web ports).
+# by go-euc-set-ports (landing page: Setup > 2 Web ports).
 # InfluxDB UI and API on InfluxDB's usual port, over TLS. Its web UI only works at the root
 # of a host:port (it loads /<hash>.js and calls /api/v2), so it cannot live under /influx/.
 server {
@@ -1045,7 +1045,7 @@ EOF
   mkdir -p "${PUBLIC_DIR}/assets"
   cp -f /opt/go-euc-installer/web/assets/* "${PUBLIC_DIR}/assets/" 2>/dev/null || true
   chmod 755 "${PUBLIC_DIR}/assets"; chmod 644 "${PUBLIC_DIR}/assets/"* 2>/dev/null || true
-  # Research Builder (Testing > Design a research): a static page behind the appliance login.
+  # Research Builder (Testing > Run a research > Design a research): a static page behind the appliance login.
   if [[ -d /opt/go-euc-installer/web/builder ]]; then
     mkdir -p "${PUBLIC_DIR}/builder"
     cp -f /opt/go-euc-installer/web/builder/* "${PUBLIC_DIR}/builder/"
@@ -1139,12 +1139,62 @@ EOF
     table.kv td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; word-break: break-all; }
     table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 1%; }
 
+    /* Setup: numbered steps under small sub-headings; Azure and AWS side by side in step 6. */
+    h3.subhead { margin: 36px 0 14px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+    section > p.lead + h3.subhead { margin-top: 8px; }
+    .step__no { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; flex: none;
+                background: var(--accent); color: var(--bg-deep); font-size: 15px; font-weight: 900; letter-spacing: 0; }
+    .card h4 { margin: 22px 0 6px; font-size: 16px; line-height: 1.2; font-weight: 900; color: #fff; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .clouds { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-top: 16px; }
+    .panel { background: var(--bg-deep); border-radius: 12px; padding: 20px; min-width: 0; }
+    .panel h4 { margin-top: 0; }
+    .panel input[type=text], .panel select { background: var(--panel); }
+    .panel button:not(.primary) { background: var(--panel); }
+    .panel button:not(.primary):hover { background: var(--accent); }
+    .hint.warn { color: #f0b429; }
+    fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
+    fieldset.bare:disabled button, fieldset.bare:disabled input { opacity: .45; cursor: not-allowed; }
+    /* Collapsible sections and Setup steps: the whole heading row (or Enter/Space on it) folds; the badges stay visible. */
+    .fold { cursor: pointer; user-select: none; }
+    .fold:focus-visible, .fold-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
+    section > h2.fold { display: flex; align-items: center; gap: 14px; }
+    .fold-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; margin: 0; border: none; border-radius: 50%; flex: none;
+                background: rgba(184,236,78,.14); color: var(--accent); font-size: 22px; line-height: 1; transition: background .2s, color .2s; }
+    .fold-btn svg { display: block; width: 1em; height: 1em; transition: transform .2s ease; }
+    .fold:hover .fold-btn, .fold-btn:hover { background: var(--accent); color: var(--bg-deep); }
+    .card h3 .fold-btn { width: 28px; height: 28px; font-size: 17px; margin-left: auto; }
+    .card.step > h3.fold:hover { color: var(--accent-hover); }
+    .collapsed > .fold .fold-btn svg { transform: rotate(-90deg); }
+    section.collapsed > :not(h2) { display: none; }
+    section.collapsed > h2 { margin-bottom: 0; }
+    .card.step.collapsed > :not(h3) { display: none; }
+    .card.step.collapsed > h3 { margin-bottom: 0; }
+    .grid > .card.step.collapsed { align-self: start; }
+    section > h2 .fold-btn { background: rgba(9,8,15,.65); }
+    section > h2.fold:hover .fold-btn { background: var(--accent); color: var(--bg-deep); }
+    /* Testing: one full-width card, the run form on the left, runs and pull requests on the right. */
+    .run-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 36px; }
+    .run-cols > div > details:first-child { margin-top: 0; border-top: none; padding-top: 0; }
+    @media (max-width: 900px) { .run-cols { grid-template-columns: minmax(0, 1fr); } }
+
     /* Activity: a panel on the right (below the page on narrow screens), newest action first. */
     aside#activity { background: var(--panel); border-radius: 16px; padding: 20px; box-shadow: 0 5px 10px 0 rgba(0,0,0,.5);
                      display: flex; flex-direction: column; min-height: 0; margin-top: 56px; scroll-margin-top: 1rem; }
     .act-head { display: flex; align-items: center; gap: 10px; }
     .act-head h2 { margin: 0; flex: 1; font-size: 20px; font-weight: 900; letter-spacing: -0.5px; color: #fff; }
+    /* Folded Activity: its entries are hidden; on wide screens the panel becomes a slim strip on the right edge. */
+    body.act-folded #activityLog, body.act-folded #activityEmpty, body.act-folded #activityClear { display: none; }
+    body.act-folded #activityToggle svg { transform: rotate(-90deg); }
+    .badge.pulse { animation: act-pulse 1s ease-out 2; }
+    @keyframes act-pulse { from { box-shadow: 0 0 0 0 rgba(184,236,78,.7); } to { box-shadow: 0 0 0 12px rgba(184,236,78,0); } }
     button.small { padding: 8px 12px; margin: 0; font-size: 12px; }
+    .billing-row { display: flex; gap: 10px; align-items: center; }
+    .billing-row select { flex: 1; min-width: 0; }
+    .billing-help { margin-top: 12px; }
+    .doc-links { margin-top: 0; }
+    .billing-help summary { font-size: 14px; }
+    .billing-help ol { padding-left: 20px; margin: 8px 0 0; }
+    .billing-help li { margin-bottom: 6px; }
     #activityLog { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; overflow-y: auto; min-height: 0; max-height: 75vh; }
     .act { background: var(--bg-deep); border-radius: 12px; padding: 12px 14px; border-left: 3px solid rgba(255,255,255,.2); }
     .act.running, .act.ok { border-left-color: var(--accent); }
@@ -1176,6 +1226,13 @@ EOF
       aside#activity { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; margin: 0; border-radius: 0;
                        box-shadow: -5px 0 15px 0 rgba(0,0,0,.5); z-index: 10; padding: 24px 20px; }
       #activityLog { max-height: none; flex: 1; }
+      #activityToggle svg { transform: rotate(-90deg); }
+      body.act-folded { padding-right: 48px; }
+      body.act-folded aside#activity { width: 48px; padding: 16px 0; align-items: center; cursor: pointer; }
+      body.act-folded .act-head { flex-direction: column; gap: 16px; }
+      body.act-folded .act-head h2 { writing-mode: vertical-rl; flex: none; font-size: 16px; letter-spacing: 1px; }
+      body.act-folded #activityBadge { writing-mode: vertical-rl; padding: 10px 5px; }
+      body.act-folded #activityToggle svg { transform: rotate(90deg); }
     }
     footer { border-top: 2px solid var(--bg-deep); margin-top: 64px; }
     footer .footer__inner { max-width: 1340px; margin: 0 auto; padding: 32px 20px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
@@ -1197,11 +1254,11 @@ EOF
       </a>
       <nav>
         <a href="#services">Services</a>
+        <a href="#setup">Setup</a>
+        <a href="#testing">Testing</a>
         <a href="#collectors">Collectors</a>
         <a href="#telegraf">Telegraf</a>
-        <a href="#testing">Testing</a>
         <a href="#maintenance">Maintenance</a>
-        <a href="#certificates">Certificates</a>
         <a href="#activity">Activity</a>
       </nav>
     </div>
@@ -1241,6 +1298,240 @@ EOF
           <p>Endpoints and credentials. Opens from the appliance's local subnet only.</p>
           <span class="go">View &rarr;</span>
         </a>
+      </div>
+    </section>
+
+    <section id="setup">
+      <h2>Setup</h2>
+      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 to 6 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Click a heading to fold a finished step.</p>
+      <h3 class="subhead">Access</h3>
+      <div class="grid wide">
+      <div class="card step" id="hostnameCard">
+        <h3><span class="step__no">1</span> Public host name <span id="hostnameBadge" class="badge">checking...</span></h3>
+        <p>The name clients use to reach this appliance, for example a DNS name or a reverse proxy in front of it. It is used in the Telegraf downloads, the Proxmox Metric Server settings, Grafana's share and alert links, and as <code>INFLUX_URL</code> of your benchmarkle environment. Leave it empty to use the Let's Encrypt domain (once its certificate is active, step 3) or the IP address.</p>
+        <form id="hostnameForm">
+          <label for="publicHostname">Host name (optionally <code>:port</code>)</label>
+          <input id="publicHostname" name="hostname" type="text" placeholder="goeuc.example.com">
+          <button class="primary" type="submit">Save host name</button>
+          <button id="hostnameClearBtn" type="button">Clear</button>
+        </form>
+        <div class="hint">Currently given to clients: <code id="hostnameBase">...</code>. Without a port, the appliance's web port is used (<code>:4443</code> on the alternative ports); add <code>:443</code> if a reverse proxy publishes it on 443. Telegraf already installed on Windows machines must get the new config.</div>
+      </div>
+      <div class="card step" id="portsCard">
+        <h3><span class="step__no">2</span> Web ports <span id="portsBadge" class="badge">checking...</span></h3>
+        <p>The ports this page, Grafana, Portainer and the InfluxDB API (<code>/influx</code>) are served on. Use the alternative ports when 80/443 are already in use, on this network or on your router's public address.</p>
+        <label class="check"><input type="radio" name="portProfile" value="standard"> Standard: HTTP 80, HTTPS 443</label>
+        <label class="check"><input type="radio" name="portProfile" value="alternative"> Alternative: HTTP 8080, HTTPS 4443</label>
+        <button id="portsBtn" type="button">Apply ports</button>
+        <div class="hint">The web server restarts and this page moves to the new address. Telegraf configs, <code>config.txt</code> and the Proxmox Metric Server settings follow automatically; Telegraf already installed on Windows machines must get the new config. Router port forwards must use the same ports (external 8080 and 4443 to the appliance's 8080 and 4443), and the appliance's public address becomes <code>https://&lt;name&gt;:4443/</code>. InfluxDB's own port 8086, Portainer 9443 and SSH 22 do not change.</div>
+      </div>
+      <div class="card step" id="certificates">
+        <h3><span class="step__no">3</span> Certificates <span id="certBadge" class="badge">checking...</span></h3>
+        <p>The appliance starts with a self-signed certificate. With a public DNS name pointing at it, a Let's Encrypt certificate can replace it; renewals then happen automatically. GitHub's runners and the test VMs only trust a real certificate (Let's Encrypt here, or one on your reverse proxy).</p>
+        <form id="letsencryptForm">
+          <label for="leDomain">Domain (public DNS)</label>
+          <input id="leDomain" name="domain" type="text" placeholder="appliance.example.com" required>
+          <label for="leEmail">Email</label>
+          <input id="leEmail" name="email" type="email" placeholder="admin@example.com" required>
+          <button id="saveLeBtn" class="primary" type="submit">Save and Request Certificate</button>
+          <div class="hint">Saves the values into the appliance config, then immediately requests and applies the certificate.</div>
+        </form>
+        <p class="hint">Renew now: force a renewal check for the configured Let's Encrypt certificate.</p>
+        <button id="renewLeBtn" type="button">Renew Let's Encrypt Certificate</button>
+      </div>
+      </div>
+
+      <h3 class="subhead">GitHub and Anthropic</h3>
+      <div class="grid wide">
+        <div class="card step" id="anthropicCard">
+          <h3><span class="step__no">4</span> Anthropic API key <span id="anthropicBadge" class="badge">checking...</span></h3>
+          <p>Used by the analysis after each research (conclusion and website charts) as the <code>ANTHROPIC_API_KEY</code> secret of your environment, and by the Research Builder's <em>Ask Claude</em>. Stored on the appliance and listed in <code>config.txt</code>. Optional; save it before step 5 so the environment gets it (or run step 5 again later).</p>
+          <form id="anthropicForm">
+            <label for="anthropicKey">API key</label>
+            <input id="anthropicKey" name="key" type="password" autocomplete="off" placeholder="sk-ant-...">
+            <button class="primary" type="submit">Save key</button>
+            <button id="anthropicClearBtn" type="button">Remove</button>
+          </form>
+        </div>
+        <div class="card step" id="githubCard">
+          <h3><span class="step__no">5</span> GitHub access <span id="githubBadge" class="badge">checking...</span> <span id="envBadge" class="badge">no environment</span></h3>
+          <p>A token that lets the appliance create your environment and start workflows in <code id="bmRepo">GO-EUC/benchmarkle</code>. Stored root-only on the appliance.</p>
+          <form id="githubForm">
+            <label for="githubToken">Fine-grained personal access token</label>
+            <input id="githubToken" name="token" type="password" autocomplete="off" placeholder="github_pat_...">
+            <button class="primary" type="submit">Save token</button>
+            <button id="githubClearBtn" type="button">Remove</button>
+          </form>
+          <h4>Your environment</h4>
+          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1), a token for its Tests, Performance and OBUX buckets, and the Anthropic key (step 4). Run it again after changing the key or the public host name.</p>
+          <form id="envForm">
+            <label for="bmName">Your full name</label>
+            <input id="bmName" name="name" type="text" placeholder="Jane Doe">
+            <label for="bmObuxEmail">OBUX contact email (optional)</label>
+            <input id="bmObuxEmail" name="obux_email" type="email" placeholder="you@example.com">
+            <button class="primary" type="submit">Set up environment</button>
+          </form>
+          <div class="hint" id="envInfo"></div>
+          <details>
+            <summary>Create the token</summary>
+            <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">New fine-grained token</a>: resource owner <strong>GO-EUC</strong>, repository access <strong>Only select repositories &rarr; benchmarkle</strong>, and these repository permissions:</p>
+            <table class="kv">
+              <tr><td>Actions</td><td>Read and write (start runs)</td></tr>
+              <tr><td>Administration</td><td>Read and write (create the environment)</td></tr>
+              <tr><td>Contents</td><td>Read and write (research files; the Research Builder's branches)</td></tr>
+              <tr><td>Environments</td><td>Read and write (environment secrets and variables)</td></tr>
+              <tr><td>Pull requests</td><td>Read and write (the Research Builder opens and updates pull requests)</td></tr>
+              <tr><td>Secrets / Variables</td><td>Read and write</td></tr>
+            </table>
+            <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
+          </details>
+        </div>
+      </div>
+
+      <h3 class="subhead">Cloud providers</h3>
+      <div class="card step" id="cloudCard">
+        <h3><span class="step__no">6</span> Cloud providers <span id="cloudBadge" class="badge">checking...</span></h3>
+        <p>A research runs in one cloud: Azure, AWS EC2 (<code>"cloud": "aws"</code> in the research file) or Google Cloud (<code>"cloud": "gcp"</code>). Set up the ones you test in: each writes its own variables into your environment from step 5.</p>
+        <div class="clouds">
+        <div class="panel" id="azurePanel">
+          <h4>Azure <span id="azureBadge" class="badge">checking...</span></h4>
+          <p>Signs in to Azure here, then runs benchmarkle's <code>scripts/azure/Setup.ps1</code>: Terraform state storage, a managed identity that GitHub uses for your runs, its roles, and the Azure variables of your environment. Needs Owner (or User Access Administrator) on the subscription.</p>
+          <p class="hint doc-links">Documentation: <a data-doc="docs/azure/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md" target="_blank" rel="noopener">benchmarkle on Azure</a> &middot; <a data-doc="docs/azure/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/azure/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/azure/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
+          <div class="hint warn" id="azureNeeds" hidden></div>
+          <div id="azureSignIn">
+            <label for="azTenant">Tenant (optional: ID or domain)</label>
+            <input id="azTenant" type="text" placeholder="contoso.onmicrosoft.com">
+            <button id="azLoginBtn" type="button">Sign in to Azure</button>
+            <button id="azCancelBtn" type="button">Cancel</button>
+          </div>
+          <div id="azDevice" class="hint" hidden></div>
+          <div id="azureSetup" hidden>
+            <label for="azSubscription">Subscription</label>
+            <select id="azSubscription"></select>
+            <label for="azLocation">Region for the state storage and identity</label>
+            <input id="azLocation" type="text" value="westeurope">
+            <button id="azSetupBtn" class="primary" type="button">Run Setup.ps1</button>
+          </div>
+          <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity.</p>
+        </div>
+        <div class="panel" id="awsPanel">
+          <h4>AWS <span id="awsBadge" class="badge">checking...</span></h4>
+          <p>Signs in to AWS here (<code>aws login</code>: you finish the sign-in in a browser on any device), then runs benchmarkle's <code>scripts/aws/Setup.ps1</code>: an S3 bucket for the Terraform state, GitHub's OIDC identity provider, an IAM role that only your environment can assume, and the AWS variables of your environment. Needs rights to create IAM roles, an S3 bucket and an OIDC provider in the account.</p>
+          <p class="hint doc-links">Documentation: <a data-doc="docs/aws/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md" target="_blank" rel="noopener">benchmarkle on AWS</a> &middot; <a data-doc="docs/aws/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/aws/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/aws/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
+          <div class="hint warn" id="awsNeeds" hidden></div>
+          <div id="awsSignIn">
+            <label for="awsRegion">Region</label>
+            <input id="awsRegion" type="text" list="awsRegionList" value="eu-central-1" autocomplete="off">
+            <datalist id="awsRegionList"></datalist>
+            <button id="awsLoginBtn" type="button">Sign in to AWS</button>
+            <button id="awsCancelBtn" type="button">Cancel</button>
+          </div>
+          <div id="awsCodeBox" hidden>
+            <div class="hint" id="awsSignInLink"></div>
+            <form id="awsCodeForm">
+              <label for="awsCode">Authorization code from the browser</label>
+              <input id="awsCode" name="code" type="text" autocomplete="off" spellcheck="false">
+              <button class="primary" type="submit">Send code</button>
+            </form>
+          </div>
+          <div id="awsSetup" hidden>
+            <label for="awsSetupRegion">Region for the state bucket (<code>AWS_REGION</code>)</label>
+            <input id="awsSetupRegion" type="text" list="awsRegionList" value="eu-central-1" autocomplete="off">
+            <label for="awsResearchRegions">Other regions you run research in (optional, comma separated)</label>
+            <input id="awsResearchRegions" type="text" placeholder="eu-west-1,eu-north-1" autocomplete="off">
+            <button id="awsSetupBtn" class="primary" type="button">Run Setup.ps1</button>
+          </div>
+          <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity. The AWS sign-in stays root-only on the appliance.</p>
+        </div>
+        <div class="panel" id="gcpPanel">
+          <h4>Google Cloud <span id="gcpBadge" class="badge">checking...</span></h4>
+          <p>Signs in to Google Cloud here (<code>gcloud auth login</code>: you finish the sign-in in a browser on any device), then runs benchmarkle's <code>scripts/gcp/Setup.ps1</code>: a dedicated project for the research (created when it doesn't exist, with billing linked), a bucket for the Terraform state, a workload identity pool for GitHub, a service account for your environment, and the GCP variables of your environment. Needs the right to create a project (or Owner on the existing one) and a billing account you may link.</p>
+          <p class="hint doc-links" id="gcpDocLinks">Documentation: <a data-doc="docs/gcp/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md" target="_blank" rel="noopener">benchmarkle on Google Cloud</a> &middot; <a data-doc="docs/gcp/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/gcp/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/gcp/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
+          <div class="hint warn" id="gcpNeeds" hidden></div>
+          <fieldset class="bare" id="gcpControls">
+            <div id="gcpSignIn">
+              <button id="gcpLoginBtn" type="button">Sign in to Google Cloud</button>
+              <button id="gcpCancelBtn" type="button">Cancel</button>
+            </div>
+            <div id="gcpCodeBox" hidden>
+              <div class="hint" id="gcpSignInLink"></div>
+              <form id="gcpCodeForm">
+                <label for="gcpCode">Verification code from the browser</label>
+                <input id="gcpCode" name="code" type="text" autocomplete="off" spellcheck="false">
+                <button class="primary" type="submit">Send code</button>
+              </form>
+            </div>
+            <div id="gcpSetup" hidden>
+              <label for="gcpRegion">Location of the state bucket</label>
+              <input id="gcpRegion" type="text" list="gcpRegionList" value="europe-west4" autocomplete="off">
+              <datalist id="gcpRegionList"></datalist>
+              <label for="gcpProject">Project id (optional; default: one project per repository, created when missing)</label>
+              <input id="gcpProject" type="text" placeholder="go-benchmarkle-..." autocomplete="off" spellcheck="false">
+              <label for="gcpBilling">Billing account (a new project is linked to it)</label>
+              <div class="billing-row">
+                <select id="gcpBilling">
+                  <option value="">Automatic</option>
+                </select>
+                <button id="gcpBillingRefresh" class="small" type="button" title="Look up your billing accounts again">Refresh</button>
+              </div>
+              <div class="hint" id="gcpBillingNote"></div>
+              <details id="gcpBillingHelp" class="billing-help">
+                <summary>Need a billing account?</summary>
+                <p class="hint">A new research project must be linked to an open billing account before it can create VMs; Setup.ps1 links it for you. With one open account it is picked automatically, with several pick one above, and with none create one first:</p>
+                <ol class="hint">
+                  <li>Open <a href="https://console.cloud.google.com/billing/create" target="_blank" rel="noopener">Google Cloud Console &gt; Billing &gt; Create account</a>, signed in as <strong id="gcpBillingUser">the Google account you signed in with here</strong>.</li>
+                  <li>Enter the payment details and finish; the account must show as <em>Active</em> on the <a href="https://console.cloud.google.com/billing" target="_blank" rel="noopener">Billing accounts</a> page.</li>
+                  <li>Using someone else's billing account (e.g. your company's)? Ask its administrator to give your Google account the <em>Billing Account User</em> role on it.</li>
+                  <li>Come back here, press <strong>Refresh</strong> above, choose the account and press <strong>Run Setup.ps1</strong> again. Running it again is safe: what it already created is reused.</li>
+                </ol>
+              </details>
+              <button id="gcpSetupBtn" class="primary" type="button">Run Setup.ps1</button>
+            </div>
+          </fieldset>
+          <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity. The Google Cloud sign-in stays root-only on the appliance.</p>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="testing">
+      <h2>Testing</h2>
+      <p class="lead">Run GO-EUC research with <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a>: short-lived Windows VMs in your Azure subscription, AWS account or Google Cloud project run the OBUX benchmark, and the results land in this appliance's InfluxDB. GitHub Actions does the work; this appliance starts the runs. Do the <a href="#setup">Setup</a> steps first. <span id="bmTools"></span></p>
+      <div class="card" id="runCard">
+        <h3>Run a research</h3>
+        <div class="run-cols">
+          <div>
+            <p>Starts the Research workflow in your environment. Every scenario is deployed, benchmarked and destroyed; results appear in Grafana. <strong>A real run creates VMs in the research's cloud and costs money.</strong></p>
+            <p class="hint" id="bmDocs">Writing a research of your own (a file in the repository's <code>research/</code> folder):
+              <a data-doc="docs/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/README.md" target="_blank" rel="noopener">Documentation</a> &middot;
+              <a data-doc="docs/designing-a-research.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/designing-a-research.md" target="_blank" rel="noopener">Designing a research</a> &middot;
+              test scenario catalogues (an example of every test type) for
+              <a data-doc="docs/azure/test-scenario-catalogue.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/test-scenario-catalogue.md" target="_blank" rel="noopener">Azure</a><span id="bmAwsSep">,</span>
+              <a data-doc="docs/aws/test-scenario-catalogue.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/test-scenario-catalogue.md" target="_blank" rel="noopener">AWS</a><span id="bmGcpDoc" hidden> and
+              <a data-doc="docs/gcp/test-scenario-catalogue.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/test-scenario-catalogue.md" target="_blank" rel="noopener">Google Cloud</a></span> &middot;
+              <a data-doc="docs/framework-limits.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/framework-limits.md" target="_blank" rel="noopener">Framework limits</a></p>
+            <button id="bmBuilderBtn" type="button">Design a research&hellip;</button>
+            <p class="hint">Opens the Research Builder: a guided design based on these guides, checked against the research's cloud, submitted as a pull request for a maintainer to approve.</p>
+            <label for="bmResearch">Research</label>
+            <select id="bmResearch"><option value="">(add GitHub access first: Setup step 5)</option></select>
+            <div class="hint" id="bmResearchInfo"></div>
+            <div class="hint" id="bmReadyInfo" style="color:#f0b429"></div>
+            <label class="check"><input type="checkbox" id="bmValidateOnly" checked> Validate only (no cloud resources, no cost)</label>
+            <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards (statistics, and with the Anthropic key a conclusion and charts)</label>
+            <button id="bmRunBtn" class="primary" type="button">Start</button>
+          </div>
+          <div>
+            <details open>
+              <summary>Recent runs <a href="#" id="bmRunsRefresh" style="font-weight:500;margin-left:8px">refresh</a></summary>
+              <table class="kv" id="bmRuns"></table>
+            </details>
+            <details open id="bmPrsBox" hidden>
+              <summary>Your research pull requests</summary>
+              <p class="hint">A new or changed research needs a maintainer's approval; once merged it appears in the list above.</p>
+              <table class="kv" id="bmPrs"></table>
+            </details>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1327,103 +1618,6 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       </div>
     </section>
 
-    <section id="testing">
-      <h2>Testing</h2>
-      <p class="lead">Run GO-EUC research with <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a>: short-lived Windows VMs in your Azure subscription run the OBUX benchmark, and the results land in this appliance's InfluxDB. GitHub Actions does the work; this appliance sets up your environment and starts the runs. It must be reachable from the internet with a trusted certificate (see <em>Public host name</em> and <em>Certificates</em>). <span id="bmTools"></span></p>
-      <div class="grid wide">
-        <div class="card">
-          <h3>Anthropic API key <span id="anthropicBadge" class="badge">checking...</span></h3>
-          <p>Used by the analysis after each research (conclusion and website charts) as the <code>ANTHROPIC_API_KEY</code> secret of your environment. Stored on the appliance and listed in <code>config.txt</code>.</p>
-          <form id="anthropicForm">
-            <label for="anthropicKey">API key</label>
-            <input id="anthropicKey" name="key" type="password" autocomplete="off" placeholder="sk-ant-...">
-            <button class="primary" type="submit">Save key</button>
-            <button id="anthropicClearBtn" type="button">Remove</button>
-          </form>
-        </div>
-        <div class="card">
-          <h3>GitHub access <span id="githubBadge" class="badge">checking...</span></h3>
-          <p>A token that lets the appliance create your environment and start workflows in <code id="bmRepo">GO-EUC/benchmarkle</code>. Stored root-only on the appliance.</p>
-          <form id="githubForm">
-            <label for="githubToken">Fine-grained personal access token</label>
-            <input id="githubToken" name="token" type="password" autocomplete="off" placeholder="github_pat_...">
-            <button class="primary" type="submit">Save token</button>
-            <button id="githubClearBtn" type="button">Remove</button>
-          </form>
-          <details>
-            <summary>Create the token</summary>
-            <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">New fine-grained token</a>: resource owner <strong>GO-EUC</strong>, repository access <strong>Only select repositories &rarr; benchmarkle</strong>, and these repository permissions:</p>
-            <table class="kv">
-              <tr><td>Actions</td><td>Read and write (start runs)</td></tr>
-              <tr><td>Administration</td><td>Read and write (create the environment)</td></tr>
-              <tr><td>Contents</td><td>Read and write (research files; the Research Builder's branches)</td></tr>
-              <tr><td>Environments</td><td>Read and write (environment secrets and variables)</td></tr>
-              <tr><td>Pull requests</td><td>Read and write (the Research Builder opens and updates pull requests)</td></tr>
-              <tr><td>Secrets / Variables</td><td>Read and write</td></tr>
-            </table>
-            <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
-          </details>
-        </div>
-        <div class="card">
-          <h3>1. Your environment <span id="envBadge" class="badge">not set up</span></h3>
-          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>), a token for its Tests, Performance and OBUX buckets, and the Anthropic key. Run it again after changing the key or the public host name.</p>
-          <form id="envForm">
-            <label for="bmName">Your full name</label>
-            <input id="bmName" name="name" type="text" placeholder="Jane Doe">
-            <label for="bmObuxEmail">OBUX contact email (optional)</label>
-            <input id="bmObuxEmail" name="obux_email" type="email" placeholder="you@example.com">
-            <button class="primary" type="submit">Set up environment</button>
-          </form>
-          <div class="hint" id="envInfo"></div>
-        </div>
-        <div class="card">
-          <h3>2. Azure <span id="azureBadge" class="badge">checking...</span></h3>
-          <p>Signs in to Azure here, then runs benchmarkle's <code>Setup.ps1</code>: Terraform state storage, a managed identity that GitHub uses for your runs, its roles, and the Azure variables of your environment. Needs Owner (or User Access Administrator) on the subscription.</p>
-          <div id="azureSignIn">
-            <label for="azTenant">Tenant (optional: ID or domain)</label>
-            <input id="azTenant" type="text" placeholder="contoso.onmicrosoft.com">
-            <button id="azLoginBtn" type="button">Sign in to Azure</button>
-            <button id="azCancelBtn" type="button">Cancel</button>
-          </div>
-          <div id="azDevice" class="hint" hidden></div>
-          <div id="azureSetup" hidden>
-            <label for="azSubscription">Subscription</label>
-            <select id="azSubscription"></select>
-            <label for="azLocation">Region for the state storage and identity</label>
-            <input id="azLocation" type="text" value="westeurope">
-            <button id="azSetupBtn" class="primary" type="button">Run Setup.ps1</button>
-          </div>
-          <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity.</p>
-        </div>
-        <div class="card">
-          <h3>3. Run a research</h3>
-          <p>Starts the Research workflow in your environment. Every scenario is deployed, benchmarked and destroyed; results appear in Grafana. <strong>A real run creates Azure VMs and costs money.</strong></p>
-          <p class="hint" id="bmDocs">Writing a research of your own (a file in the repository's <code>research/</code> folder):
-            <a data-doc="docs/designing-a-research.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/designing-a-research.md" target="_blank" rel="noopener">Designing a research</a> &middot;
-            <a data-doc="docs/test-scenario-catalogue.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/test-scenario-catalogue.md" target="_blank" rel="noopener">Test scenario catalogue</a> (an example of every test type) &middot;
-            <a data-doc="docs/framework-limits.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/framework-limits.md" target="_blank" rel="noopener">Framework limits</a></p>
-          <button id="bmBuilderBtn" type="button">Design a research&hellip;</button>
-          <p class="hint">Opens the Research Builder: a guided design based on these guides, checked against Azure, submitted as a pull request for a maintainer to approve.</p>
-          <label for="bmResearch">Research</label>
-          <select id="bmResearch"><option value="">(add GitHub access first)</option></select>
-          <div class="hint" id="bmResearchInfo"></div>
-          <div class="hint" id="bmAzureInfo" style="color:#f0b429"></div>
-          <label class="check"><input type="checkbox" id="bmValidateOnly" checked> Validate only (no Azure resources, no cost)</label>
-          <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards (statistics, and with the Anthropic key a conclusion and charts)</label>
-          <button id="bmRunBtn" class="primary" type="button">Start</button>
-          <details open>
-            <summary>Recent runs <a href="#" id="bmRunsRefresh" style="font-weight:500;margin-left:8px">refresh</a></summary>
-            <table class="kv" id="bmRuns"></table>
-          </details>
-          <details open id="bmPrsBox" hidden>
-            <summary>Your research pull requests</summary>
-            <p class="hint">A new or changed research needs a maintainer's approval; once merged it appears in the list above.</p>
-            <table class="kv" id="bmPrs"></table>
-          </details>
-        </div>
-      </div>
-    </section>
-
     <section id="maintenance">
       <h2>Maintenance</h2>
       <div class="grid wide">
@@ -1432,54 +1626,13 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         <p>Updates Ubuntu packages, refreshes the pinned container images (InfluxDB, Grafana, Portainer, GO-EUC Web, nginx and any enabled collectors), reloads the dashboard bundle, refreshes the Telegraf package and configs, and updates the local-subnet access list. This can take a while.</p>
         <button id="fullUpdateBtn" type="button">Run Full Appliance Update</button>
       </div>
-      <div class="card" id="hostnameCard">
-        <h3>Public host name <span id="hostnameBadge" class="badge">checking...</span></h3>
-        <p>The name clients use to reach this appliance, for example a DNS name or a reverse proxy in front of it. It is used in the Telegraf downloads, the Proxmox Metric Server settings and Grafana's share and alert links. Leave it empty to use the Let's Encrypt domain (once its certificate is active) or the IP address.</p>
-        <form id="hostnameForm">
-          <label for="publicHostname">Host name (optionally <code>:port</code>)</label>
-          <input id="publicHostname" name="hostname" type="text" placeholder="goeuc.example.com">
-          <button class="primary" type="submit">Save host name</button>
-          <button id="hostnameClearBtn" type="button">Clear</button>
-        </form>
-        <div class="hint">Currently given to clients: <code id="hostnameBase">...</code>. Without a port, the appliance's web port is used (<code>:4443</code> on the alternative ports); add <code>:443</code> if a reverse proxy publishes it on 443. Telegraf already installed on Windows machines must get the new config.</div>
-      </div>
-      <div class="card" id="portsCard">
-        <h3>Web ports <span id="portsBadge" class="badge">checking...</span></h3>
-        <p>The ports this page, Grafana, Portainer and the InfluxDB API (<code>/influx</code>) are served on. Use the alternative ports when 80/443 are already in use, on this network or on your router's public address.</p>
-        <label class="check"><input type="radio" name="portProfile" value="standard"> Standard: HTTP 80, HTTPS 443</label>
-        <label class="check"><input type="radio" name="portProfile" value="alternative"> Alternative: HTTP 8080, HTTPS 4443</label>
-        <button id="portsBtn" type="button">Apply ports</button>
-        <div class="hint">The web server restarts and this page moves to the new address. Telegraf configs, <code>config.txt</code> and the Proxmox Metric Server settings follow automatically; Telegraf already installed on Windows machines must get the new config. Router port forwards must use the same ports (external 8080 and 4443 to the appliance's 8080 and 4443), and the appliance's public address becomes <code>https://&lt;name&gt;:4443/</code>. InfluxDB's own port 8086, Portainer 9443 and SSH 22 do not change.</div>
-      </div>
-      </div>
-    </section>
-
-    <section id="certificates">
-      <h2>Certificates</h2>
-      <p class="lead">The appliance starts with a self-signed certificate. With a public DNS name pointing at it, a Let's Encrypt certificate can replace it; renewals then happen automatically.</p>
-      <div class="grid wide">
-        <div class="card">
-          <h3>Let's Encrypt setup</h3>
-          <form id="letsencryptForm">
-            <label for="leDomain">Domain (public DNS)</label>
-            <input id="leDomain" name="domain" type="text" placeholder="appliance.example.com" required>
-            <label for="leEmail">Email</label>
-            <input id="leEmail" name="email" type="email" placeholder="admin@example.com" required>
-            <button id="saveLeBtn" class="primary" type="submit">Save and Request Certificate</button>
-            <div class="hint">Saves the values into the appliance config, then immediately requests and applies the certificate.</div>
-          </form>
-        </div>
-        <div class="card">
-          <h3>Renew now</h3>
-          <p>Force a renewal check for the configured Let's Encrypt certificate.</p>
-          <button id="renewLeBtn" type="button">Renew Let's Encrypt Certificate</button>
-        </div>
       </div>
     </section>
 
     </div>
     <aside id="activity" aria-live="polite">
       <div class="act-head">
+        <button id="activityToggle" class="fold-btn" type="button" aria-expanded="true" aria-controls="activityLog" title="Fold the Activity panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <h2>Activity</h2>
         <span id="activityBadge" class="badge">idle</span>
         <button id="activityClear" class="small" type="button" title="Remove finished entries">Clear</button>
@@ -1554,10 +1707,31 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       tick() { this.entries.filter((e) => e.running).forEach((e) => { e.timeEl.textContent = `${e.clock} · ${fmtElapsed(Date.now() - e.start)}`; }); },
       count() {
         const n = this.entries.filter((e) => e.running).length;
-        setBadge(document.getElementById('activityBadge'), n ? `${n} running` : 'idle', n ? 'ok' : '');
+        const badge = document.getElementById('activityBadge');
+        setBadge(badge, n ? `${n} running` : 'idle', n ? 'ok' : '');
+        // Folded: a new action doesn't open the panel, the badge pulses instead.
+        if (n > (this.lastCount || 0) && document.body.classList.contains('act-folded')) {
+          badge.classList.remove('pulse'); void badge.offsetWidth; badge.classList.add('pulse');
+        }
+        this.lastCount = n;
       }
     };
     setInterval(() => act.tick(), 1000);
+
+    // Activity folds to a strip (wide screens) or to its header (narrow); remembered per browser.
+    const activityToggle = document.getElementById('activityToggle');
+    function setActivityFolded(folded, save) {
+      document.body.classList.toggle('act-folded', folded);
+      activityToggle.setAttribute('aria-expanded', String(!folded));
+      activityToggle.title = folded ? 'Show the Activity panel' : 'Fold the Activity panel';
+      if (save) { try { if (folded) localStorage.setItem('goeuc.fold.activity', '1'); else localStorage.removeItem('goeuc.fold.activity'); } catch (err) { /* private mode */ } }
+    }
+    activityToggle.addEventListener('click', (e) => { e.stopPropagation(); setActivityFolded(!document.body.classList.contains('act-folded'), true); });
+    activity.addEventListener('click', (e) => {
+      if (document.body.classList.contains('act-folded') && !e.target.closest('#activityToggle')) setActivityFolded(false, true);
+    });
+    activity.expand = () => setActivityFolded(false, true);
+    try { setActivityFolded(localStorage.getItem('goeuc.fold.activity') === '1', false); } catch (err) { setActivityFolded(false, false); }
     document.getElementById('activityClear').addEventListener('click', () => {
       act.entries = act.entries.filter((e) => { if (!e.running) e.el.remove(); return e.running; });
       document.getElementById('activityEmpty').hidden = act.entries.length > 0;
@@ -1647,7 +1821,8 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       runAction("Saving Let's Encrypt settings and requesting certificate...", '/api/configure-letsencrypt', {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ domain, email })
-      }, (res, payload) => res.ok ? `Certificate applied for ${payload.domain}.` : (payload.message || 'Certificate request returned an error.'));
+      }, (res, payload) => res.ok ? `Certificate applied for ${payload.domain}.` : (payload.message || 'Certificate request returned an error.'))
+        .then(() => loadHostname());
     });
 
     // Infrastructure collectors: one card per collector type, all using /api/collectors/<type>/...
@@ -1726,8 +1901,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         document.getElementById('hostnameBase').textContent = (h.base_url || '?') + '/';
         const labels = { override: 'host name set', letsencrypt: "Let's Encrypt domain", ip: 'IP address' };
         setBadge(badge, labels[h.source] || 'unknown', h.source === 'ip' ? '' : 'ok');
+        const domain = document.getElementById('leDomain');
+        if (h.letsencrypt_domain && !domain.value) domain.value = h.letsencrypt_domain;
+        setBadge(document.getElementById('certBadge'),
+          h.letsencrypt_domain ? `Let's Encrypt: ${h.letsencrypt_domain}` : h.tls_verify ? 'trusted' : 'self-signed',
+          h.letsencrypt_domain || h.tls_verify ? 'ok' : '');
       } catch (err) {
         setBadge(badge, 'unknown', 'err');
+        setBadge(document.getElementById('certBadge'), 'unknown', 'err');
       }
     }
     loadHostname();
@@ -1747,7 +1928,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     });
     document.getElementById('hostnameClearBtn').addEventListener('click', () => saveHostname(''));
 
-    // Testing (GO-EUC/benchmarkle).
+    // Setup steps 4-6 and Testing (GO-EUC/benchmarkle).
     const bm = {
       status: null, research: [], pollTimer: null, jobs: {}, runs: {}, firstLoad: true,
       async get(path) { const r = await fetch('/api/benchmarkle/' + path, { cache: 'no-store' }); return r.json(); },
@@ -1761,23 +1942,27 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         }, (res, payload) => payload.message || (res.ok ? done : 'The step returned an error.'), keepOpen);
       }
     };
+    const CLOUD_LABEL = { azure: 'Azure', aws: 'AWS', gcp: 'GCP' };
+    const CLOUD_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' };
 
-    // A background job (Azure sign-in, Setup.ps1) followed in an Activity entry through the status polls.
-    function followJob(key, title, job, device, showFinished) {
+    // A background job (a sign-in, a Setup.ps1) followed in an Activity entry through the status polls.
+    // prompt: what to show while it waits for the person (nodes for e.status), showLog: stream the job's output.
+    function followJob(key, title, job, prompt, showFinished, showLog) {
       let e = bm.jobs[key];
       const finished = job.state === 'succeeded' || job.state === 'failed';
       if ((!e || !e.running) && job.state === 'running') e = bm.jobs[key] = act.add(title, true);
       if (!e && finished && showFinished) e = bm.jobs[key] = act.add(title, true);
       if (!e || !e.running) return;
-      if (key === 'setup') e.output(job.log);
-      if (device) {
-        const code = document.createElement('code'); code.textContent = device.code;
-        e.status('Open ', link(device.url, device.url), ' and enter ', code);
+      if (showLog) e.output(job.log);
+      if (prompt && job.state === 'running') {
+        e.status(...prompt);
       } else if (job.state === 'running') {
-        e.status(key === 'setup' ? (lastLine(job.log) || 'Running...') : 'Waiting for the sign-in...');
+        e.status(showLog ? (lastLine(job.log) || 'Running...') : 'Waiting for the sign-in...');
       }
       if (finished) {
-        e.finish(job.state === 'succeeded', job.state === 'succeeded' ? `${title}: done.` : `${title} failed (exit code ${job.exit_code}). ${key === 'login' ? lastLine(job.log) : ''}`);
+        const ok = job.state === 'succeeded';
+        e.finish(ok, ok ? `${title}: done.` : job.exit_code === null ? `${title}: stopped.`
+          : `${title} failed (exit code ${job.exit_code}). ${showLog ? '' : lastLine(job.log)}`);
       }
     }
 
@@ -1817,29 +2002,35 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       poll();
     }
     function bmText(id, text) { document.getElementById(id).textContent = text; }
+    function needsHint(id, text) { const el = document.getElementById(id); el.textContent = text; el.hidden = !text; }
 
-    async function loadTesting() {
-      let s;
-      try { s = await bm.get('status'); } catch (err) { setBadge(document.getElementById('githubBadge'), 'unavailable', 'err'); return; }
-      bm.status = s;
-      const t = s.tools || {};
-      bmText('bmTools', `Tools: PowerShell ${t.pwsh || 'missing'}, Azure CLI ${t.az || 'missing'}, GitHub CLI ${t.gh || 'missing'}.`);
-      bmText('bmRepo', s.repo + (s.ref && s.ref !== 'main' ? ` (${s.ref})` : ''));
-      document.querySelectorAll('#bmDocs a[data-doc]').forEach((a) => {
-        a.href = `https://github.com/${s.repo}/blob/${encodeURIComponent(s.ref || 'main')}/${a.dataset.doc}`;
-      });
-      setBadge(document.getElementById('anthropicBadge'), s.anthropic.configured ? `saved ${s.anthropic.hint}` : 'not set', s.anthropic.configured ? 'ok' : '');
-      setBadge(document.getElementById('githubBadge'), s.github.configured ? `signed in as ${s.github.login || '?'}` : 'not set', s.github.configured ? 'ok' : '');
-      const env = s.environment;
-      setBadge(document.getElementById('envBadge'), env.slug ? env.slug : 'not set up', env.slug ? 'ok' : '');
-      if (env.name && !document.getElementById('bmName').value) document.getElementById('bmName').value = env.name;
-      if (env.obux_email && !document.getElementById('bmObuxEmail').value) document.getElementById('bmObuxEmail').value = env.obux_email;
-      const pub = s.public;
-      bmText('bmInfluxUrl', pub.source === 'ip' ? 'no public address yet' : pub.base_url);
-      document.getElementById('envInfo').textContent = env.slug
-        ? `Environment ${env.slug} set up ${env.set_up}. ` + (pub.source === 'ip' ? 'Set a public host name first.' : '')
-        : (pub.source === 'ip' ? 'Set Maintenance > Public host name first: runners and test VMs reach InfluxDB over the internet.' : '');
+    // What a cloud card still needs from the steps before it ('' when nothing).
+    function cloudNeeds(s) {
+      if (!s.github.configured) return 'Do step 5 GitHub access first (token, then Set up environment).';
+      if (!s.environment.slug) return 'Do step 5 first: Set up environment (Setup.ps1 writes into that environment).';
+      return '';
+    }
 
+    // Readiness of the environment for a real run of a research in this cloud: [text, ready].
+    function readiness(cloud) {
+      const s = bm.status;
+      if (!s || !s.environment.slug) return ['', false];
+      const envMissing = s.environment.missing || [];
+      if (envMissing.length) return [`Real runs need Setup step 5 (Set up environment) again: your environment lacks ${envMissing.join(', ')}. Validate only works now.`, false];
+      const c = s[cloud];
+      if (!c) return [`This research's cloud (${cloud}) isn't supported here. Validate only works.`, false];
+      if (c.available === false) return [`${c.unavailable_reason || 'This cloud is not in benchmarkle yet'}. Validate only works.`, false];
+      if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need Setup > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
+      return [`Your environment has everything a real ${CLOUD_LABEL[cloud]} run needs.`, true];
+    }
+    function showReadiness() {
+      const f = bm.research.find((x) => x.config === document.getElementById('bmResearch').value);
+      const [text, ok] = readiness(f ? f.cloud || 'azure' : 'azure');
+      bmText('bmReadyInfo', text);
+      document.getElementById('bmReadyInfo').style.color = ok ? 'var(--accent)' : '#f0b429';
+    }
+
+    function renderAzure(s) {
       const az = s.azure;
       const login = az.login.state, setup = az.setup.state;
       let badge = 'not signed in', kind = '';
@@ -1847,8 +2038,9 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       if (az.ready) { badge = 'set up'; kind = 'ok'; }
       if (login === 'running') { badge = 'signing in...'; kind = ''; }
       if (setup === 'running') { badge = 'Setup.ps1 running...'; kind = ''; }
-      if (setup === 'failed') { badge = 'Setup.ps1 failed'; kind = 'err'; }
+      if (setup === 'failed' && az.setup.exit_code !== null) { badge = 'Setup.ps1 failed'; kind = 'err'; }
       setBadge(document.getElementById('azureBadge'), badge, kind);
+      needsHint('azureNeeds', az.ready ? '' : cloudNeeds(s));
       const device = document.getElementById('azDevice');
       if (az.device) {
         device.hidden = false;
@@ -1859,24 +2051,174 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         const code = document.createElement('code'); code.textContent = az.device.code; code.style.fontSize = '1.4em';
         device.append(code, '. This page continues when you have signed in.');
       } else {
-        device.hidden = login !== 'failed';
-        if (login === 'failed') device.textContent = 'Sign-in failed or expired: ' + (az.login.log || '').split('\n').slice(-2).join(' ');
+        device.hidden = login !== 'failed' || az.login.exit_code === null;
+        if (!device.hidden) device.textContent = 'Sign-in failed or expired: ' + (az.login.log || '').split('\n').slice(-2).join(' ');
       }
       document.getElementById('azureSetup').hidden = !az.account || login === 'running';
       if (az.account && !document.getElementById('azSubscription').options.length) loadSubscriptions(az.account.subscription_id);
-      followJob('login', 'Azure sign-in', az.login, az.device, false);
-      followJob('setup', 'Setup.ps1', az.setup, null, bm.firstLoad);
-      bm.firstLoad = false;
+      let prompt = null;
+      if (az.device) { const code = document.createElement('code'); code.textContent = az.device.code; prompt = ['Open ', link(az.device.url, az.device.url), ' and enter ', code]; }
+      followJob('azLogin', 'Azure sign-in', az.login, prompt, false, false);
+      followJob('azSetup', 'Azure Setup.ps1', az.setup, null, bm.firstLoad, true);
+      return login === 'running' || setup === 'running';
+    }
 
-      const running = login === 'running' || setup === 'running';
+    function renderAws(s) {
+      const aws = s.aws;
+      const login = aws.login.state, setup = aws.setup.state;
+      let badge = 'not signed in', kind = '';
+      if (aws.account) badge = 'signed in: Run Setup.ps1 next';
+      if (aws.ready) { badge = 'set up'; kind = 'ok'; }
+      if (login === 'running') { badge = 'signing in...'; kind = ''; }
+      if (setup === 'running') { badge = 'Setup.ps1 running...'; kind = ''; }
+      if (setup === 'failed' && aws.setup.exit_code !== null) { badge = 'Setup.ps1 failed'; kind = 'err'; }
+      if (!(s.tools || {}).aws) { badge = 'AWS CLI missing'; kind = 'err'; }
+      setBadge(document.getElementById('awsBadge'), badge, kind);
+      needsHint('awsNeeds', !(s.tools || {}).aws ? 'The AWS CLI is not installed yet: run Maintenance > Run Full Appliance Update.'
+        : aws.ready ? '' : cloudNeeds(s));
+      const region = document.getElementById('awsRegion');
+      if (!bm.awsRegionSet) { region.value = aws.region || 'eu-central-1'; bm.awsRegionSet = true; }
+      const box = document.getElementById('awsCodeBox');
+      const linkBox = document.getElementById('awsSignInLink');
+      box.hidden = !aws.sign_in;
+      if (aws.sign_in && linkBox.dataset.url !== aws.sign_in.url) {
+        linkBox.dataset.url = aws.sign_in.url;
+        linkBox.textContent = '';
+        linkBox.append('Open ', link(aws.sign_in.url, 'the AWS sign-in page'),
+          ' (on any device), sign in, then paste the authorization code it shows below. The link and the code only work for this sign-in.');
+      }
+      if (!aws.sign_in) { delete linkBox.dataset.url; document.getElementById('awsCode').value = ''; }
+      document.getElementById('awsSetup').hidden = !aws.account || login === 'running';
+      if (!bm.awsSetupSet && aws.account) {
+        document.getElementById('awsSetupRegion').value = aws.setup_region || aws.region || 'eu-central-1';
+        document.getElementById('awsResearchRegions').value = aws.research_regions || '';
+        bm.awsSetupSet = true;
+      }
+      if (aws.account && !bm.awsRegionsLoaded) { bm.awsRegionsLoaded = true; loadAwsRegions(); }
+      const prompt = aws.sign_in ? ['Open ', link(aws.sign_in.url, 'the AWS sign-in page'), ', sign in, and paste the code under Setup > AWS.'] : null;
+      followJob('awsLogin', 'AWS sign-in', aws.login, prompt, false, false);
+      followJob('awsSetup', 'AWS Setup.ps1', aws.setup, null, bm.firstLoad, true);
+      return login === 'running' || setup === 'running';
+    }
+
+    function renderGcp(s) {
+      const g = s.gcp;
+      const login = g.login.state, setup = g.setup.state;
+      const available = g.available !== false;
+      let badge = 'not signed in', kind = '';
+      if (g.account) badge = 'signed in: Run Setup.ps1 next';
+      if (g.ready) { badge = 'set up'; kind = 'ok'; }
+      if (login === 'running') { badge = 'signing in...'; kind = ''; }
+      if (setup === 'running') { badge = 'Setup.ps1 running...'; kind = ''; }
+      if (setup === 'failed' && g.setup.exit_code !== null) { badge = 'Setup.ps1 failed'; kind = 'err'; }
+      if (!(s.tools || {}).gcloud) { badge = 'gcloud missing'; kind = 'err'; }
+      if (!available) { badge = 'not in benchmarkle yet'; kind = ''; }
+      setBadge(document.getElementById('gcpBadge'), badge, kind);
+      document.getElementById('gcpControls').disabled = !available;
+      document.getElementById('bmGcpDoc').hidden = !available;
+      document.getElementById('gcpDocLinks').hidden = !available;
+      document.getElementById('bmAwsSep').textContent = available ? ',' : ' and';
+      needsHint('gcpNeeds', !available ? `${g.unavailable_reason}. This card works once benchmarkle has Google Cloud support; nothing to update on the appliance.`
+        : !(s.tools || {}).gcloud ? 'The Google Cloud CLI is not installed yet: run Maintenance > Run Full Appliance Update.'
+        : g.ready ? '' : cloudNeeds(s));
+      const box = document.getElementById('gcpCodeBox');
+      const linkBox = document.getElementById('gcpSignInLink');
+      box.hidden = !g.sign_in;
+      if (g.sign_in && linkBox.dataset.url !== g.sign_in.url) {
+        linkBox.dataset.url = g.sign_in.url;
+        linkBox.textContent = '';
+        linkBox.append('Open ', link(g.sign_in.url, 'the Google sign-in page'),
+          ' (on any device), sign in, then paste the verification code it shows below. The link and the code only work for this sign-in.');
+      }
+      if (!g.sign_in) { delete linkBox.dataset.url; document.getElementById('gcpCode').value = ''; }
+      document.getElementById('gcpSetup').hidden = !g.account || login === 'running';
+      if (!bm.gcpSetupSet && g.account) {
+        document.getElementById('gcpRegion').value = g.region || 'europe-west4';
+        document.getElementById('gcpProject').value = g.project || '';
+        bm.gcpBillingSaved = g.billing_account || '';
+        bm.gcpSetupSet = true;
+      }
+      if (!g.account) bm.gcpBillingFor = null;
+      else if (login !== 'running' && bm.gcpBillingFor !== g.account.account) { bm.gcpBillingFor = g.account.account; loadGcpBilling(); }
+      // Setup.ps1 stopped on billing (none, several, or no right to link one): open the help
+      if (setup === 'failed' && /billing/i.test(g.setup.log || '') && bm.gcpBillingHelpShown !== g.setup.log) {
+        bm.gcpBillingHelpShown = g.setup.log;
+        document.getElementById('gcpBillingHelp').open = true;
+        loadGcpBilling();
+      }
+      if (available && !bm.gcpRegionsLoaded) { bm.gcpRegionsLoaded = true; loadGcpRegions(); }
+      const prompt = g.sign_in ? ['Open ', link(g.sign_in.url, 'the Google sign-in page'), ', sign in, and paste the code under Setup > Google Cloud.'] : null;
+      followJob('gcpLogin', 'Google Cloud sign-in', g.login, prompt, false, false);
+      followJob('gcpSetup', 'Google Cloud Setup.ps1', g.setup, null, bm.firstLoad, true);
+      return login === 'running' || setup === 'running';
+    }
+
+    async function loadGcpBilling() {
+      const select = document.getElementById('gcpBilling');
+      const note = document.getElementById('gcpBillingNote');
+      note.textContent = 'Looking up your billing accounts...';
+      let r;
+      try { r = await bm.get('gcp-billing'); } catch (err) { note.textContent = 'Could not look up your billing accounts.'; return; }
+      if (r.account) document.getElementById('gcpBillingUser').textContent = r.account;
+      const keep = select.value || bm.gcpBillingSaved || '';
+      select.length = 1;
+      (r.accounts || []).forEach((a) => {
+        const o = document.createElement('option'); o.value = a.id; o.textContent = a.name ? `${a.name} (${a.id})` : a.id; select.append(o);
+      });
+      if (keep && ![...select.options].some((o) => o.value === keep)) {
+        const o = document.createElement('option'); o.value = keep; o.textContent = `${keep} (saved; not in your open accounts)`; select.append(o);
+      }
+      select.value = keep;
+      const n = (r.accounts || []).length;
+      if (r.ok === false) note.textContent = r.message || 'Could not list your billing accounts.';
+      else if (!r.signed_in) note.textContent = 'Automatic: an existing project keeps its billing; a new one gets your only open billing account.';
+      else if (n === 0) { note.textContent = `No open billing account found for ${r.account}. Only needed when the project has no billing yet: see "Need a billing account?" below.`; document.getElementById('gcpBillingHelp').open = true; }
+      else if (n === 1) note.textContent = 'One open billing account: Automatic links it to a new project (an existing project keeps its billing).';
+      else note.textContent = `${n} open billing accounts: for a new project, choose the one to link.`;
+    }
+
+    document.getElementById('gcpBillingRefresh').addEventListener('click', () => loadGcpBilling());
+
+    async function loadGcpRegions() {
+      let r;
+      try { r = await bm.get('gcp-regions'); } catch (err) { return; }
+      const list = document.getElementById('gcpRegionList');
+      list.textContent = '';
+      (r.regions || []).forEach((reg) => { const o = document.createElement('option'); o.value = reg.name; o.label = reg.display; list.append(o); });
+    }
+
+    async function loadTesting() {
+      let s;
+      try { s = await bm.get('status'); } catch (err) { setBadge(document.getElementById('githubBadge'), 'unavailable', 'err'); return; }
+      bm.status = s;
+      const t = s.tools || {};
+      bmText('bmTools', `Tools: PowerShell ${t.pwsh || 'missing'}, Azure CLI ${t.az || 'missing'}, AWS CLI ${t.aws || 'missing'}, Google Cloud CLI ${t.gcloud || 'missing'}, GitHub CLI ${t.gh || 'missing'}.`);
+      bmText('bmRepo', s.repo + (s.ref && s.ref !== 'main' ? ` (${s.ref})` : ''));
+      document.querySelectorAll('a[data-doc]').forEach((a) => {
+        a.href = `https://github.com/${s.repo}/blob/${encodeURIComponent(s.ref || 'main')}/${a.dataset.doc}`;
+      });
+      setBadge(document.getElementById('anthropicBadge'), s.anthropic.configured ? `saved ${s.anthropic.hint}` : 'not set', s.anthropic.configured ? 'ok' : '');
+      setBadge(document.getElementById('githubBadge'), s.github.configured ? `signed in as ${s.github.login || '?'}` : 'not set', s.github.configured ? 'ok' : '');
+      const env = s.environment;
+      setBadge(document.getElementById('envBadge'), env.slug ? `environment ${env.slug}` : 'no environment', env.slug ? 'ok' : '');
+      if (env.name && !document.getElementById('bmName').value) document.getElementById('bmName').value = env.name;
+      if (env.obux_email && !document.getElementById('bmObuxEmail').value) document.getElementById('bmObuxEmail').value = env.obux_email;
+      const pub = s.public;
+      bmText('bmInfluxUrl', pub.source === 'ip' ? 'no public address yet' : pub.base_url);
+      document.getElementById('envInfo').textContent =
+        !s.github.configured ? 'Save a GitHub token above first.'
+        : pub.source === 'ip' ? 'Do step 1 Public host name (or step 3 Certificates) first: runners and test VMs reach InfluxDB over the internet.'
+        : env.slug ? `Environment ${env.slug} set up ${env.set_up}.` + (pub.tls_verify ? '' : ' Make sure the public address has a trusted certificate (step 3).')
+        : '';
+
+      const running = [renderAzure(s), renderAws(s), renderGcp(s)].some(Boolean);
+      bm.firstLoad = false;
+      const ready = ['azure', 'aws', 'gcp'].filter((c) => s[c] && s[c].available !== false && s[c].ready).map((c) => CLOUD_NAME[c]);
+      setBadge(document.getElementById('cloudBadge'), ready.length ? `${ready.join(ready.length > 2 ? ', ' : ' and ')} set up` : 'none set up', ready.length ? 'ok' : '');
+
       clearTimeout(bm.pollTimer);
       if (running) bm.pollTimer = setTimeout(loadTesting, 3000);
-      const envMissing = env.missing || [];
-      bmText('bmAzureInfo', !env.slug ? ''
-        : envMissing.length ? `Real runs need step 1 again: your environment lacks ${envMissing.join(', ')}. Validate only works now.`
-        : !az.ready ? `Real runs need step 2 first: your environment has no ${az.missing.join(', ')} yet. Validate only works now.`
-        : 'Your environment has everything a real run needs.');
-      document.getElementById('bmAzureInfo').style.color = env.slug && !envMissing.length && az.ready ? 'var(--accent)' : '#f0b429';
+      showReadiness();
       if (s.github.configured && !bm.research.length) loadResearch();
       if (env.slug) loadRuns();
       if (s.github.configured && !bm.prsLoaded) { bm.prsLoaded = true; loadPrs(); }
@@ -1893,6 +2235,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       });
     }
 
+    async function loadAwsRegions() {
+      let r;
+      try { r = await bm.get('aws-regions'); } catch (err) { return; }
+      const list = document.getElementById('awsRegionList');
+      list.textContent = '';
+      (r.regions || []).forEach((reg) => { const o = document.createElement('option'); o.value = reg.name; o.label = reg.display; list.append(o); });
+    }
+
     async function loadResearch() {
       const sel = document.getElementById('bmResearch');
       const r = await bm.get('research');
@@ -1901,14 +2251,15 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       sel.textContent = '';
       r.research.forEach((f) => {
         const o = document.createElement('option'); o.value = f.config;
-        o.textContent = `${f.title} \u2014 ${f.scenarios} scenarios, ${f.vms} VMs`;
+        o.textContent = `${CLOUD_LABEL[f.cloud] || f.cloud}: ${f.title} — ${f.scenarios} scenarios, ${f.vms} VMs`;
         sel.append(o);
       });
       showResearchInfo();
     }
     function showResearchInfo() {
       const f = bm.research.find((x) => x.config === document.getElementById('bmResearch').value);
-      bmText('bmResearchInfo', f ? `${f.config}: ${f.description || ''}` : '');
+      bmText('bmResearchInfo', f ? `${f.config} (${CLOUD_LABEL[f.cloud] || f.cloud}): ${f.description || ''}` : '');
+      showReadiness();
     }
     document.getElementById('bmResearch').addEventListener('change', showResearchInfo);
 
@@ -1990,20 +2341,71 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     });
     document.getElementById('azLoginBtn').addEventListener('click', async () => {
       const r = await bm.post('azure-login', { tenant: document.getElementById('azTenant').value.trim() }, 'Azure sign-in...', 'Started.', true);
-      if (r && r.payload.ok !== false) { if (bm.jobs.login && bm.jobs.login.running) bm.jobs.login.finish(false, 'Replaced by a new sign-in.'); bm.jobs.login = r.entry; }
+      if (r && r.payload.ok !== false) { if (bm.jobs.azLogin && bm.jobs.azLogin.running) bm.jobs.azLogin.finish(false, 'Replaced by a new sign-in.'); bm.jobs.azLogin = r.entry; }
       document.getElementById('azSubscription').textContent = '';
       setTimeout(loadTesting, 2000);
     });
     document.getElementById('azCancelBtn').addEventListener('click', async () => {
-      await bm.post('azure-cancel', {}, 'Stopping...', 'Stopped.'); loadTesting();
+      await bm.post('azure-cancel', {}, 'Stopping the Azure sign-in or setup...', 'Stopped.'); loadTesting();
     });
     document.getElementById('azSetupBtn').addEventListener('click', async () => {
       const sub = document.getElementById('azSubscription');
       if (!sub.value) return;
-      if (!confirm(`Run Setup.ps1 in ${sub.options[sub.selectedIndex].text}? It creates a resource group with Terraform state storage, a managed identity with Contributor on the subscription, and sets your environment's Azure variables.`)) return;
+      if (!confirm(`Run scripts/azure/Setup.ps1 in ${sub.options[sub.selectedIndex].text}? It creates a resource group with Terraform state storage, a managed identity with Contributor on the subscription, and sets your environment's Azure variables.`)) return;
       const r = await bm.post('azure-setup', { subscription: sub.value, location: document.getElementById('azLocation').value.trim() },
-        'Setup.ps1...', 'Started.', true);
-      if (r && r.payload.ok !== false) bm.jobs.setup = r.entry;
+        'Azure Setup.ps1...', 'Started.', true);
+      if (r && r.payload.ok !== false) bm.jobs.azSetup = r.entry;
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('awsLoginBtn').addEventListener('click', async () => {
+      const r = await bm.post('aws-login', { region: document.getElementById('awsRegion').value.trim() }, 'AWS sign-in...', 'Started.', true);
+      if (r && r.payload.ok !== false) { if (bm.jobs.awsLogin && bm.jobs.awsLogin.running) bm.jobs.awsLogin.finish(false, 'Replaced by a new sign-in.'); bm.jobs.awsLogin = r.entry; }
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('awsCodeForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = e.target.elements.code;
+      if (!input.value.trim()) return;
+      await bm.post('aws-login-code', { code: input.value.trim() }, 'Sending the AWS authorization code...', 'Code sent.');
+      input.value = '';
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('awsCancelBtn').addEventListener('click', async () => {
+      await bm.post('aws-cancel', {}, 'Stopping the AWS sign-in or setup...', 'Stopped.'); loadTesting();
+    });
+    document.getElementById('awsSetupBtn').addEventListener('click', async () => {
+      const acct = (bm.status && bm.status.aws.account) || {};
+      const region = document.getElementById('awsSetupRegion').value.trim();
+      if (!confirm(`Run scripts/aws/Setup.ps1 in AWS account ${acct.account_id || '?'} (${region})? It creates (or reuses) an S3 bucket for the Terraform state, GitHub's OIDC identity provider and an IAM role for your environment, and sets your environment's AWS variables.`)) return;
+      const r = await bm.post('aws-setup', { region, research_regions: document.getElementById('awsResearchRegions').value.trim() },
+        'AWS Setup.ps1...', 'Started.', true);
+      if (r && r.payload.ok !== false) bm.jobs.awsSetup = r.entry;
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('gcpLoginBtn').addEventListener('click', async () => {
+      const r = await bm.post('gcp-login', {}, 'Google Cloud sign-in...', 'Started.', true);
+      if (r && r.payload.ok !== false) { if (bm.jobs.gcpLogin && bm.jobs.gcpLogin.running) bm.jobs.gcpLogin.finish(false, 'Replaced by a new sign-in.'); bm.jobs.gcpLogin = r.entry; }
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('gcpCodeForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = e.target.elements.code;
+      if (!input.value.trim()) return;
+      await bm.post('gcp-login-code', { code: input.value.trim() }, 'Sending the Google verification code...', 'Code sent.');
+      input.value = '';
+      setTimeout(loadTesting, 2000);
+    });
+    document.getElementById('gcpCancelBtn').addEventListener('click', async () => {
+      await bm.post('gcp-cancel', {}, 'Stopping the Google Cloud sign-in or setup...', 'Stopped.'); loadTesting();
+    });
+    document.getElementById('gcpSetupBtn').addEventListener('click', async () => {
+      const g = (bm.status && bm.status.gcp) || {};
+      const project = document.getElementById('gcpProject').value.trim();
+      const region = document.getElementById('gcpRegion').value.trim();
+      if (!confirm(`Run scripts/gcp/Setup.ps1 as ${(g.account || {}).account || '?'}${project ? ` in project ${project}` : ''} (${region})? It creates (or reuses) the research project (and links billing to a new one), a state bucket, a workload identity pool and a service account for your environment, and sets your environment's GCP variables.`)) return;
+      const r = await bm.post('gcp-setup', { region, project_id: project, billing_account: document.getElementById('gcpBilling').value.trim() },
+        'Google Cloud Setup.ps1...', 'Started.', true);
+      if (r && r.payload.ok !== false) bm.jobs.gcpSetup = r.entry;
       setTimeout(loadTesting, 2000);
     });
     document.getElementById('bmRunBtn').addEventListener('click', async () => {
@@ -2011,10 +2413,13 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       if (!config) return;
       const validateOnly = document.getElementById('bmValidateOnly').checked;
       const f = bm.research.find((x) => x.config === config) || {};
-      if (!validateOnly && bm.status && ((bm.status.environment.missing || []).length || !bm.status.azure.ready)) {
-        alert(document.getElementById('bmAzureInfo').textContent || 'Your environment is not ready for a real run yet. Validate only works.'); return;
+      const cloud = f.cloud || 'azure';
+      if (!validateOnly && bm.status && !readiness(cloud)[1]) {
+        alert(document.getElementById('bmReadyInfo').textContent || 'Your environment is not ready for a real run yet. Validate only works.'); return;
       }
-      if (!validateOnly && !confirm(`Start "${f.title || config}" for real? It deploys ${f.vms || 'several'} Azure VMs across ${f.scenarios || '?'} scenarios in your subscription, which costs money.`)) return;
+      const what = { aws: 'AWS EC2 instances', gcp: 'Google Cloud VMs' }[cloud] || 'Azure VMs';
+      const where = { aws: 'account', gcp: 'project' }[cloud] || 'subscription';
+      if (!validateOnly && !confirm(`Start "${f.title || config}" for real? It deploys ${f.vms || 'several'} ${what} across ${f.scenarios || '?'} scenarios in your ${where}, which costs money.`)) return;
       const r = await bm.post('run', { config, validate_only: validateOnly, analyse: document.getElementById('bmAnalyse').checked },
         `${validateOnly ? 'Validate' : 'Research'}: ${f.title || config}...`, 'Started.', true);
       if (r && r.payload.ok !== false) {
@@ -2024,6 +2429,44 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       loadRuns();
     });
     loadTesting();
+
+    // Collapsible sections and Setup steps (state per id in localStorage, expanded by default).
+    function makeFoldable(box, head) {
+      if (!box || !head) return;
+      const key = 'goeuc.fold.' + box.id;
+      head.classList.add('fold'); head.setAttribute('role', 'button'); head.tabIndex = 0;
+      const btn = document.createElement('span'); btn.className = 'fold-btn'; btn.setAttribute('aria-hidden', 'true');
+      btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      if (head.tagName === 'H2') head.prepend(btn); else head.append(btn);
+      const set = (collapsed, save) => {
+        box.classList.toggle('collapsed', collapsed);
+        head.setAttribute('aria-expanded', String(!collapsed));
+        if (save) { try { if (collapsed) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (err) { /* private mode */ } }
+      };
+      const toggle = () => set(!box.classList.contains('collapsed'), true);
+      head.addEventListener('click', (e) => { if (!e.target.closest('a, button, input, select')) toggle(); });
+      head.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+      let saved = null;
+      try { saved = localStorage.getItem(key); } catch (err) { saved = null; }
+      set(saved === '1', false);
+      box.expand = () => { if (box.classList.contains('collapsed')) set(false, true); };
+    }
+    document.querySelectorAll('.content > section[id]').forEach((s) => makeFoldable(s, s.querySelector(':scope > h2')));
+    document.querySelectorAll('.card.step[id]').forEach((c) => makeFoldable(c, c.querySelector(':scope > h3')));
+    // Jumping to a section or step (nav, links, #hash) expands it.
+    function reveal(id) {
+      const el = id ? document.getElementById(id) : null;
+      if (!el) return;
+      const sec = el.closest('section');
+      if (sec && sec.expand) sec.expand();
+      if (el.expand) el.expand();
+    }
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a[href^="#"]');
+      if (a && a.getAttribute('href').length > 1) reveal(decodeURIComponent(a.getAttribute('href').slice(1)));
+    });
+    window.addEventListener('hashchange', () => reveal(decodeURIComponent(location.hash.slice(1))));
+    if (location.hash) reveal(decodeURIComponent(location.hash.slice(1)));
 
     // Web ports (nginx): standard 80/443 or alternative 8080/4443.
     async function loadPorts() {

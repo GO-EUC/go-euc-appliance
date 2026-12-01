@@ -2,7 +2,7 @@
 
 How the GO-EUC appliance is put together: what listens where, how requests are routed, what talks to what, and what to forward on a router when the appliance must be reachable from outside your network. Ports and paths match `scripts/step1_install_base.sh` (Docker Compose) and the nginx configuration written by `appliance/firstboot/go-euc-firstboot.sh`.
 
-The web server's ports are a choice: **standard 80/443** (the default) or **alternative 8080/4443** (*Maintenance → Web ports* on the landing page, or `sudo go-euc-set-ports alternative`). Wherever this page says 80 or 443, read 8080 or 4443 on an appliance using the alternative ports. InfluxDB's 8086, Portainer's 9443 and SSH 22 never change.
+The web server's ports are a choice: **standard 80/443** (the default) or **alternative 8080/4443** (*Setup → 2 Web ports* on the landing page, or `sudo go-euc-set-ports alternative`). Wherever this page says 80 or 443, read 8080 or 4443 on an appliance using the alternative ports. InfluxDB's 8086, Portainer's 9443 and SSH 22 never change.
 
 ## Overview
 
@@ -137,22 +137,24 @@ flowchart LR
 
 ## Testing with benchmarkle
 
-The landing page's Testing section ([guide](testing-with-benchmarkle.md)) prepares and starts GO-EUC research; GitHub Actions and Azure do the work, and the results come back into the appliance's InfluxDB over its public address.
+The landing page's Setup and Testing sections ([guide](testing-with-benchmarkle.md)) prepare and start GO-EUC research; GitHub Actions and Azure, AWS or Google Cloud do the work, and the results come back into the appliance's InfluxDB over its public address.
 
 ```mermaid
 flowchart LR
     subgraph app["GO-EUC appliance"]
-        page["Landing page<br/>Testing"] --> backend["go-euc-benchmarkle<br/>(gh, az, pwsh)"]
+        page["Landing page<br/>Setup, Testing"] --> backend["go-euc-benchmarkle<br/>(gh, az, aws, gcloud, pwsh)"]
         nginx2["nginx<br/>public address :443"] --> influx2[("InfluxDB<br/>Tests / Performance / OBUX")]
     end
     backend -- "environment, secrets, variables;<br/>start Research" --> gh["GitHub<br/>GO-EUC/benchmarkle"]
-    backend -- "device sign-in;<br/>Setup.ps1" --> azure["Azure subscription<br/>identity, state storage"]
-    gh -- "runners: Terraform, Ansible" --> vms["Azure test VMs<br/>OBUX + Telegraf"]
+    backend -- "device sign-in;<br/>azure/Setup.ps1" --> azure["Azure subscription<br/>identity, state storage"]
+    backend -- "aws login;<br/>aws/Setup.ps1" --> aws["AWS account<br/>IAM role, S3 state bucket"]
+    backend -- "gcloud auth login;<br/>gcp/Setup.ps1" --> gcp["Google Cloud project<br/>service account, GCS state bucket"]
+    gh -- "runners: Terraform, Ansible" --> vms["Azure VMs, EC2 instances or<br/>Compute Engine VMs: OBUX + Telegraf"]
     gh -- "markers, analysis<br/>(INFLUX_URL, token)" --> nginx2
     vms -- "OBUX results, metrics" --> nginx2
 ```
 
-Secrets stay out of command lines: the GitHub token and the Azure sign-in are root-only on the appliance, environment secrets are set through `gh` on standard input, and the InfluxDB token in the environment can only read and write the three test buckets.
+Secrets stay out of command lines: the GitHub token and the Azure, AWS and Google sign-ins are root-only on the appliance (`/etc/go-euc/benchmarkle.env`, `/var/lib/go-euc/azure`, `/var/lib/go-euc/aws`, `/var/lib/go-euc/gcloud`), environment secrets are set through `gh` on standard input, and the InfluxDB token in the environment can only read and write the three test buckets.
 
 ## Reaching the appliance from outside your network (port forwarding)
 
@@ -182,8 +184,8 @@ Never forward 22, 9443 or 8086; use a VPN for remote administration.
 Things to know before forwarding:
 - The landing page, `/telegraf/` and `/api/` stay behind the appliance login. Grafana and Portainer use their own logins, and the InfluxDB API (`/influx`, `/api/v2`) needs a token.
 - `/config.txt` stays local-subnet only. Forwarded requests keep the client's real source address and get 403. Requests through a reverse proxy come from the proxy's address and get 403 unless the proxy is on the appliance's subnet. Traffic over IPv6 is relayed by Docker's proxy and is always refused for `config.txt`.
-- Use Let's Encrypt (Certificates on the landing page) once port 80 and DNS are in place. External clients then verify TLS normally. The certificate's deploy hook switches every address the appliance hands out to `https://<domain>/` (`https://<domain>:4443/` on the alternative ports): the Telegraf configs (`go-euc-publish-telegraf-config.sh`), the Proxmox Metric Server settings, and Grafana's own URL (`go-euc-grafana-url.sh`) for share and alert links.
-- Behind a reverse proxy, or with a DNS name but no certificate on the appliance, set a **public host name** (*Maintenance → Public host name*, `go-euc-set-hostname`): it takes priority over the Let's Encrypt domain for every address handed out (`go-euc-public-url.sh`).
+- Use Let's Encrypt (*Setup → 3 Certificates* on the landing page) once port 80 and DNS are in place. External clients then verify TLS normally. The certificate's deploy hook switches every address the appliance hands out to `https://<domain>/` (`https://<domain>:4443/` on the alternative ports): the Telegraf configs (`go-euc-publish-telegraf-config.sh`), the Proxmox Metric Server settings, and Grafana's own URL (`go-euc-grafana-url.sh`) for share and alert links.
+- Behind a reverse proxy, or with a DNS name but no certificate on the appliance, set a **public host name** (*Setup → 1 Public host name*, `go-euc-set-hostname`): it takes priority over the Let's Encrypt domain for every address handed out (`go-euc-public-url.sh`).
 
 ## Outbound connections from the appliance
 
@@ -195,9 +197,15 @@ Things to know before forwarding:
 | Azure Blob (`goeucartifacts4hiu9i.blob.core.windows.net`) | 443 | dashboard bundle updates |
 | `acme-v02.api.letsencrypt.org` | 443 | Let's Encrypt |
 | `packages.microsoft.com`, `cli.github.com` | 443 | PowerShell, Azure CLI and GitHub CLI packages (first boot, full update) |
+| `awscli.amazonaws.com` | 443 | AWS CLI v2 installer (first boot, every full update) |
+| `packages.cloud.google.com` | 443 | Google Cloud CLI packages and their signing key (first boot, full update) |
 | `pypi.org`, `files.pythonhosted.org` | 443 | The Anthropic Python SDK for the Research Builder's *Ask Claude* (first boot, full update) |
-| `api.github.com`, `github.com` | 443 | Testing: your benchmarkle environment, research runs |
-| `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Testing: Azure sign-in and `Setup.ps1` |
+| `api.github.com`, `github.com` | 443 | Setup and Testing: your benchmarkle environment, research runs |
+| `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Setup → Azure: sign-in, `scripts/azure/Setup.ps1`; the Research Builder's Azure check |
+| `<region>.signin.aws.amazon.com`, `signin.aws.amazon.com`, `sts.<region>.amazonaws.com` | 443 | Setup → AWS: `aws login` and the account shown on the page |
+| `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Setup → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
+| `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Setup → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
+| `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Setup → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
 | `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
 | Old appliance | 8086 (+ its web port for `config.txt` and Grafana) | `go-euc-migrate` |
