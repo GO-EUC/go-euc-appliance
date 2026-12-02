@@ -49,6 +49,7 @@ The GO-EUC appliance is a ready-made Ubuntu virtual machine that collects and sh
   | 8086 | InfluxDB web UI and API (HTTPS) |
   | 80 | Redirects to HTTPS. For Let's Encrypt it must be reachable **from the internet** (HTTP validation). 8080 with the alternative web ports. |
   | 9443 | Portainer direct (optional) |
+  | 8090 | Windows installation ISOs for Prism Central (plain HTTP, local network only; only if you test on Nutanix CE) |
   | 22 | SSH for administration (optional) |
 
 - **Outbound to monitored systems**, only if you use the collectors: vCenter on 443, Prism Element on 9440, Proxmox VE on 8006.

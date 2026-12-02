@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import fcntl
 import http.server
 import ipaddress
 import json
@@ -267,7 +268,9 @@ BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "c
                     "aws-cancel": "aws-cancel", "aws-setup": "aws-setup", "gcp-login": "gcp-login",
                     "gcp-login-code": "gcp-login-code", "gcp-cancel": "gcp-cancel", "gcp-setup": "gcp-setup", "run": "run-research", "run-progress": "run-progress",
                     "research-file": "research-file", "cloud-check": "cloud-check", "azure-check": "cloud-check",
-                    "submit-research": "submit-research", "pr-status": "pr-status", "claude-research": "claude-research"}
+                    "submit-research": "submit-research", "pr-status": "pr-status", "claude-research": "claude-research",
+                    "nutanix-discover": "nutanix-discover", "nutanix-setup": "nutanix-setup", "nutanix-remove": "nutanix-remove",
+                    "runner-setup": "runner-setup", "runner-remove": "runner-remove"}
 
 
 def _benchmarkle(command, payload=b""):
@@ -285,6 +288,55 @@ def _benchmarkle(command, payload=b""):
     except ValueError:
         return 500, {"ok": False, "message": "Unexpected answer from the Testing backend."}
     return (200 if body.get("ok") else 400), body
+
+
+ISO_CMD = "/usr/local/bin/go-euc-iso.py"
+ISO_WORK_DIR = "/var/lib/go-euc/iso-work"  # go-euc-iso.py: <slot>.job (the upload) and <slot>.part (its data)
+ISO_SLOTS = ("windows_server_2022", "windows_server_2025", "windows_11", "nutanix_virtio")
+ISO_POST = ("download", "upload-start", "upload-finish", "cancel", "delete", "check-updates")
+ISO_CHUNK_MAX = 20 * 1024 * 1024  # nginx allows 20 MB on /api/iso/upload; the page sends 16 MB chunks
+
+
+def _iso(command, payload=b""):
+    """Runs go-euc-iso.py (Windows ISOs for on-prem image builds). Returns (http status, json)."""
+    try:
+        result = subprocess.run([ISO_CMD, command], input=payload, capture_output=True, timeout=120)
+        body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
+    except subprocess.TimeoutExpired:
+        return 504, {"ok": False, "message": "The step took too long."}
+    except (OSError, ValueError) as err:
+        return 500, {"ok": False, "message": f"ISO backend unavailable: {err}"}
+    return (200 if body.get("ok") else 400), body
+
+
+def _iso_upload_chunk(query, body):
+    """Appends one chunk of a browser upload to the slot's partial file. The chunk must start where the file ends
+    (?offset=), so a retried or resumed upload never writes twice; on a mismatch the answer says where to go on."""
+    q = urllib.parse.parse_qs(query)
+    slot = (q.get("slot") or [""])[0]
+    if slot not in ISO_SLOTS:
+        return 400, {"ok": False, "message": "Unknown ISO."}
+    try:
+        offset = int((q.get("offset") or [""])[0])
+    except ValueError:
+        return 400, {"ok": False, "message": "Missing offset."}
+    try:
+        with open(os.path.join(ISO_WORK_DIR, f"{slot}.job"), encoding="utf-8") as fh:
+            job = json.load(fh)
+    except (OSError, ValueError):
+        job = {}
+    part = os.path.join(ISO_WORK_DIR, f"{slot}.part")
+    if job.get("kind") != "upload" or not os.path.exists(part):
+        return 409, {"ok": False, "message": "This upload was cancelled or finished: start it again."}
+    with open(part, "ab") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        current = os.fstat(fh.fileno()).st_size
+        if offset != current:
+            return 409, {"ok": False, "offset": current, "message": f"Expected the chunk at {current}."}
+        if offset + len(body) > int(job.get("size", 0)):
+            return 400, {"ok": False, "message": "More data than the file size given at the start."}
+        fh.write(body)
+        return 200, {"ok": True, "offset": offset + len(body)}
 
 
 def _public_address():
@@ -451,6 +503,9 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         if bm_path.startswith("/api/benchmarkle/") and bm_path[len("/api/benchmarkle/"):] in BENCHMARKLE_GET:
             self._send_json(*_benchmarkle(BENCHMARKLE_GET[bm_path[len("/api/benchmarkle/"):]]))
             return
+        if bm_path == "/api/iso/status":
+            self._send_json(*_iso("status"))
+            return
         if urllib.parse.urlsplit(self.path).path == "/api/proxmox-metric-server":
             self._send_json(200, _proxmox_metric_server(self.headers.get("Host", "")))
             return
@@ -563,7 +618,17 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         content_length = int(self.headers.get("Content-Length", "0"))
+        if urllib.parse.urlsplit(self.path).path == "/api/iso/upload":
+            if content_length <= 0 or content_length > ISO_CHUNK_MAX:
+                self.send_error(413, "Chunk too large")
+                return
+            self._send_json(*_iso_upload_chunk(urllib.parse.urlsplit(self.path).query, self.rfile.read(content_length)))
+            return
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
+
+        if self.path.startswith("/api/iso/") and self.path[len("/api/iso/"):] in ISO_POST:
+            self._send_json(*_iso(self.path[len("/api/iso/"):], raw_body))
+            return
 
         if self.path == "/api/ports":
             self._handle_set_ports(raw_body)

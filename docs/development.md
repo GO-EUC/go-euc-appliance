@@ -53,6 +53,7 @@ The next version is worked out from the latest `vX.Y` tag. An existing version i
    - Run the end-to-end test on the `dev` build and record it in `testing/README.md`.
    - In `CHANGELOG.md`, rename `## Unreleased (dev)` to the version you're about to release, e.g. `## v2.0 (2026-11-26)`.
    - **Major releases: check benchmarkle first.** List the changes on GO-EUC/benchmarkle `main` since the last release and compare them with what the Setup and Testing sections rely on ([lessons.md → benchmarkle](../lessons.md#benchmarkle)). If something here needs amending, stop: fix it, test it, then release.
+   - **Check the ISO links** in `appliance/iso/catalogue.json` still resolve to the expected files, and whether Microsoft or Nutanix has a newer release ([ISO downloads → Updating a link](iso-downloads.md#updating-a-link)). Appliances read the file from `main`, so a fix needs no release, but the image carries a copy as its fallback.
    - Make sure `Dashboards.zip` contains every dashboard appliances should have. The `main` build publishes it, and existing appliances download it during their next full update.
 2. **Create the release.** GitHub → *Actions* → *Build Virtual Appliance* → *Run workflow*:
    - **Use workflow from:** `main`

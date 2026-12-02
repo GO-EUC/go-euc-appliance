@@ -60,6 +60,7 @@ flowchart LR
 - **One way in:** nginx is the only container published on ports 80, 443 and 8086 (8080, 4443 and 8086 with the alternative ports). It terminates TLS (self-signed or Let's Encrypt) and routes requests to the containers on the internal Docker network.
 - **Not reachable from outside:** InfluxDB and GO-EUC Web aren't published on the host. Grafana listens on `127.0.0.1:3000` only. The landing page's API backend runs on the host, and nginx reaches it through a Unix socket (`/opt/influx-grafana/run/api.sock`), so it never listens on the network.
 - **Portainer** is the exception: it's also published directly on 9443, its own HTTPS port.
+- **The ISO server** (`go-euc-iso-server`, a host service) serves the Windows installation ISOs on 8090 outside nginx, because Prism Central downloads them and can't log in. It is read-only, serves only those ISOs (Windows and the Nutanix VirtIO drivers), answers only private (local-network) addresses and runs as an unprivileged, sandboxed systemd user. See [Testing with benchmarkle](testing-with-benchmarkle.md#on-prem-providers).
 
 ## Ports
 
@@ -70,6 +71,7 @@ flowchart LR
 | 443 (alternative: 4443) | nginx | Landing page, Grafana, Portainer, GO-EUC Web, InfluxDB API (`/influx` and `/api/v2`), API backend | browsers; Telegraf clients; Proxmox Metric Server; test tooling |
 | 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | admins; tools that want InfluxDB at the root of a host:port |
 | 9443 | Portainer | Portainer direct (HTTPS) | admins (optional) |
+| 8090 | host (`go-euc-iso-server`) | Windows installation ISOs, plain HTTP, read-only, private addresses only | Prism Central (Nutanix CE image builds) |
 | 3000 | `127.0.0.1` only | Grafana (local health checks) | the appliance itself |
 | 18080 | `127.0.0.1` only | API backend (local use, e.g. `curl http://127.0.0.1:18080/config.txt`) | the appliance itself |
 
@@ -201,13 +203,16 @@ Things to know before forwarding:
 | `packages.cloud.google.com` | 443 | Google Cloud CLI packages and their signing key (first boot, full update) |
 | `pypi.org`, `files.pythonhosted.org` | 443 | The Anthropic Python SDK for the Research Builder's *Ask Claude* (first boot, full update) |
 | `api.github.com`, `github.com` | 443 | Setup and Testing: your benchmarkle environment, research runs |
-| `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Setup → Azure: sign-in, `scripts/azure/Setup.ps1`; the Research Builder's Azure check |
-| `<region>.signin.aws.amazon.com`, `signin.aws.amazon.com`, `sts.<region>.amazonaws.com` | 443 | Setup → AWS: `aws login` and the account shown on the page |
-| `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Setup → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
-| `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Setup → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
-| `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Setup → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
+| `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Cloud Providers → Azure: sign-in, `scripts/azure/Setup.ps1`; the Research Builder's Azure check |
+| `<region>.signin.aws.amazon.com`, `signin.aws.amazon.com`, `sts.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `aws login` and the account shown on the page |
+| `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
+| `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Cloud Providers → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
+| `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
 | `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
+| Prism Central | 9440 | On-Prem Providers → Nutanix CE: the wizard's look-ups and `scripts/nutanix/Setup.ps1`; the runner's image builds, deploys and cleanup |
+| Research and Packer build VMs (on the Nutanix subnet) | 5985, 3389 | the self-hosted runner: WinRM and the OBUX RDP session |
+| `apt.releases.hashicorp.com`, `releases.hashicorp.com`, `registry.terraform.io`, `galaxy.ansible.com`, `objects.githubusercontent.com` | 443 | the runner image (built once) and the runner's jobs: Terraform providers, Packer plugins, Ansible collections |
 | Old appliance | 8086 (+ its web port for `config.txt` and Grafana) | `go-euc-migrate` |
 
 ## On disk
@@ -220,4 +225,7 @@ Things to know before forwarding:
 | `/opt/influx-grafana/run/api.sock` | API backend socket (shared with nginx) |
 | `/opt/influx-grafana/collectors/` | Rendered collector configs (no secrets) |
 | `/opt/influx-grafana/credentials.env`, `install-summary.txt` | Credentials (root-only) |
+| `/var/lib/go-euc/runner/` | The self-hosted runner's agent, registration and work folder (`/runner` in the `go-euc-runner` container) |
+| `/var/lib/go-euc/tfstate/` | Terraform state of every Nutanix scenario (`TF_STATE_DIR`); a leftover folder means VMs may still exist |
+| `/var/lib/go-euc/iso/`, `/var/lib/go-euc/iso-work/` | Installation ISOs (served on 8090) and their partial downloads, logs and caches (root-only) |
 | `/etc/go-euc/` | `config.env` (wizard answers, web ports, public host name), collector settings, break-glass account, dashboard URL |

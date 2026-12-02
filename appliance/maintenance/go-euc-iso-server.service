@@ -1,0 +1,27 @@
+[Unit]
+Description=GO-EUC appliance ISO server (Windows installation media for Prism Central, LAN only, port 8090)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=ISO_PORT=8090
+# Root only for this step: the folders the ISO job (go-euc-iso.py) publishes into
+ExecStartPre=+/usr/bin/install -d -m 0755 /var/lib/go-euc/iso /var/lib/go-euc/iso/meta
+ExecStart=/usr/bin/python3 -I /usr/local/bin/go-euc-iso-server.py
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadOnlyPaths=/var/lib/go-euc/iso
+InaccessiblePaths=-/var/lib/go-euc/iso-work -/etc/go-euc -/opt/influx-grafana
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

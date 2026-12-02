@@ -994,6 +994,18 @@ server {
     proxy_set_header X-Forwarded-Proto https;
   }
 
+  # ISO uploads (On-Prem Providers > Installation ISOs): the page sends 16 MB chunks, the rest of /api/ keeps 1 MB.
+  location = /api/iso/upload {
+    auth_basic "GO-EUC Appliance";
+    auth_basic_user_file /etc/nginx/auth/htpasswd;
+    client_max_body_size 20m;
+    proxy_pass http://unix:/run/go-euc/api.sock:/api/iso/upload;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+
   location /api/ {
     auth_basic "GO-EUC Appliance";
     auth_basic_user_file /etc/nginx/auth/htpasswd;
@@ -1086,7 +1098,7 @@ EOF
     .logo img { max-height: 40px; display: block; }
     .logo span { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted);
                  padding: 4px 10px; border: 2px solid rgba(255,255,255,.2); border-radius: 24px; }
-    nav a { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-left: 40px; }
+    nav a { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-left: 24px; }
     nav a:first-child { margin-left: 0; }
     .hero { max-width: 1340px; margin: 0 auto; padding: 72px 20px 40px; }
     .hero h1 { font-size: 48px; line-height: 1.05; font-weight: 900; letter-spacing: -1.5px; color: #fff; margin: 0 0 12px; }
@@ -1139,13 +1151,13 @@ EOF
     table.kv td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; word-break: break-all; }
     table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 1%; }
 
-    /* Setup: numbered steps under small sub-headings; Azure and AWS side by side in step 6. */
+    /* Setup: numbered steps under small sub-headings. Cloud Providers: Azure, AWS and Google Cloud cards side by side. */
     h3.subhead { margin: 36px 0 14px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
     section > p.lead + h3.subhead { margin-top: 8px; }
     .step__no { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; flex: none;
                 background: var(--accent); color: var(--bg-deep); font-size: 15px; font-weight: 900; letter-spacing: 0; }
     .card h4 { margin: 22px 0 6px; font-size: 16px; line-height: 1.2; font-weight: 900; color: #fff; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-    .clouds { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-top: 16px; }
+    .clouds { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-top: 16px; align-items: start; }
     .panel { background: var(--bg-deep); border-radius: 12px; padding: 20px; min-width: 0; }
     .panel h4 { margin-top: 0; }
     .panel input[type=text], .panel select { background: var(--panel); }
@@ -1183,7 +1195,15 @@ EOF
     .act-head { display: flex; align-items: center; gap: 10px; }
     .act-head h2 { margin: 0; flex: 1; font-size: 20px; font-weight: 900; letter-spacing: -0.5px; color: #fff; }
     /* Folded Activity: its entries are hidden; on wide screens the panel becomes a slim strip on the right edge. */
-    body.act-folded #activityLog, body.act-folded #activityEmpty, body.act-folded #activityClear { display: none; }
+    body.act-folded #activityLog, body.act-folded #activityEmpty, body.act-folded #activityClear,
+    body.act-folded .act-tabs, body.act-folded #activityTabEmpty { display: none; }
+    /* Activity tabs: All, Running, Complete; the log hides the other entries by its data-tab. */
+    .act-tabs { display: flex; gap: 6px; margin-top: 14px; flex-wrap: wrap; }
+    .act-tabs button { padding: 6px 12px; margin: 0; font-size: 12px; border-radius: 24px; background: var(--bg-deep); color: var(--muted); }
+    .act-tabs button:hover { background: var(--bg-deep); color: #fff; }
+    .act-tabs button[aria-selected=true] { background: var(--accent); color: var(--bg-deep); }
+    .act-tabs span { font-variant-numeric: tabular-nums; }
+    #activityLog[data-tab=running] > .act:not(.running), #activityLog[data-tab=complete] > .act.running { display: none; }
     body.act-folded #activityToggle svg { transform: rotate(-90deg); }
     .badge.pulse { animation: act-pulse 1s ease-out 2; }
     @keyframes act-pulse { from { box-shadow: 0 0 0 0 rgba(184,236,78,.7); } to { box-shadow: 0 0 0 12px rgba(184,236,78,0); } }
@@ -1193,6 +1213,47 @@ EOF
     .billing-help { margin-top: 12px; }
     .doc-links { margin-top: 0; }
     .billing-help summary { font-size: 14px; }
+    .iso { border-top: 1px solid var(--line); padding: 14px 0; }
+    .iso:first-child { border-top: none; }
+    .iso__head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .iso__head strong { font-size: 15px; }
+    .iso .hint { margin-top: 6px; }
+    .iso__url { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
+    .iso__url code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .iso__actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .iso__link { display: flex; gap: 8px; margin-top: 10px; }
+    .iso__link[hidden] { display: none; }
+    .iso__sha { word-break: break-all; }
+    .iso__link input[type=text] { padding: 8px 12px; font-size: 13px; }
+    .iso progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+    .iso-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px; }
+    .iso-foot .hint { flex: 1; margin: 0; }
+    .runner-box { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 2px; }
+    /* Wizard pop-up (Nutanix CE) */
+    dialog.wizard { width: min(780px, 94vw); max-height: 90vh; padding: 0; border: none; border-radius: 16px; background: var(--panel);
+                    color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.6); flex-direction: column; }
+    dialog.wizard[open] { display: flex; }
+    dialog.wizard::backdrop { background: rgba(0,0,0,.65); }
+    .wizard__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 22px 26px 0; }
+    .wizard__head h2 { margin: 0; font-size: 24px; font-weight: 900; color: #fff; }
+    .wizard__head button { margin: 0; }
+    .wizard__steps { display: flex; gap: 8px; list-style: none; padding: 0 26px; margin: 16px 0 0; }
+    .wizard__steps li { flex: 1; font-size: 12px; font-weight: 700; color: var(--muted); border-top: 3px solid rgba(255,255,255,.15); padding-top: 6px; }
+    .wizard__steps li.done { border-color: rgba(184,236,78,.45); }
+    .wizard__steps li.on { color: #fff; border-color: var(--accent); }
+    .wizard__body { padding: 6px 26px 4px; overflow-y: auto; min-height: 0; }
+    .wizard__body p:first-child { margin-top: 14px; }
+    .wizard__foot { display: flex; justify-content: flex-end; gap: 10px; padding: 16px 26px 22px; border-top: 1px solid var(--line); margin-top: 12px; }
+    .wizard__foot button { margin: 0; }
+    .wizard .iso-pick { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px; align-items: center; margin-top: 10px; }
+    .wizard .iso-pick label { margin: 0; }
+    ul.checks { list-style: none; padding: 0; margin: 12px 0 0; font-size: 13px; }
+    ul.checks li { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+    ul.checks .st { width: 18px; flex: none; font-weight: 900; text-align: center; }
+    ul.checks .ok .st { color: var(--accent); } ul.checks .warn .st { color: #f0b429; } ul.checks .fail .st { color: var(--danger); }
+    ul.checks .what { font-weight: 700; color: #fff; }
+    ul.checks .why { color: var(--muted); word-break: break-word; }
+    ul.checks a { font-weight: 700; }
     .billing-help ol { padding-left: 20px; margin: 8px 0 0; }
     .billing-help li { margin-bottom: 6px; }
     #activityLog { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; overflow-y: auto; min-height: 0; max-height: 75vh; }
@@ -1255,6 +1316,8 @@ EOF
       <nav>
         <a href="#services">Services</a>
         <a href="#setup">Setup</a>
+        <a href="#clouds">Cloud Providers</a>
+        <a href="#onprem">On-Prem Providers</a>
         <a href="#testing">Testing</a>
         <a href="#collectors">Collectors</a>
         <a href="#telegraf">Telegraf</a>
@@ -1303,7 +1366,7 @@ EOF
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 to 6 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Click a heading to fold a finished step.</p>
+      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 and 5 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Then set up where research runs: <a href="#clouds">Cloud Providers</a> and/or <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
       <h3 class="subhead">Access</h3>
       <div class="grid wide">
       <div class="card step" id="hostnameCard">
@@ -1372,12 +1435,19 @@ EOF
             <button class="primary" type="submit">Set up environment</button>
           </form>
           <div class="hint" id="envInfo"></div>
+          <div class="runner-box" id="runnerBox">
+            <h4>Self-hosted runner <span id="runnerBadge" class="badge">checking...</span></h4>
+            <p class="hint">Runs your on-prem jobs (Nutanix CE image builds, researches and cleanup) on this appliance: a GitHub Actions runner in a container, registered to the repository as <code id="runnerName">go-euc-&lt;environment&gt;</code> with the label <code id="runnerLabel">benchmarkle-&lt;environment&gt;</code>. Cloud research doesn't need it. The first start builds the runner image (a few minutes).</p>
+            <p class="hint" id="runnerInfo" hidden></p>
+            <button id="runnerSetupBtn" class="primary small" type="button">Start runner</button>
+            <button id="runnerRemoveBtn" class="small" type="button" hidden>Remove runner</button>
+          </div>
           <details>
             <summary>Create the token</summary>
             <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">New fine-grained token</a>: resource owner <strong>GO-EUC</strong>, repository access <strong>Only select repositories &rarr; benchmarkle</strong>, and these repository permissions:</p>
             <table class="kv">
               <tr><td>Actions</td><td>Read and write (start runs)</td></tr>
-              <tr><td>Administration</td><td>Read and write (create the environment)</td></tr>
+              <tr><td>Administration</td><td>Read and write (create the environment; register the self-hosted runner)</td></tr>
               <tr><td>Contents</td><td>Read and write (research files; the Research Builder's branches)</td></tr>
               <tr><td>Environments</td><td>Read and write (environment secrets and variables)</td></tr>
               <tr><td>Pull requests</td><td>Read and write (the Research Builder opens and updates pull requests)</td></tr>
@@ -1388,13 +1458,14 @@ EOF
         </div>
       </div>
 
-      <h3 class="subhead">Cloud providers</h3>
-      <div class="card step" id="cloudCard">
-        <h3><span class="step__no">6</span> Cloud providers <span id="cloudBadge" class="badge">checking...</span></h3>
-        <p>A research runs in one cloud: Azure, AWS EC2 (<code>"cloud": "aws"</code> in the research file) or Google Cloud (<code>"cloud": "gcp"</code>). Set up the ones you test in: each writes its own variables into your environment from step 5.</p>
-        <div class="clouds">
-        <div class="panel" id="azurePanel">
-          <h4>Azure <span id="azureBadge" class="badge">checking...</span></h4>
+    </section>
+
+    <section id="clouds">
+      <h2>Cloud Providers</h2>
+      <p class="lead">A research runs in one cloud: Azure, AWS EC2 (<code>"cloud": "aws"</code> in the research file) or Google Cloud (<code>"cloud": "gcp"</code>). Set up the ones you test in: each signs in here, runs benchmarkle's <code>Setup.ps1</code> and writes its own variables into your environment from <a href="#setup">Setup</a> step 5. Click a heading to fold a card.</p>
+      <div class="clouds">
+        <div class="card step" id="azureCard">
+          <h3>Azure <span id="azureBadge" class="badge">checking...</span></h3>
           <p>Signs in to Azure here, then runs benchmarkle's <code>scripts/azure/Setup.ps1</code>: Terraform state storage, a managed identity that GitHub uses for your runs, its roles, and the Azure variables of your environment. Needs Owner (or User Access Administrator) on the subscription.</p>
           <p class="hint doc-links">Documentation: <a data-doc="docs/azure/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md" target="_blank" rel="noopener">benchmarkle on Azure</a> &middot; <a data-doc="docs/azure/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/azure/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/azure/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
           <div class="hint warn" id="azureNeeds" hidden></div>
@@ -1414,8 +1485,8 @@ EOF
           </div>
           <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity.</p>
         </div>
-        <div class="panel" id="awsPanel">
-          <h4>AWS <span id="awsBadge" class="badge">checking...</span></h4>
+        <div class="card step" id="awsCard">
+          <h3>AWS <span id="awsBadge" class="badge">checking...</span></h3>
           <p>Signs in to AWS here (<code>aws login</code>: you finish the sign-in in a browser on any device), then runs benchmarkle's <code>scripts/aws/Setup.ps1</code>: an S3 bucket for the Terraform state, GitHub's OIDC identity provider, an IAM role that only your environment can assume, and the AWS variables of your environment. Needs rights to create IAM roles, an S3 bucket and an OIDC provider in the account.</p>
           <p class="hint doc-links">Documentation: <a data-doc="docs/aws/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md" target="_blank" rel="noopener">benchmarkle on AWS</a> &middot; <a data-doc="docs/aws/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/aws/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/aws/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
           <div class="hint warn" id="awsNeeds" hidden></div>
@@ -1443,8 +1514,8 @@ EOF
           </div>
           <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity. The AWS sign-in stays root-only on the appliance.</p>
         </div>
-        <div class="panel" id="gcpPanel">
-          <h4>Google Cloud <span id="gcpBadge" class="badge">checking...</span></h4>
+        <div class="card step" id="gcpCard">
+          <h3>Google Cloud <span id="gcpBadge" class="badge">checking...</span></h3>
           <p>Signs in to Google Cloud here (<code>gcloud auth login</code>: you finish the sign-in in a browser on any device), then runs benchmarkle's <code>scripts/gcp/Setup.ps1</code>: a dedicated project for the research (created when it doesn't exist, with billing linked), a bucket for the Terraform state, a workload identity pool for GitHub, a service account for your environment, and the GCP variables of your environment. Needs the right to create a project (or Owner on the existing one) and a billing account you may link.</p>
           <p class="hint doc-links" id="gcpDocLinks">Documentation: <a data-doc="docs/gcp/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md" target="_blank" rel="noopener">benchmarkle on Google Cloud</a> &middot; <a data-doc="docs/gcp/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/gcp/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/gcp/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
           <div class="hint warn" id="gcpNeeds" hidden></div>
@@ -1490,7 +1561,38 @@ EOF
           </fieldset>
           <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity. The Google Cloud sign-in stays root-only on the appliance.</p>
         </div>
+      </div>
+    </section>
+
+    <section id="onprem">
+      <h2>On-Prem Providers</h2>
+      <p class="lead">A research can also run on your own hypervisor. On Nutanix CE (with Prism Central), <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> builds the Windows images itself, from installation ISOs and the Nutanix VirtIO drivers that Prism Central downloads from this appliance. Click a heading to fold a card.</p>
+      <div class="card step" id="isoCard">
+        <h3>Installation ISOs <span id="isoBadge" class="badge">checking...</span></h3>
+        <p>Use English (en-US) Windows media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key, and <strong>Download from Nutanix</strong> the Nutanix VirtIO drivers; or paste a link to an ISO, or upload one from this computer. They are stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code>, <code>windows_11.iso</code> and <code>nutanix_virtio.iso</code>, and the appliance checks their sources for newer files.</p>
+        <p class="hint">Served by the appliance's own ISO server at <a id="isoBase" href="#" target="_blank" rel="noopener">port 8090</a>: plain HTTP outside the web login (Prism Central can't log in), read-only, and only to local-network (private) addresses. Give Prism Central the versioned URL shown for each ISO: it changes with every update, so Prism downloads the new file instead of reusing the old one.</p>
+        <div class="hint warn" id="isoServerWarn" hidden></div>
+        <div id="isoList"></div>
+        <div class="iso-foot">
+          <span class="hint" id="isoInfo"></span>
+          <button id="isoCheckBtn" class="small" type="button">Check for updates</button>
+          <button id="isoUpdateAllBtn" class="small primary" type="button" hidden>Update all</button>
         </div>
+      </div>
+
+      <h3 class="subhead">Hypervisor connections</h3>
+      <div class="card step" id="nutanixCard">
+        <h3>Nutanix CE <span id="ntxBadge" class="badge">checking...</span></h3>
+        <p>Connects your Prism Central to your benchmarkle environment. The wizard reads the clusters, subnets, storage containers and ISOs from Prism Central for you to pick from; benchmarkle's <code>scripts/nutanix/Setup.ps1</code> then checks everything and writes the Nutanix settings (variables and secrets) into your environment. The jobs run on this appliance's self-hosted runner (<a href="#githubCard">Setup step 5</a>). Needs Prism Central (pc.2024.3 recommended) with the Community Edition cluster registered.</p>
+        <p class="hint doc-links">Documentation: <a data-doc="docs/nutanix/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/nutanix/README.md" target="_blank" rel="noopener">benchmarkle on Nutanix</a> &middot; <a data-doc="docs/appliance-on-prem-requirements.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/appliance-on-prem-requirements.md" target="_blank" rel="noopener">What the appliance provides</a></p>
+        <div class="hint warn" id="ntxNeeds" hidden></div>
+        <table class="kv" id="ntxSummary" hidden></table>
+        <p class="hint" id="ntxRunner" hidden></p>
+        <div class="iso__actions">
+          <button id="ntxWizardBtn" class="primary" type="button">Set up Nutanix CE</button>
+          <button id="ntxRemoveBtn" type="button" hidden>Remove</button>
+        </div>
+        <p class="hint">VMware vSphere follows later, the same way.</p>
       </div>
     </section>
 
@@ -1637,10 +1739,66 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         <span id="activityBadge" class="badge">idle</span>
         <button id="activityClear" class="small" type="button" title="Remove finished entries">Clear</button>
       </div>
+      <div class="act-tabs" role="tablist" aria-label="Show">
+        <button type="button" role="tab" data-tab="all" aria-selected="true">All <span data-n="all"></span></button>
+        <button type="button" role="tab" data-tab="running" aria-selected="false">Running <span data-n="running"></span></button>
+        <button type="button" role="tab" data-tab="complete" aria-selected="false">Complete <span data-n="complete"></span></button>
+      </div>
       <p id="activityEmpty" class="hint">What you do on this page appears here with its progress and output, newest first. Click an entry to fold its output.</p>
+      <p id="activityTabEmpty" class="hint" hidden></p>
       <div id="activityLog"></div>
     </aside>
   </main>
+  <dialog id="ntxWizard" class="wizard" aria-labelledby="ntxTitle">
+    <div class="wizard__head">
+      <h2 id="ntxTitle">Set up Nutanix CE</h2>
+      <button id="ntxClose" class="small" type="button">Close</button>
+    </div>
+    <ol class="wizard__steps">
+      <li data-step="1">1 Connect</li><li data-step="2">2 Cluster</li><li data-step="3">3 ISOs</li><li data-step="4">4 Check &amp; save</li>
+    </ol>
+    <div class="wizard__body">
+      <section data-step="1">
+        <p>Enter Prism Central (not Prism Element). The appliance logs in, read-only, and looks up everything else.</p>
+        <label for="ntxEndpoint">Prism Central address</label>
+        <input id="ntxEndpoint" type="text" placeholder="pc.lab.local, 10.0.0.30 or https://pc.lab.local:9440" autocomplete="off" spellcheck="false">
+        <label for="ntxUser">User name</label>
+        <input id="ntxUser" type="text" placeholder="admin" autocomplete="off" spellcheck="false">
+        <label for="ntxPass">Password</label>
+        <input id="ntxPass" type="password" autocomplete="new-password">
+        <label class="check"><input id="ntxInsecure" type="checkbox" checked> Self-signed certificate (the Community Edition default)</label>
+        <p class="hint">The user needs to list clusters, subnets, storage containers and images, create and delete VMs and images: on a lab, a local Prism Central user with the Prism Admin role. The password isn't stored on this appliance; benchmarkle keeps it as the secret <code>NUTANIX_PASSWORD</code> of your environment.</p>
+      </section>
+      <section data-step="2" hidden>
+        <p class="hint" id="ntxPcInfo"></p>
+        <label for="ntxCluster">Cluster</label>
+        <select id="ntxCluster"></select>
+        <p class="hint" id="ntxClusterInfo"></p>
+        <label for="ntxSubnet">Subnet</label>
+        <select id="ntxSubnet"></select>
+        <p class="hint" id="ntxSubnetInfo">The VMs get their address by DHCP on this subnet and need internet access (Windows Update, OBUX, Telegraf) and a route to this appliance.</p>
+        <label for="ntxContainer">Storage container</label>
+        <select id="ntxContainer"></select>
+        <p class="hint">Holds the image and the VM disks (thin). <em>Cluster default</em> uses the cluster's default container.</p>
+      </section>
+      <section data-step="3" hidden>
+        <p>Prism Central downloads an ISO from this appliance once and keeps it as an image. Pick where each one comes from; at least one Windows version, and the VirtIO drivers.</p>
+        <div id="ntxIsos"></div>
+        <p class="hint">Missing one? Add it under <a href="#isoCard" id="ntxIsoLink">Installation ISOs</a> first, then come back. Every image gets a failsafe local administrator: <code id="ntxAdmin">goeucadmin</code> with this appliance's login password.</p>
+      </section>
+      <section data-step="4" hidden>
+        <table class="kv" id="ntxReview"></table>
+        <p class="hint" id="ntxSaveNote"></p>
+        <p id="ntxProgress" class="hint" hidden></p>
+        <ul id="ntxChecks" class="checks" hidden></ul>
+      </section>
+      <div class="hint warn" id="ntxError" hidden></div>
+    </div>
+    <div class="wizard__foot">
+      <button id="ntxBack" type="button">Back</button>
+      <button id="ntxNext" class="primary" type="button">Connect</button>
+    </div>
+  </dialog>
   <script>
     // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
     document.getElementById('influxTile').href = `https://${location.hostname}:8086/`;
@@ -1714,6 +1872,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           badge.classList.remove('pulse'); void badge.offsetWidth; badge.classList.add('pulse');
         }
         this.lastCount = n;
+        // Tab counts, and a note when the chosen tab has nothing to show
+        const all = this.entries.length;
+        const counts = { all, running: n, complete: all - n };
+        Object.entries(counts).forEach(([k, v]) => { const el = document.querySelector(`.act-tabs [data-n=${k}]`); if (el) el.textContent = v ? String(v) : ''; });
+        const tab = activityLog.dataset.tab || 'all';
+        const tabEmpty = document.getElementById('activityTabEmpty');
+        tabEmpty.textContent = tab === 'running' ? 'Nothing is running right now.' : 'Nothing has finished yet.';
+        tabEmpty.hidden = !all || counts[tab] > 0;
       }
     };
     setInterval(() => act.tick(), 1000);
@@ -1732,10 +1898,25 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     });
     activity.expand = () => setActivityFolded(false, true);
     try { setActivityFolded(localStorage.getItem('goeuc.fold.activity') === '1', false); } catch (err) { setActivityFolded(false, false); }
+    // Clear is remembered per browser: after a reload, finished jobs from before it don't come back.
+    function activityClearedAt() { try { return Number(localStorage.getItem('goeuc.activity.cleared')) || 0; } catch (err) { return 0; } }
     document.getElementById('activityClear').addEventListener('click', () => {
+      try { localStorage.setItem('goeuc.activity.cleared', String(Date.now())); } catch (err) { /* private mode */ }
       act.entries = act.entries.filter((e) => { if (!e.running) e.el.remove(); return e.running; });
       document.getElementById('activityEmpty').hidden = act.entries.length > 0;
+      act.count();
     });
+    // Activity tabs (remembered per browser); they stay usable while an action runs.
+    const actTabs = document.querySelectorAll('.act-tabs [data-tab]');
+    function showActTab(tab, save) {
+      if (!['all', 'running', 'complete'].includes(tab)) tab = 'all';
+      activityLog.dataset.tab = tab;
+      actTabs.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+      if (save) { try { localStorage.setItem('goeuc.activity.tab', tab); } catch (err) { /* private mode */ } }
+      act.count();
+    }
+    actTabs.forEach((b) => b.addEventListener('click', () => showActTab(b.dataset.tab, true)));
+    try { showActTab(localStorage.getItem('goeuc.activity.tab') || 'all', false); } catch (err) { showActTab('all', false); }
     function lastLine(text) {
       const lines = (text || '').split('\n').map((l) => l.trim()).filter(Boolean);
       return lines.length ? lines[lines.length - 1].slice(0, 200) : '';
@@ -1745,7 +1926,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     }
 
     function setBusyState(disabled) {
-      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear') button.disabled = disabled; });
+      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard')) button.disabled = disabled; });
     }
 
     // Run an API call as an Activity entry and return { res, payload, entry }. keepOpen: on success the
@@ -1942,7 +2123,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         }, (res, payload) => payload.message || (res.ok ? done : 'The step returned an error.'), keepOpen);
       }
     };
-    const CLOUD_LABEL = { azure: 'Azure', aws: 'AWS', gcp: 'GCP' };
+    const CLOUD_LABEL = { azure: 'Azure', aws: 'AWS', gcp: 'GCP', nutanix: 'Nutanix' };
     const CLOUD_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' };
 
     // A background job (a sign-in, a Setup.ps1) followed in an Activity entry through the status polls.
@@ -1951,7 +2132,9 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       let e = bm.jobs[key];
       const finished = job.state === 'succeeded' || job.state === 'failed';
       if ((!e || !e.running) && job.state === 'running') e = bm.jobs[key] = act.add(title, true);
-      if (!e && finished && showFinished) e = bm.jobs[key] = act.add(title, true);
+      const cleared = activityClearedAt();
+      const clearedAway = cleared && (!job.finished || Date.parse(job.finished) <= cleared);
+      if (!e && finished && showFinished && !clearedAway) e = bm.jobs[key] = act.add(title, true);
       if (!e || !e.running) return;
       if (showLog) e.output(job.log);
       if (prompt && job.state === 'running') {
@@ -2006,8 +2189,8 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
 
     // What a cloud card still needs from the steps before it ('' when nothing).
     function cloudNeeds(s) {
-      if (!s.github.configured) return 'Do step 5 GitHub access first (token, then Set up environment).';
-      if (!s.environment.slug) return 'Do step 5 first: Set up environment (Setup.ps1 writes into that environment).';
+      if (!s.github.configured) return 'Do Setup step 5 GitHub access first (token, then Set up environment).';
+      if (!s.environment.slug) return 'Do Setup step 5 first: Set up environment (Setup.ps1 writes into that environment).';
       return '';
     }
 
@@ -2020,7 +2203,15 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       const c = s[cloud];
       if (!c) return [`This research's cloud (${cloud}) isn't supported here. Validate only works.`, false];
       if (c.available === false) return [`${c.unavailable_reason || 'This cloud is not in benchmarkle yet'}. Validate only works.`, false];
-      if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need Setup > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
+      if (cloud === 'nutanix') {
+        // Nutanix CE: the environment's Nutanix settings, and this appliance's runner online for this environment
+        if (!c.ready) return [`Real runs of Nutanix research need On-Prem Providers > Nutanix CE first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
+        const r = s.runner || {};
+        if (!r.registered || !r.matches_environment) return ['Real Nutanix runs need this appliance\'s self-hosted runner: start it under Setup step 5. Validate only works now.', false];
+        if (!(r.github && r.github.status === 'online')) return ['The self-hosted runner is offline, so a Nutanix run would wait in GitHub\'s queue: start it again under Setup step 5. Validate only works now.', false];
+        return [`Your environment has everything a real Nutanix run needs; it runs on ${r.name}${r.github.busy ? ' (busy now: it queues behind the current job)' : ''}. A research's first run of an image builds it first (1 to 3 hours).`, true];
+      }
+      if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need Cloud Providers > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
       return [`Your environment has everything a real ${CLOUD_LABEL[cloud]} run needs.`, true];
     }
     function showReadiness() {
@@ -2095,7 +2286,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         bm.awsSetupSet = true;
       }
       if (aws.account && !bm.awsRegionsLoaded) { bm.awsRegionsLoaded = true; loadAwsRegions(); }
-      const prompt = aws.sign_in ? ['Open ', link(aws.sign_in.url, 'the AWS sign-in page'), ', sign in, and paste the code under Setup > AWS.'] : null;
+      const prompt = aws.sign_in ? ['Open ', link(aws.sign_in.url, 'the AWS sign-in page'), ', sign in, and paste the code under Cloud Providers > AWS.'] : null;
       followJob('awsLogin', 'AWS sign-in', aws.login, prompt, false, false);
       followJob('awsSetup', 'AWS Setup.ps1', aws.setup, null, bm.firstLoad, true);
       return login === 'running' || setup === 'running';
@@ -2147,7 +2338,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         loadGcpBilling();
       }
       if (available && !bm.gcpRegionsLoaded) { bm.gcpRegionsLoaded = true; loadGcpRegions(); }
-      const prompt = g.sign_in ? ['Open ', link(g.sign_in.url, 'the Google sign-in page'), ', sign in, and paste the code under Setup > Google Cloud.'] : null;
+      const prompt = g.sign_in ? ['Open ', link(g.sign_in.url, 'the Google sign-in page'), ', sign in, and paste the code under Cloud Providers > Google Cloud.'] : null;
       followJob('gcpLogin', 'Google Cloud sign-in', g.login, prompt, false, false);
       followJob('gcpSetup', 'Google Cloud Setup.ps1', g.setup, null, bm.firstLoad, true);
       return login === 'running' || setup === 'running';
@@ -2211,10 +2402,11 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         : env.slug ? `Environment ${env.slug} set up ${env.set_up}.` + (pub.tls_verify ? '' : ' Make sure the public address has a trusted certificate (step 3).')
         : '';
 
-      const running = [renderAzure(s), renderAws(s), renderGcp(s)].some(Boolean);
+      // Each card on its own: an error in one must not stop the others or the refresh below
+      const running = [renderAzure, renderAws, renderGcp, renderNutanix, renderRunner].map((render) => {
+        try { return render(s); } catch (err) { console.error(`${render.name}:`, err); return false; }
+      }).some(Boolean);
       bm.firstLoad = false;
-      const ready = ['azure', 'aws', 'gcp'].filter((c) => s[c] && s[c].available !== false && s[c].ready).map((c) => CLOUD_NAME[c]);
-      setBadge(document.getElementById('cloudBadge'), ready.length ? `${ready.join(ready.length > 2 ? ', ' : ' and ')} set up` : 'none set up', ready.length ? 'ok' : '');
 
       clearTimeout(bm.pollTimer);
       if (running) bm.pollTimer = setTimeout(loadTesting, 3000);
@@ -2223,6 +2415,322 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       if (env.slug) loadRuns();
       if (s.github.configured && !bm.prsLoaded) { bm.prsLoaded = true; loadPrs(); }
     }
+
+    // On-Prem Providers > Hypervisor connections > Nutanix CE: card and wizard (go-euc-benchmarkle nutanix-*).
+    const ntx = { ctx: null, step: 1, conn: null, polling: false, timer: null, session: 0 };
+    const NTX_STEP_OF = { Endpoint: 1, Port: 1, Insecure: 1, Username: 1, Password: 1, Cluster: 2, Subnet: 2, StorageContainer: 2,
+                          IsoWs2022: 3, IsoWs2025: 3, IsoWin11: 3, VirtioIso: 3 };
+    const NTX_ISOS = [['ws2022', 'Windows Server 2022', 'windows_server_2022'], ['ws2025', 'Windows Server 2025', 'windows_server_2025'],
+                      ['win11', 'Windows 11', 'windows_11'], ['virtio', 'Nutanix VirtIO', 'nutanix_virtio']];
+    const gb = (n) => (n === null || n === undefined) ? '?' : n >= 1e9 ? `${Math.round(n / 1e9)} GB` : `${Math.round(n / 1e6)} MB`;
+    const ntxEl = (id) => document.getElementById(id);
+    function kvRows(table, rows) {
+      table.replaceChildren(...rows.map(([k, v]) => { const tr = document.createElement('tr'); const a = document.createElement('td'); const b = document.createElement('td'); a.textContent = k; b.textContent = v; tr.append(a, b); return tr; }));
+      table.hidden = !rows.length;
+    }
+    function renderNutanix(s) {
+      const n = s.nutanix;
+      if (!n) return false;
+      const badge = ntxEl('ntxBadge');
+      const r = s.runner || {};
+      const online = r.github && r.github.status === 'online';
+      const setupRunning = n.setup.state === 'running', removeRunning = n.remove.state === 'running';
+      followJob('ntxSetup', 'Nutanix CE setup', n.setup, null, bm.firstLoad, true);
+      followJob('ntxRemove', 'Nutanix CE removal', n.remove, null, bm.firstLoad, true);
+      if (!n.available) setBadge(badge, 'not in benchmarkle yet', '');
+      else if (setupRunning) setBadge(badge, 'setting up...', '');
+      else if (removeRunning) setBadge(badge, 'removing...', '');
+      else if (n.ready && online) setBadge(badge, r.github.busy ? 'set up · runner busy' : 'set up · runner online', 'ok');
+      else if (n.ready) setBadge(badge, r.registered ? 'set up · runner offline' : 'set up · no runner', 'err');
+      else setBadge(badge, 'not set up', '');
+      needsHint('ntxNeeds', !n.available ? `${n.unavailable_reason}: Nutanix CE appears here once benchmarkle's configured branch (${s.ref}) has it.`
+        : !s.github.configured ? 'Do Setup step 5 GitHub access first (token, then Set up environment).'
+        : !s.environment.slug ? 'Do Setup step 5 first: Set up environment (Setup.ps1 writes into that environment).'
+        : (n.ready && !r.registered) ? 'Start the self-hosted runner under Setup step 5: it runs the Nutanix image builds and researches.'
+        : (n.ready && !r.matches_environment) ? `The runner is registered for environment ${r.environment}, not ${s.environment.slug}: start it again under Setup step 5.`
+        : (n.ready && !online && !setupRunning) ? 'The runner is offline: Nutanix image builds and researches wait in GitHub\'s queue until it is back (Setup step 5).'
+        : '');
+      const v = n.values || {};
+      const isoName = (val) => !val ? '' : (val.match(/\/([^/]+\.iso)$/) || [null, val])[1];
+      kvRows(ntxEl('ntxSummary'), n.ready || Object.keys(v).length ? [
+        ['Prism Central', v.NUTANIX_ENDPOINT ? `${v.NUTANIX_ENDPOINT}:${v.NUTANIX_PORT || 9440}${v.NUTANIX_INSECURE === 'true' ? ' (self-signed)' : ''}, user ${v.NUTANIX_USERNAME || '?'}` : ''],
+        ['Cluster / subnet', [v.NUTANIX_CLUSTER, v.NUTANIX_SUBNET].filter(Boolean).join(' / ')],
+        ['Storage container', v.NUTANIX_STORAGE_CONTAINER || 'cluster default'],
+        ['ISOs', ['NUTANIX_ISO_WS2022', 'NUTANIX_ISO_WS2025', 'NUTANIX_ISO_WIN11', 'NUTANIX_VIRTIO_ISO'].map((k) => isoName(v[k])).filter(Boolean).join(', ')],
+      ].filter(([, val]) => val) : []);
+      const runnerText = r.registered ? `Runs on ${r.name}: ${runnerState(r)}.` : '';
+      ntxEl('ntxRunner').textContent = runnerText; ntxEl('ntxRunner').hidden = !runnerText;
+      const can = n.available && s.github.configured && !!s.environment.slug;
+      ntxEl('ntxWizardBtn').textContent = n.ready ? 'Change settings' : 'Set up Nutanix CE';
+      ntxEl('ntxWizardBtn').disabled = !can || setupRunning || removeRunning;
+      ntxEl('ntxRemoveBtn').hidden = !n.ready;
+      ntxEl('ntxRemoveBtn').disabled = setupRunning || removeRunning;
+      if (ntx.polling) ntxShowResult(n);
+      return setupRunning || removeRunning;
+    }
+
+    function ntxError(text) { const e = ntxEl('ntxError'); e.textContent = text || ''; e.hidden = !text; }
+    function ntxGo(step) {
+      ntx.step = step;
+      document.querySelectorAll('#ntxWizard section[data-step]').forEach((sec) => { sec.hidden = Number(sec.dataset.step) !== step; });
+      document.querySelectorAll('#ntxWizard .wizard__steps li').forEach((li) => {
+        const k = Number(li.dataset.step); li.classList.toggle('on', k === step); li.classList.toggle('done', k < step);
+      });
+      ntxEl('ntxBack').hidden = step === 1;
+      ntxEl('ntxBack').disabled = false;
+      ntxEl('ntxNext').hidden = false;
+      ntxEl('ntxNext').disabled = false;
+      ntxEl('ntxNext').textContent = { 1: 'Connect', 2: 'Next', 3: 'Next', 4: 'Run checks and save' }[step];
+      if (step === 4) ntxReview();
+      ntxError('');
+    }
+    function ntxOption(value, text, disabled) { const o = document.createElement('option'); o.value = value; o.textContent = text; o.disabled = !!disabled; return o; }
+    function ntxFillCluster() {
+      const c = ntx.ctx, saved = c.saved || {};
+      const sel = ntxEl('ntxCluster');
+      const keep = sel.value || saved.cluster;
+      sel.replaceChildren(...c.clusters.map((cl) => ntxOption(cl.name, `${cl.name} (AOS ${cl.version || '?'})`)));
+      if (c.clusters.some((cl) => cl.name === keep)) sel.value = keep;
+      ntxFillForCluster();
+    }
+    function ntxFillForCluster() {
+      const c = ntx.ctx, saved = c.saved || {};
+      const cl = c.clusters.find((x) => x.name === ntxEl('ntxCluster').value) || c.clusters[0];
+      ntxEl('ntxClusterInfo').textContent = cl ? [cl.free_memory_bytes != null ? `${gb(cl.free_memory_bytes)} memory free` : '',
+        cl.threads ? `${cl.threads} CPU threads${cl.hosts ? ` on ${cl.hosts} host${cl.hosts > 1 ? 's' : ''}` : ''}` : ''].filter(Boolean).join(', ') : '';
+      const subnets = c.subnets.filter((sn) => !sn.cluster_uuid || sn.cluster_uuid === cl.uuid);
+      const sub = ntxEl('ntxSubnet'), keepSub = sub.value || saved.subnet;
+      sub.replaceChildren(...(subnets.length ? subnets.map((sn) => ntxOption(sn.name,
+        `${sn.name}${sn.ipam ? ' (Prism IPAM: its pool needs a free address per VM)' : ' (external DHCP)'}${sn.ambiguous ? ', name not unique: rename it in Prism' : ''}`, sn.ambiguous))
+        : [ntxOption('', 'No subnet on this cluster', true)]));
+      const firstOk = subnets.find((sn) => !sn.ambiguous && sn.name === keepSub) || subnets.find((sn) => !sn.ambiguous && !sn.ipam) || subnets.find((sn) => !sn.ambiguous);
+      if (firstOk) sub.value = firstOk.name;
+      const cont = ntxEl('ntxContainer'), keepCont = cont.dataset.touched ? cont.value : (saved.storage_container || '');
+      const conts = c.containers.filter((x) => !x.cluster_uuid || x.cluster_uuid === cl.uuid);
+      cont.replaceChildren(ntxOption('', 'Cluster default'), ...conts.map((x) => ntxOption(x.name, `${x.name}${x.free_bytes != null ? ` (${gb(x.free_bytes)} free)` : ''}`)));
+      cont.value = conts.some((x) => x.name === keepCont) ? keepCont : '';
+    }
+    function ntxFillIsos() {
+      const c = ntx.ctx, saved = (c.saved || {}).isos || {};
+      const rows = NTX_ISOS.map(([key, label, slot]) => {
+        const row = document.createElement('div'); row.className = 'iso-pick';
+        const lab = document.createElement('label'); lab.htmlFor = `ntxIso_${key}`; lab.textContent = label;
+        const sel = document.createElement('select'); sel.id = `ntxIso_${key}`; sel.dataset.key = key;
+        const mine = c.appliance_isos[slot] || {};
+        const opts = [];
+        if (mine.present) opts.push(ntxOption('appliance', `This appliance: ${slot}.iso${mine.size ? ` (${gb(mine.size)})` : ''}`));
+        else opts.push(ntxOption('appliance', `This appliance: ${slot}.iso (not added yet)`, true));
+        c.iso_images.forEach((name) => opts.push(ntxOption(`image:${name}`, `Prism image: ${name}`)));
+        if (key !== 'virtio') opts.push(ntxOption('none', 'None (no images of this version)'));
+        sel.replaceChildren(...opts);
+        const want = saved[key] ? (saved[key].kind === 'image' ? `image:${saved[key].name}` : saved[key].kind) : null;
+        const guess = mine.present ? 'appliance'
+          : key === 'virtio' ? (c.iso_images.find((n) => /virtio/i.test(n)) ? `image:${c.iso_images.find((n) => /virtio/i.test(n))}` : 'appliance')
+          : 'none';
+        const pick = [want, guess].find((v) => v && opts.some((o) => o.value === v && !o.disabled));
+        if (pick) sel.value = pick;
+        row.append(lab, sel);
+        return row;
+      });
+      ntxEl('ntxIsos').replaceChildren(...rows);
+      ntxEl('ntxAdmin').textContent = c.image_admin || 'goeucadmin';
+    }
+    function ntxIsoChoices() {
+      const out = {};
+      document.querySelectorAll('#ntxIsos select').forEach((sel) => {
+        const v = sel.value || 'none';
+        out[sel.dataset.key] = v.startsWith('image:') ? { kind: 'image', name: v.slice(6) } : { kind: v };
+      });
+      return out;
+    }
+    function ntxPayload() {
+      return Object.assign({}, ntx.conn, { cluster: ntxEl('ntxCluster').value, subnet: ntxEl('ntxSubnet').value,
+                                           storage_container: ntxEl('ntxContainer').value, isos: ntxIsoChoices() });
+    }
+    function ntxReview() {
+      const p = ntxPayload(), c = ntx.ctx;
+      const isoText = (k) => { const x = p.isos[k]; return x.kind === 'appliance' ? `this appliance (${NTX_ISOS.find((i) => i[0] === k)[2]}.iso)` : x.kind === 'image' ? `Prism image ${x.name}` : 'none'; };
+      kvRows(ntxEl('ntxReview'), [
+        ['Environment', c.environment],
+        ['Prism Central', `${c.endpoint}:${c.port}${p.insecure ? ' (self-signed)' : ''}, user ${p.username}`],
+        ['Cluster / subnet', `${p.cluster} / ${p.subnet}`],
+        ['Storage container', p.storage_container || 'cluster default'],
+        ...NTX_ISOS.map(([k, label]) => [label, isoText(k)]),
+        ['Image failsafe admin', `${c.image_admin || 'goeucadmin'} with this appliance's login password`],
+      ]);
+      ntxEl('ntxSaveNote').textContent = `benchmarkle's Setup.ps1 runs in the runner image on this appliance: it checks Prism Central, the cluster, subnet, container, ISOs, the image admin and the runner's tools, and writes the variables and secrets of environment ${c.environment} only when every check passes. The first time builds the runner image (a few minutes).`;
+      ntxEl('ntxProgress').hidden = true; ntxEl('ntxChecks').hidden = true;
+    }
+    function ntxShowResult(n) {
+      const job = n.setup;
+      const prog = ntxEl('ntxProgress');
+      prog.hidden = false;
+      prog.textContent = job.state === 'running' ? `Working: ${lastLine(job.log) || 'starting...'}`
+        : job.state === 'succeeded' ? 'Done: Nutanix CE is set up for your environment.' + ((bm.status && bm.status.runner && bm.status.runner.registered) ? '' : ' Next: start the self-hosted runner under Setup step 5, which runs the Nutanix jobs.')
+        : job.state === 'failed' ? `Stopped: ${lastLine(job.log) || 'see Activity'}` : '';
+      const checks = n.checks || [];
+      const list = ntxEl('ntxChecks');
+      list.hidden = !checks.length || job.state === 'running';
+      const order = { fail: 0, warn: 1, ok: 2 };
+      list.replaceChildren(...checks.slice().sort((a, b) => order[a.status] - order[b.status]).map((c) => {
+        const li = document.createElement('li'); li.className = c.status;
+        const st = document.createElement('span'); st.className = 'st'; st.textContent = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✕';
+        const body = document.createElement('div');
+        const what = document.createElement('div'); what.className = 'what'; what.textContent = c.title;
+        const why = document.createElement('div'); why.className = 'why';
+        why.textContent = (c.detail || '') + (c.status !== 'ok' && c.fix ? `${/[.!?)]$/.test(c.detail || '') ? '' : '.'} Fix: ${c.fix}.` : '');
+        body.append(what, why);
+        const step = c.status === 'fail' && (c.parameters || []).map((p) => NTX_STEP_OF[p]).find(Boolean);
+        if (step) {
+          const a = document.createElement('a'); a.href = '#'; a.textContent = `Change in step ${step}`;
+          a.addEventListener('click', (e) => { e.preventDefault(); ntx.polling = false; ntxGo(step); });
+          body.append(a);
+        }
+        li.append(st, body);
+        return li;
+      }));
+      if (job.state === 'running') { ntxEl('ntxNext').disabled = true; ntxEl('ntxBack').disabled = true; return; }
+      ntx.polling = false;
+      clearTimeout(ntx.timer);
+      ntxEl('ntxBack').disabled = false;
+      if (job.state === 'succeeded') {
+        ntxEl('ntxNext').hidden = true; ntxEl('ntxBack').hidden = true; ntxEl('ntxClose').textContent = 'Done';
+        // Close by itself: the card shows the result and Activity the full output
+        const session = ntx.session;
+        setTimeout(() => { if (ntx.session === session && ntxEl('ntxWizard').open && !ntx.polling) ntxCloseWizard(); }, 4000);
+      } else { ntxEl('ntxNext').disabled = false; ntxEl('ntxNext').textContent = 'Run checks again'; }
+    }
+    // While the wizard follows its setup job it asks for the status itself (every 3 seconds), independent of the page's refresh
+    async function ntxWatch() {
+      clearTimeout(ntx.timer);
+      if (!ntx.polling || !ntxEl('ntxWizard').open) return;
+      try {
+        const s = await bm.get('status');
+        if (s && s.nutanix) { bm.status = s; ntxShowResult(s.nutanix); }
+      } catch (err) { /* try again on the next round */ }
+      if (ntx.polling) ntx.timer = setTimeout(ntxWatch, 3000);
+    }
+    async function ntxNext() {
+      ntxError('');
+      const next = ntxEl('ntxNext');
+      if (ntx.step === 1) {
+        const conn = { endpoint: ntxEl('ntxEndpoint').value.trim(), username: ntxEl('ntxUser').value.trim(),
+                       password: ntxEl('ntxPass').value, insecure: ntxEl('ntxInsecure').checked };
+        if (!conn.endpoint || !conn.username || !conn.password) { ntxError('Enter the address, user name and password.'); return; }
+        next.disabled = true; next.textContent = 'Connecting...';
+        let r;
+        try { r = await bm.call('nutanix-discover', conn); } catch (err) { r = { ok: false, message: String(err) }; }
+        next.disabled = false; next.textContent = 'Connect';
+        if (!r.ok) { ntxError(r.message || 'Could not read Prism Central.'); return; }
+        ntx.ctx = r; ntx.conn = Object.assign(conn, { endpoint: r.endpoint, port: r.port });
+        const vnote = { ok: '', newer: ` (newer than ${r.proven}, the version benchmarkle is proven on)`, older: ` (older than ${r.proven}, the version benchmarkle is proven on)`, unknown: '' }[r.version_note];
+        ntxEl('ntxPcInfo').textContent = `Connected to Prism Central ${r.endpoint} ${r.version || ''}${vnote} as ${r.user}. ${r.notes.join(' ')}`;
+        ntxEl('ntxContainer').dataset.touched = '';
+        ntxFillCluster(); ntxFillIsos();
+        ntxGo(2);
+      } else if (ntx.step === 2) {
+        if (!ntxEl('ntxSubnet').value) { ntxError('Pick a subnet: the cluster has none that benchmarkle can use.'); return; }
+        ntxGo(3);
+      } else if (ntx.step === 3) {
+        const p = ntxIsoChoices();
+        if (p.virtio.kind === 'none' || (p.virtio.kind === 'appliance' && !ntx.ctx.appliance_isos.nutanix_virtio?.present)) { ntxError('Pick the Nutanix VirtIO drivers: Windows setup needs them.'); return; }
+        if (!['ws2022', 'ws2025', 'win11'].some((k) => p[k].kind !== 'none')) { ntxError('Pick at least one Windows version.'); return; }
+        ntxGo(4);
+      } else {
+        if (ntx.polling) return;  // already following a setup
+        next.disabled = true; ntxEl('ntxBack').disabled = true;
+        const r = await runAction('Setting up Nutanix CE...', '/api/benchmarkle/nutanix-setup', {
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ntxPayload())
+        }, (res, payload) => payload.message || 'The setup could not start.', true);
+        if (!r || !r.res.ok || !r.payload.ok) { ntxError((r && r.payload.message) || 'The setup could not start.'); next.disabled = false; ntxEl('ntxBack').disabled = false; return; }
+        bm.jobs.ntxSetup = r.entry;
+        ntx.polling = true;
+        ntxEl('ntxChecks').hidden = true;
+        ntxEl('ntxProgress').hidden = false; ntxEl('ntxProgress').textContent = 'Working: starting...';
+        next.disabled = true; ntxEl('ntxBack').disabled = true;
+        loadTesting();
+        ntx.timer = setTimeout(ntxWatch, 3000);
+      }
+    }
+    function ntxOpen() {
+      const n = (bm.status && bm.status.nutanix) || {};
+      const saved = n.saved || {};
+      ntx.ctx = null; ntx.conn = null; ntx.polling = false; ntx.session += 1; clearTimeout(ntx.timer);
+      ntxEl('ntxEndpoint').value = saved.endpoint ? `${saved.endpoint}${saved.port && saved.port !== '9440' ? ':' + saved.port : ''}` : '';
+      ntxEl('ntxUser').value = saved.username || '';
+      ntxEl('ntxPass').value = '';
+      ntxEl('ntxInsecure').checked = saved.insecure !== false;
+      ntxEl('ntxClose').textContent = 'Close';
+      ntxGo(1);
+      ntxEl('ntxWizard').showModal();
+      (ntxEl('ntxEndpoint').value && ntxEl('ntxUser').value ? ntxEl('ntxPass') : ntxEl('ntxEndpoint')).focus();
+    }
+    function ntxCloseWizard() { ntx.polling = false; clearTimeout(ntx.timer); ntxEl('ntxPass').value = ''; if (ntx.conn) ntx.conn.password = ''; ntxEl('ntxWizard').close(); }
+    ntxEl('ntxWizardBtn').addEventListener('click', ntxOpen);
+    ntxEl('ntxClose').addEventListener('click', ntxCloseWizard);
+    ntxEl('ntxWizard').addEventListener('cancel', () => { ntx.polling = false; ntxEl('ntxPass').value = ''; });
+    ntxEl('ntxNext').addEventListener('click', ntxNext);
+    ntxEl('ntxBack').addEventListener('click', () => { ntx.polling = false; ntxGo(Math.max(1, ntx.step - 1)); });
+    ntxEl('ntxCluster').addEventListener('change', ntxFillForCluster);
+    ntxEl('ntxContainer').addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
+    ntxEl('ntxPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ntxNext(); } });
+    ntxEl('ntxIsoLink').addEventListener('click', () => ntxCloseWizard());
+    ntxEl('ntxRemoveBtn').addEventListener('click', async () => {
+      const env = (bm.status && bm.status.environment.slug) || 'your environment';
+      if (!confirm(`Remove the Nutanix settings (variables and secrets) of ${env} from GitHub? The runner, images, VMs and Terraform state stay as they are.`)) return;
+      const r = await runAction('Removing Nutanix CE...', '/api/benchmarkle/nutanix-remove', null,
+        (res, payload) => payload.message || 'The removal could not start.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.ntxRemove = r.entry;
+      loadTesting();
+    });
+
+    // Setup step 5 > Self-hosted runner (go-euc-benchmarkle runner-*).
+    function runnerState(r) {
+      const gh = r.github;
+      return (gh ? (gh.status === 'online' ? (gh.busy ? 'online, running a job' : 'online, idle') : gh.status) : 'GitHub status unknown')
+        + (r.container && r.container !== 'running' ? ` (container ${r.container})` : '');
+    }
+    function renderRunner(s) {
+      const r = s.runner;
+      if (!r) return false;
+      const badge = ntxEl('runnerBadge');
+      const busy = r.setup.state === 'running' || r.remove.state === 'running';
+      followJob('runnerSetup', 'Self-hosted runner', r.setup, null, bm.firstLoad, true);
+      followJob('runnerRemove', 'Removing the runner', r.remove, null, bm.firstLoad, true);
+      const online = r.github && r.github.status === 'online';
+      if (r.setup.state === 'running') setBadge(badge, 'starting...', '');
+      else if (r.remove.state === 'running') setBadge(badge, 'removing...', '');
+      else if (!r.registered) setBadge(badge, 'not started', '');
+      else if (!r.matches_environment) setBadge(badge, `registered for ${r.environment}`, 'err');
+      else setBadge(badge, online ? (r.github.busy ? 'busy' : 'online') : (r.github ? r.github.status : 'unknown'), online ? 'ok' : 'err');
+      const env = s.environment.slug;
+      ntxEl('runnerName').textContent = r.name || (env ? `go-euc-${env}` : 'go-euc-<environment>');
+      ntxEl('runnerLabel').textContent = env ? `benchmarkle-${env}` : 'benchmarkle-<environment>';
+      const info = !r.registered ? '' : `${r.name}: ${runnerState(r)}.`
+        + (!r.matches_environment ? ` It belongs to environment ${r.environment}; start it again to move it to ${env}.` : '')
+        + (r.state_folders ? ` ${r.state_folders} Terraform state folder${r.state_folders > 1 ? 's' : ''} in /var/lib/go-euc/tfstate (VMs may still exist).` : '');
+      ntxEl('runnerInfo').textContent = info; ntxEl('runnerInfo').hidden = !info;
+      const btn = ntxEl('runnerSetupBtn');
+      btn.textContent = r.registered ? 'Register again' : 'Start runner';
+      btn.disabled = busy || !s.github.configured || !env;
+      btn.title = !env ? 'Set up your environment first' : '';
+      ntxEl('runnerRemoveBtn').hidden = !r.registered && (r.container || 'none') === 'none';
+      ntxEl('runnerRemoveBtn').disabled = busy;
+      return busy;
+    }
+    ntxEl('runnerSetupBtn').addEventListener('click', async () => {
+      const r = await runAction('Starting the self-hosted runner...', '/api/benchmarkle/runner-setup', null,
+        (res, payload) => payload.message || 'The runner could not start.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.runnerSetup = r.entry;
+      loadTesting();
+    });
+    ntxEl('runnerRemoveBtn').addEventListener('click', async () => {
+      if (!confirm('Stop and unregister this appliance\'s runner? Nutanix image builds and researches wait in GitHub\'s queue until a runner is back. Its Terraform state folder is kept.')) return;
+      const r = await runAction('Removing the self-hosted runner...', '/api/benchmarkle/runner-remove', null,
+        (res, payload) => payload.message || 'The runner could not be removed.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.runnerRemove = r.entry;
+      loadTesting();
+    });
 
     async function loadSubscriptions(current) {
       const sel = document.getElementById('azSubscription');
@@ -2431,6 +2939,241 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     loadTesting();
 
     // Collapsible sections and Setup steps (state per id in localStorage, expanded by default).
+    // On-Prem Providers > Installation ISOs: Windows and Nutanix VirtIO ISOs (go-euc-iso.py), served to Prism Central on port 8090.
+    const iso = { status: null, timer: null, entries: {}, uploads: {}, autoChecked: false };
+    const fmtSize = (n) => (n === null || n === undefined) ? '?' : `${(n / 1e9).toFixed(1)} GB`;
+    async function isoCall(path, body) {
+      const r = await fetch('/api/iso/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+      return r.json();
+    }
+    function isoPct(j) { return j && j.total ? Math.min(100, Math.floor(100 * (j.done || 0) / j.total)) : null; }
+    function isoJobText(i) {
+      const j = i.job, p = isoPct(j);
+      if (j.phase === 'checking') return 'Checking the file...';
+      if (j.phase === 'hashing') return `Computing SHA-256: ${p === null ? '' : p + '%'}`;
+      const verb = j.phase === 'uploading' ? (iso.uploads[i.slot] ? 'Uploading' : 'Upload paused') : 'Downloading';
+      return `${verb}: ${p === null ? fmtSize(j.done) : `${p}% (${fmtSize(j.done)} of ${fmtSize(j.total)})`}`;
+    }
+    // A background download or check gets one Activity entry per ISO while it runs.
+    function isoFollow(i) {
+      const j = i.job;
+      let e = iso.entries[i.slot];
+      if (j.state === 'running' && (!e || !e.running)) e = iso.entries[i.slot] = act.add(`${i.label} ISO`, true);
+      if (!e || !e.running) return;
+      if (j.state === 'running') {
+        e.status(isoJobText(i)).output(j.log || '');
+        const p = isoPct(j);
+        if (p !== null) e.progress(p / 100);
+      } else if (j.state === 'succeeded' || j.state === 'failed') {
+        e.output(j.log || '');
+        e.finish(j.state === 'succeeded', j.state === 'succeeded' ? `${i.label}: published as ${i.file}.`
+          : `${i.label}: ${lastLine(j.log).replace(/^\[iso\] (ERROR: )?/, '') || 'failed.'}`);
+      } else if (j.state === 'none' && !iso.uploads[i.slot]) {
+        e.finish(false, `${i.label}: stopped.`);
+      }
+    }
+    function isoBtn(text, onClick, cls, title) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'small' + (cls ? ' ' + cls : ''); b.textContent = text;
+      if (title) b.title = title;
+      b.addEventListener('click', onClick);
+      return b;
+    }
+    function isoHint(text, warn) { const p = document.createElement('p'); p.className = 'hint' + (warn ? ' warn' : ''); p.textContent = text; return p; }
+    const ISO_SOURCE = { microsoft: 'from Microsoft', nutanix: 'from Nutanix', url: 'from a link', upload: 'uploaded' };
+    function renderIso(s) {
+      iso.status = s;
+      // Keep an open link box (and what's typed in it) when the list is redrawn during a download.
+      const typed = {};
+      const helpOpen = {};
+      document.querySelectorAll('#isoList .iso').forEach((r) => {
+        const help = r.querySelector('details');
+        if (help) helpOpen[r.dataset.slot] = help.open;
+        const box = r.querySelector('.iso__link');
+        if (box && !box.hidden) typed[r.dataset.slot] = { value: box.querySelector('input').value, focus: box.contains(document.activeElement) };
+      });
+      const rows = s.isos.map((i) => {
+        const row = document.createElement('div');
+        row.className = 'iso';
+        row.dataset.slot = i.slot;
+        const busy = i.job.state === 'running' || i.job.state === 'uploading';
+        const upd = i.present && i.update && i.update.available;
+        const head = document.createElement('div'); head.className = 'iso__head';
+        const name = document.createElement('strong'); name.textContent = i.label;
+        const badge = document.createElement('span'); badge.className = 'badge';
+        setBadge(badge, busy ? isoJobText(i).split(':')[0].toLowerCase() : upd ? 'update available' : i.present ? 'ready' : 'not added', i.present && !busy && !upd ? 'ok' : '');
+        head.append(name, badge);
+        row.append(head);
+        if (i.present) {
+          const when = (i.updated || '').slice(0, 10);
+          row.append(isoHint(`${i.file} · ${fmtSize(i.size)} · ${i.release || i.original_name || ''} · ${ISO_SOURCE[i.source] || ''}${when ? ' on ' + when : ''}`));
+          const urlRow = document.createElement('div'); urlRow.className = 'iso__url';
+          const code = document.createElement('code'); code.textContent = i.url; code.title = `SHA-256 ${i.sha256}`;
+          urlRow.append(code, isoBtn('Copy URL', async (ev) => {
+            try { await navigator.clipboard.writeText(i.url); ev.target.textContent = 'Copied'; } catch (err) { ev.target.textContent = 'Select and copy'; }
+            setTimeout(() => { ev.target.textContent = 'Copy URL'; }, 2000);
+          }));
+          row.append(urlRow);
+          const sha = isoHint(`SHA-256 ${i.sha256}`); sha.classList.add('iso__sha');
+          row.append(sha);
+          if (upd) row.append(isoHint(`Update available: ${i.update.detail}${i.update.size ? ` (${fmtSize(i.update.size)})` : ''}. The current file stays in use until the new one is downloaded and checked.`, true));
+          else if (i.updates && i.update && i.update.error) row.append(isoHint(`Couldn't check for updates: ${i.update.error}`, true));
+        } else if (!busy) {
+          row.append(isoHint(i.evaluation ? `Not added yet. ${i.download_label} fetches ${i.evaluation.release} from ${i.vendor_name}.` : 'Not added yet.'));
+        }
+        if (busy) {
+          const bar = document.createElement('progress'); bar.max = 100;
+          const p = isoPct(i.job);
+          if (p !== null) bar.value = p;
+          row.append(bar, isoHint(isoJobText(i) + (i.job.state === 'uploading' && !iso.uploads[i.slot] ? '. Choose the same file with Upload to resume.' : '')));
+        }
+        const actions = document.createElement('div'); actions.className = 'iso__actions';
+        const linkBox = document.createElement('div'); linkBox.className = 'iso__link'; linkBox.hidden = true;
+        const linkInput = document.createElement('input'); linkInput.type = 'text'; linkInput.placeholder = 'https://.../file.iso';
+        linkBox.append(linkInput, isoBtn('Download', () => isoDownload(i, linkInput.value.trim()), 'primary'));
+        const file = document.createElement('input'); file.type = 'file'; file.accept = '.iso'; file.hidden = true;
+        file.addEventListener('change', () => { if (file.files[0]) isoUpload(i, file.files[0]); });
+        if (busy && !(i.job.state === 'uploading' && !iso.uploads[i.slot])) {
+          actions.append(isoBtn('Cancel', () => isoCancel(i)));
+        } else {
+          if (upd) actions.append(isoBtn('Update', () => isoDownload(i, i.source === 'url' ? i.source_url : ''), 'primary'));
+          if (i.evaluation && !(i.present && i.source === i.vendor)) {
+            actions.append(isoBtn(i.download_label, () => isoDownload(i, ''), upd || i.present ? '' : 'primary', `${i.evaluation.release}, from ${i.vendor_name}`));
+          }
+          actions.append(isoBtn('Paste a link', () => { linkBox.hidden = !linkBox.hidden; if (!linkBox.hidden) linkInput.focus(); }));
+          actions.append(isoBtn(i.job.state === 'uploading' ? 'Resume upload' : 'Upload', () => file.click()));
+          if (i.job.state === 'uploading') actions.append(isoBtn('Cancel upload', () => isoCancel(i)));
+          if (i.present) actions.append(isoBtn('Delete', () => isoDelete(i)));
+        }
+        row.append(actions, linkBox, file);
+        // Step-by-step help (the Nutanix VirtIO ISO): a small fold-out under the buttons
+        if (i.help) {
+          const help = document.createElement('details'); help.className = 'billing-help';
+          const sum = document.createElement('summary'); sum.textContent = i.help.summary;
+          const ol = document.createElement('ol'); ol.className = 'hint';
+          i.help.steps.forEach((text, n) => {
+            const li = document.createElement('li'); li.textContent = text;
+            if (n === 0 && i.help.link) li.append(' ', link(i.help.link, i.help.link_text || i.help.link));
+            ol.append(li);
+          });
+          help.append(sum, ol);
+          help.open = Boolean(helpOpen[i.slot]);
+          row.append(help);
+        }
+        if (typed[i.slot]) {
+          linkBox.hidden = false; linkInput.value = typed[i.slot].value;
+          if (typed[i.slot].focus) setTimeout(() => linkInput.focus(), 0);
+        }
+        isoFollow(i);
+        return row;
+      });
+      document.getElementById('isoList').replaceChildren(...rows);
+      const ready = s.isos.filter((i) => i.present).length;
+      const updates = s.isos.filter((i) => i.present && i.update && i.update.available);
+      setBadge(document.getElementById('isoBadge'), updates.length ? `${updates.length} update${updates.length > 1 ? 's' : ''}` : `${ready} of ${s.isos.length} added`, ready && !updates.length ? 'ok' : '');
+      const base = document.getElementById('isoBase');
+      base.href = s.server.base_url + '/'; base.textContent = s.server.base_url + '/';
+      needsHint('isoServerWarn', s.server.running ? '' : 'The ISO server (go-euc-iso-server) is not running, so Prism Central cannot download the ISOs: run Maintenance > Run Full Appliance Update, or restart the appliance.');
+      document.getElementById('isoInfo').textContent = `Free disk: ${fmtSize(s.disk.free)} of ${fmtSize(s.disk.total)} (each Windows ISO needs 5 to 8 GB). `
+        + (s.updates_checked ? `Updates checked ${new Date(s.updates_checked).toLocaleString()}.` : '');
+      const upAll = document.getElementById('isoUpdateAllBtn');
+      upAll.hidden = updates.length < 2;
+      upAll.onclick = () => updates.forEach((i) => isoDownload(i, i.source === 'url' ? i.source_url : ''));
+    }
+    async function loadIso() {
+      clearTimeout(iso.timer);
+      let s;
+      try { s = await (await fetch('/api/iso/status', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      if (!s || !s.ok) { setBadge(document.getElementById('isoBadge'), 'unavailable', 'err'); return; }
+      renderIso(s);
+      if (s.isos.some((i) => i.job.state === 'running')) iso.timer = setTimeout(loadIso, 3000);
+      // Once a day, ask the sources of the downloaded ISOs whether a newer file exists (HEAD requests only).
+      const stale = !s.updates_checked || Date.now() - new Date(s.updates_checked).getTime() > 86400000;
+      if (!iso.autoChecked && stale && s.isos.some((i) => i.present && i.updates && i.source !== 'upload')) {
+        iso.autoChecked = true;
+        isoCall('check-updates').then((r) => { if (r.ok) renderIso(r); }).catch(() => {});
+      }
+    }
+    async function isoDownload(i, url) {
+      if (i.present && !confirm(`Replace ${i.file} with ${url ? 'the file at that link' : `the latest from ${i.vendor_name}`}? The current file stays in use until the new one is downloaded and checked.`)) return;
+      const r = await runAction(`Downloading the ${i.label} ISO...`, '/api/iso/download', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: i.slot, url })
+      }, (res, payload) => payload.message || 'Download returned an error.', true);
+      if (r && r.res.ok) iso.entries[i.slot] = r.entry;
+      loadIso();
+    }
+    async function isoCancel(i) {
+      if (iso.uploads[i.slot]) { iso.uploads[i.slot].cancel = true; return; }
+      await runAction(`Cancelling the ${i.label} ISO...`, '/api/iso/cancel', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: i.slot })
+      }, (res, payload) => payload.message || 'Cancel returned an error.');
+      loadIso();
+    }
+    async function isoDelete(i) {
+      if (!confirm(`Delete ${i.file}? Image builds that still point at its URL will fail until you add it again.`)) return;
+      await runAction(`Deleting the ${i.label} ISO...`, '/api/iso/delete', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: i.slot })
+      }, (res, payload) => payload.message || 'Delete returned an error.');
+      loadIso();
+    }
+    // Upload in chunks; every chunk says where it starts, so a dropped connection resumes where the file ends.
+    async function isoUpload(i, file) {
+      if (i.present && !confirm(`Replace ${i.file} with ${file.name}? The current file stays in use until the upload is checked.`)) return;
+      const entry = act.add(`Uploading ${file.name} as ${i.file}`);
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      let start;
+      try { start = await isoCall('upload-start', { slot: i.slot, name: file.name, size: file.size }); } catch (err) { start = { ok: false, message: String(err) }; }
+      if (!start.ok) { entry.finish(false, start.message || 'The upload could not start.'); return; }
+      const up = iso.uploads[i.slot] = { cancel: false };
+      let offset = start.offset;
+      const t0 = Date.now(), from = offset;
+      loadIso();
+      try {
+        while (offset < file.size) {
+          if (up.cancel) {
+            await isoCall('cancel', { slot: i.slot });
+            entry.finish(false, 'Upload cancelled; the partial file is removed.');
+            return;
+          }
+          let body = null;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              const res = await fetch(`/api/iso/upload?slot=${encodeURIComponent(i.slot)}&offset=${offset}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(offset, Math.min(offset + start.chunk, file.size))
+              });
+              body = await res.json();
+            } catch (err) { body = null; }
+            if (body && (body.ok || typeof body.offset === 'number')) break;
+            if (body && body.message && !body.ok) throw new Error(body.message);
+            if (attempt >= 5) throw new Error('the connection keeps failing');
+            entry.status(`Connection lost, retrying in ${3 * (attempt + 1)}s...`);
+            await sleep(3000 * (attempt + 1));
+          }
+          offset = body.offset;
+          const rate = (offset - from) / Math.max(1, (Date.now() - t0) / 1000);
+          entry.status(`${Math.floor(100 * offset / file.size)}% (${fmtSize(offset)} of ${fmtSize(file.size)}) at ${(rate / 1e6).toFixed(0)} MB/s`);
+          entry.progress(offset / file.size);
+        }
+      } catch (err) {
+        entry.finish(false, `Upload stopped: ${err.message || err}. Choose the same file again to resume.`);
+        return;
+      } finally {
+        delete iso.uploads[i.slot];
+        loadIso();
+      }
+      const done = await isoCall('upload-finish', { slot: i.slot });
+      if (!done.ok) { entry.finish(false, done.message || 'The upload could not be checked.'); return; }
+      entry.status(done.message);
+      iso.entries[i.slot] = entry;
+      loadIso();
+    }
+    document.getElementById('isoCheckBtn').addEventListener('click', async () => {
+      const r = await runAction('Checking the ISOs for updates...', '/api/iso/check-updates', null,
+        (res, payload) => payload.message || 'The check returned an error.');
+      if (r && r.payload && r.payload.ok) renderIso(r.payload); else loadIso();
+    });
+    loadIso();
+
     function makeFoldable(box, head) {
       if (!box || !head) return;
       const key = 'goeuc.fold.' + box.id;

@@ -17,6 +17,7 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 - **New to the appliance?** Follow [docs/getting-started.md](docs/getting-started.md): requirements, download, import on VMware, Hyper-V, Nutanix or Proxmox, setup, first login, next steps and troubleshooting.
 - **Download:** [Releases](https://github.com/GO-EUC/Influx_grafana_deploy/releases), with OVA (VMware) and VHD (Hyper-V, Nutanix AHV, Proxmox VE/KVM) links and checksums in each release.
 - **How it fits together:** [docs/architecture.md](docs/architecture.md): ports, request routing, data flow, and what to forward on a router.
+- **Windows and VirtIO ISOs for on-prem research:** [docs/iso-downloads.md](docs/iso-downloads.md): where the downloads come from, what the appliance does with them, and how to update a link for a new release.
 - **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
 - **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): DNS, port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).
@@ -147,7 +148,9 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 `https://<appliance-ip>/` (login: `goeucadmin`) ties the appliance together in one page, in the GO-EUC website's look (logo and favicon from `appliance/web/assets/`; the Inter font loads from Google Fonts when the browser has internet access, with a system font otherwise):
 
 - **Services**: Grafana, InfluxDB, Portainer, GO-EUC Web and `config.txt`
-- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key**, **5 GitHub access** with your benchmarkle environment, and **6 Cloud providers**: Azure, AWS and Google Cloud sign-in and their `Setup.ps1` (Google Cloud switches on once benchmarkle's configured branch supports it) (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md))
+- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key** and **5 GitHub access** with your benchmarkle environment (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md))
+- **Cloud Providers**: Azure, AWS and Google Cloud sign-in and their `Setup.ps1`, side by side (Google Cloud switches on once benchmarkle's configured branch supports it)
+- **On-Prem Providers**: the installation ISOs (Windows and the Nutanix VirtIO drivers) for research on Nutanix CE, served to Prism Central by the appliance's ISO server
 - **Testing**: run a research (Azure, AWS or Google Cloud), recent runs, the Research Builder and your research pull requests
 - **Infrastructure collectors**: one card each for VMware vSphere, Nutanix Prism Element and Proxmox VE (see [Infrastructure collectors](#infrastructure-collectors-vsphere-nutanix-proxmox-ve))
 - **Telegraf for Windows**: downloads, the install guide, and **Fetch latest Telegraf package**
