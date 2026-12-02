@@ -1195,7 +1195,15 @@ EOF
     .act-head { display: flex; align-items: center; gap: 10px; }
     .act-head h2 { margin: 0; flex: 1; font-size: 20px; font-weight: 900; letter-spacing: -0.5px; color: #fff; }
     /* Folded Activity: its entries are hidden; on wide screens the panel becomes a slim strip on the right edge. */
-    body.act-folded #activityLog, body.act-folded #activityEmpty, body.act-folded #activityClear { display: none; }
+    body.act-folded #activityLog, body.act-folded #activityEmpty, body.act-folded #activityClear,
+    body.act-folded .act-tabs, body.act-folded #activityTabEmpty { display: none; }
+    /* Activity tabs: All, Running, Complete; the log hides the other entries by its data-tab. */
+    .act-tabs { display: flex; gap: 6px; margin-top: 14px; flex-wrap: wrap; }
+    .act-tabs button { padding: 6px 12px; margin: 0; font-size: 12px; border-radius: 24px; background: var(--bg-deep); color: var(--muted); }
+    .act-tabs button:hover { background: var(--bg-deep); color: #fff; }
+    .act-tabs button[aria-selected=true] { background: var(--accent); color: var(--bg-deep); }
+    .act-tabs span { font-variant-numeric: tabular-nums; }
+    #activityLog[data-tab=running] > .act:not(.running), #activityLog[data-tab=complete] > .act.running { display: none; }
     body.act-folded #activityToggle svg { transform: rotate(-90deg); }
     .badge.pulse { animation: act-pulse 1s ease-out 2; }
     @keyframes act-pulse { from { box-shadow: 0 0 0 0 rgba(184,236,78,.7); } to { box-shadow: 0 0 0 12px rgba(184,236,78,0); } }
@@ -1683,7 +1691,13 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         <span id="activityBadge" class="badge">idle</span>
         <button id="activityClear" class="small" type="button" title="Remove finished entries">Clear</button>
       </div>
+      <div class="act-tabs" role="tablist" aria-label="Show">
+        <button type="button" role="tab" data-tab="all" aria-selected="true">All <span data-n="all"></span></button>
+        <button type="button" role="tab" data-tab="running" aria-selected="false">Running <span data-n="running"></span></button>
+        <button type="button" role="tab" data-tab="complete" aria-selected="false">Complete <span data-n="complete"></span></button>
+      </div>
       <p id="activityEmpty" class="hint">What you do on this page appears here with its progress and output, newest first. Click an entry to fold its output.</p>
+      <p id="activityTabEmpty" class="hint" hidden></p>
       <div id="activityLog"></div>
     </aside>
   </main>
@@ -1760,6 +1774,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           badge.classList.remove('pulse'); void badge.offsetWidth; badge.classList.add('pulse');
         }
         this.lastCount = n;
+        // Tab counts, and a note when the chosen tab has nothing to show
+        const all = this.entries.length;
+        const counts = { all, running: n, complete: all - n };
+        Object.entries(counts).forEach(([k, v]) => { const el = document.querySelector(`.act-tabs [data-n=${k}]`); if (el) el.textContent = v ? String(v) : ''; });
+        const tab = activityLog.dataset.tab || 'all';
+        const tabEmpty = document.getElementById('activityTabEmpty');
+        tabEmpty.textContent = tab === 'running' ? 'Nothing is running right now.' : 'Nothing has finished yet.';
+        tabEmpty.hidden = !all || counts[tab] > 0;
       }
     };
     setInterval(() => act.tick(), 1000);
@@ -1784,7 +1806,19 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       try { localStorage.setItem('goeuc.activity.cleared', String(Date.now())); } catch (err) { /* private mode */ }
       act.entries = act.entries.filter((e) => { if (!e.running) e.el.remove(); return e.running; });
       document.getElementById('activityEmpty').hidden = act.entries.length > 0;
+      act.count();
     });
+    // Activity tabs (remembered per browser); they stay usable while an action runs.
+    const actTabs = document.querySelectorAll('.act-tabs [data-tab]');
+    function showActTab(tab, save) {
+      if (!['all', 'running', 'complete'].includes(tab)) tab = 'all';
+      activityLog.dataset.tab = tab;
+      actTabs.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+      if (save) { try { localStorage.setItem('goeuc.activity.tab', tab); } catch (err) { /* private mode */ } }
+      act.count();
+    }
+    actTabs.forEach((b) => b.addEventListener('click', () => showActTab(b.dataset.tab, true)));
+    try { showActTab(localStorage.getItem('goeuc.activity.tab') || 'all', false); } catch (err) { showActTab('all', false); }
     function lastLine(text) {
       const lines = (text || '').split('\n').map((l) => l.trim()).filter(Boolean);
       return lines.length ? lines[lines.length - 1].slice(0, 200) : '';
@@ -1794,7 +1828,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     }
 
     function setBusyState(disabled) {
-      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear') button.disabled = disabled; });
+      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs')) button.disabled = disabled; });
     }
 
     // Run an API call as an Activity entry and return { res, payload, entry }. keepOpen: on success the
