@@ -6,7 +6,7 @@ Four sections of the landing page do this:
 
 - **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5).
 - **Cloud Providers**: Azure, AWS and Google Cloud, side by side. Sign in and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you.
-- **On-Prem Providers**: research on your own hypervisor. For now the installation ISOs (Windows and the Nutanix VirtIO drivers) that benchmarkle builds its Nutanix CE images from.
+- **On-Prem Providers**: research on your own hypervisor: the installation ISOs (Windows and the Nutanix VirtIO drivers) that benchmarkle builds its images from, and the hypervisor connection (Nutanix CE now, vSphere later). On-prem jobs run on this appliance's self-hosted runner, started in Setup step 5.
 - **Testing**: *Run a research* starts research runs, lists them and opens the Research Builder.
 
 The results show up in the appliance's Grafana dashboards (Analyzing, Comparing New, Windows Process Test Runs).
@@ -56,9 +56,17 @@ Then, under **Your environment** in the same card, enter your full name (and opt
 | Secrets | `INFLUXDB_TOKEN`, `ANTHROPIC_API_KEY` (when saved on the appliance) |
 | Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (when given) |
 
-These are shared by both clouds. Run it again whenever you change the Anthropic key, the public host name or the web ports.
+These are shared by every cloud and Nutanix CE. Run it again whenever you change the Anthropic key, the public host name or the web ports.
 
 > benchmarkle reads `INFLUX_URL`, `INFLUX_ORG` and `OBUX_EMAIL` from the environment (the *Your own InfluxDB* section of its README). If you point the appliance at an older branch with `BENCHMARKLE_REF`, its runs write to the InfluxDB named in the research file instead.
+
+#### Self-hosted runner
+
+The last section of the step 5 card starts this appliance's **self-hosted GitHub Actions runner**. benchmarkle runs every on-prem job on it: Nutanix CE image builds, researches, cleanup and the janitor's sweep. Cloud research runs on GitHub's own runners, so you only need it for on-prem work.
+
+*Start runner* builds the runner image the first time (a few minutes; PowerShell, Terraform, Packer, Ansible with WinRM, FreeRDP, Xvfb, xorriso and gh, with no sudo), then registers the runner with GO-EUC/benchmarkle as **`go-euc-<environment>`**, with the labels `self-hosted`, `benchmarkle` and **`benchmarkle-<environment>`**: the label benchmarkle routes your on-prem jobs to. It runs as the container `go-euc-runner`, starts with the appliance, and updates its agent by itself (`/var/lib/go-euc/runner`). Each Nutanix scenario keeps its Terraform state in `/var/lib/go-euc/tfstate`.
+
+The section shows whether GitHub sees it online, idle or busy. *Register again* moves it to a renamed environment; *Remove runner* stops and unregisters it (its state folder is kept). Registering uses the token's **Administration** permission; GitHub's short-lived registration token is piped to the runner and never stored, and your own token never enters the runner container. One runner runs one job at a time, so image builds never overlap and scenarios queue.
 
 ## Cloud Providers
 
@@ -100,7 +108,7 @@ The Google sign-in (gcloud's configuration and credentials) is stored on the app
 
 ## On-Prem Providers
 
-benchmarkle can also run a research on your own Nutanix CE cluster (with Prism Central). There it builds the Windows images itself with Packer, from installation ISOs that **Prism Central downloads from this appliance**. The Nutanix setup itself follows in a later release; the ISOs can be prepared now.
+benchmarkle can also run a research on your own Nutanix CE cluster (with Prism Central). There it builds the Windows images itself with Packer, from installation ISOs that **Prism Central downloads from this appliance**. Prepare the ISOs first, then connect Nutanix CE (below).
 
 ### Installation ISOs
 
@@ -133,6 +141,29 @@ A download or upload runs in the background and shows in Activity. The appliance
 - `http://<appliance>:8090/windows_11.iso`: always the current file, for people and other tools.
 
 `http://<appliance>:8090/` lists them. The ISOs are kept in `/var/lib/go-euc/iso` and aren't part of appliance backups (download them again after a restore).
+
+### Hypervisor connections: Nutanix CE
+
+Under the ISOs, **Nutanix CE** connects your Prism Central to your benchmarkle environment. It needs Prism Central (benchmarkle is proven on pc.2024.3) with the Community Edition cluster registered, *Setup step 5* (token and environment), and the card is active once benchmarkle's configured branch has Nutanix support (`research/config.nutanix.schema.json`; until then it says *not in benchmarkle yet*). VMware vSphere follows later, the same way.
+
+*Set up Nutanix CE* opens a wizard:
+
+1. **Connect:** Prism Central's address (host name or IP, or `https://host:9440`), a user name and password, and *Self-signed certificate* (ticked: the Community Edition default). The appliance logs in, read-only, with the same Prism Central v3 calls benchmarkle uses. A Prism Element address, a wrong password or an untrusted certificate each get their own message. The password isn't stored on the appliance.
+2. **Cluster:** pick the cluster (with its free memory and CPU threads), the subnet (external DHCP, or Prism IPAM, whose pool needs a free address per VM; a name that isn't unique on the cluster can't be picked) and the storage container (or the cluster default), all read from Prism Central.
+3. **ISOs:** for Windows Server 2022, Windows Server 2025, Windows 11 and the Nutanix VirtIO drivers, pick *This appliance* (the versioned URL of the ISO under *Installation ISOs*) or an ISO image already in Prism Central; *None* for Windows versions you don't need. At least one Windows version and the VirtIO drivers are required. Every image gets a failsafe local administrator: the appliance's login (`goeucadmin`) with the appliance's login password.
+4. **Check & save:** runs benchmarkle's own `scripts/nutanix/Setup.ps1 -NonInteractive -Json` in the runner image on this appliance (it checks the runner's tools and state folder, so it can't run elsewhere). It checks Prism Central, the cluster, subnet, storage container, every ISO, the image admin name and password, the state folder and the tools, and writes your environment **only when every check passes**. The checks are listed in the wizard; a failed one links back to the step that fixes it.
+
+What it writes (benchmarkle's code isn't changed; only variables and secrets are added):
+
+| Kind | Names |
+|---|---|
+| Environment variables | `NUTANIX_ENDPOINT`, `NUTANIX_PORT`, `NUTANIX_INSECURE`, `NUTANIX_USERNAME`, `NUTANIX_CLUSTER`, `NUTANIX_SUBNET`, `NUTANIX_STORAGE_CONTAINER` and its `_UUID`, `NUTANIX_ISO_WS2022`, `NUTANIX_ISO_WS2025`, `NUTANIX_ISO_WIN11`, `NUTANIX_VIRTIO_ISO`, `TF_STATE_DIR` |
+| Environment secrets | `NUTANIX_PASSWORD`, `IMAGE_ADMIN_USERNAME`, `IMAGE_ADMIN_PASSWORD` |
+| Repository variable | `ONPREM_ENVIRONMENTS` (your environment is added; the janitor sweeps those) |
+
+The card then shows the settings and whether the runner is online. *Change settings* opens the wizard again with the last values filled in (enter the password again). *Remove* runs `Setup.ps1 -Teardown`, which removes those variables and secrets and takes your environment out of `ONPREM_ENVIRONMENTS`; the runner, images, VMs and Terraform state are left alone.
+
+**Network.** The appliance must reach Prism Central on 9440; Prism Central downloads the ISOs from the appliance on 8090; the runner reaches the research VMs on WinRM (5985) and RDP (3389); the VMs need DHCP, internet access, and the appliance's `INFLUX_URL` (the public host name: from your LAN that needs your router to send traffic for the public address back inside, or a local DNS entry).
 
 ## Testing: run a research
 

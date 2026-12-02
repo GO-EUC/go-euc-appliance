@@ -1098,7 +1098,7 @@ EOF
     .logo img { max-height: 40px; display: block; }
     .logo span { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted);
                  padding: 4px 10px; border: 2px solid rgba(255,255,255,.2); border-radius: 24px; }
-    nav a { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-left: 40px; }
+    nav a { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-left: 24px; }
     nav a:first-child { margin-left: 0; }
     .hero { max-width: 1340px; margin: 0 auto; padding: 72px 20px 40px; }
     .hero h1 { font-size: 48px; line-height: 1.05; font-weight: 900; letter-spacing: -1.5px; color: #fff; margin: 0 0 12px; }
@@ -1228,6 +1228,32 @@ EOF
     .iso progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
     .iso-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px; }
     .iso-foot .hint { flex: 1; margin: 0; }
+    .runner-box { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 2px; }
+    /* Wizard pop-up (Nutanix CE) */
+    dialog.wizard { width: min(780px, 94vw); max-height: 90vh; padding: 0; border: none; border-radius: 16px; background: var(--panel);
+                    color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.6); flex-direction: column; }
+    dialog.wizard[open] { display: flex; }
+    dialog.wizard::backdrop { background: rgba(0,0,0,.65); }
+    .wizard__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 22px 26px 0; }
+    .wizard__head h2 { margin: 0; font-size: 24px; font-weight: 900; color: #fff; }
+    .wizard__head button { margin: 0; }
+    .wizard__steps { display: flex; gap: 8px; list-style: none; padding: 0 26px; margin: 16px 0 0; }
+    .wizard__steps li { flex: 1; font-size: 12px; font-weight: 700; color: var(--muted); border-top: 3px solid rgba(255,255,255,.15); padding-top: 6px; }
+    .wizard__steps li.done { border-color: rgba(184,236,78,.45); }
+    .wizard__steps li.on { color: #fff; border-color: var(--accent); }
+    .wizard__body { padding: 6px 26px 4px; overflow-y: auto; min-height: 0; }
+    .wizard__body p:first-child { margin-top: 14px; }
+    .wizard__foot { display: flex; justify-content: flex-end; gap: 10px; padding: 16px 26px 22px; border-top: 1px solid var(--line); margin-top: 12px; }
+    .wizard__foot button { margin: 0; }
+    .wizard .iso-pick { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px; align-items: center; margin-top: 10px; }
+    .wizard .iso-pick label { margin: 0; }
+    ul.checks { list-style: none; padding: 0; margin: 12px 0 0; font-size: 13px; }
+    ul.checks li { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+    ul.checks .st { width: 18px; flex: none; font-weight: 900; text-align: center; }
+    ul.checks .ok .st { color: var(--accent); } ul.checks .warn .st { color: #f0b429; } ul.checks .fail .st { color: var(--danger); }
+    ul.checks .what { font-weight: 700; color: #fff; }
+    ul.checks .why { color: var(--muted); word-break: break-word; }
+    ul.checks a { font-weight: 700; }
     .billing-help ol { padding-left: 20px; margin: 8px 0 0; }
     .billing-help li { margin-bottom: 6px; }
     #activityLog { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; overflow-y: auto; min-height: 0; max-height: 75vh; }
@@ -1409,12 +1435,19 @@ EOF
             <button class="primary" type="submit">Set up environment</button>
           </form>
           <div class="hint" id="envInfo"></div>
+          <div class="runner-box" id="runnerBox">
+            <h4>Self-hosted runner <span id="runnerBadge" class="badge">checking...</span></h4>
+            <p class="hint">Runs your on-prem jobs (Nutanix CE image builds, researches and cleanup) on this appliance: a GitHub Actions runner in a container, registered to the repository as <code id="runnerName">go-euc-&lt;environment&gt;</code> with the label <code id="runnerLabel">benchmarkle-&lt;environment&gt;</code>. Cloud research doesn't need it. The first start builds the runner image (a few minutes).</p>
+            <p class="hint" id="runnerInfo" hidden></p>
+            <button id="runnerSetupBtn" class="primary small" type="button">Start runner</button>
+            <button id="runnerRemoveBtn" class="small" type="button" hidden>Remove runner</button>
+          </div>
           <details>
             <summary>Create the token</summary>
             <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">New fine-grained token</a>: resource owner <strong>GO-EUC</strong>, repository access <strong>Only select repositories &rarr; benchmarkle</strong>, and these repository permissions:</p>
             <table class="kv">
               <tr><td>Actions</td><td>Read and write (start runs)</td></tr>
-              <tr><td>Administration</td><td>Read and write (create the environment)</td></tr>
+              <tr><td>Administration</td><td>Read and write (create the environment; register the self-hosted runner)</td></tr>
               <tr><td>Contents</td><td>Read and write (research files; the Research Builder's branches)</td></tr>
               <tr><td>Environments</td><td>Read and write (environment secrets and variables)</td></tr>
               <tr><td>Pull requests</td><td>Read and write (the Research Builder opens and updates pull requests)</td></tr>
@@ -1545,6 +1578,21 @@ EOF
           <button id="isoCheckBtn" class="small" type="button">Check for updates</button>
           <button id="isoUpdateAllBtn" class="small primary" type="button" hidden>Update all</button>
         </div>
+      </div>
+
+      <h3 class="subhead">Hypervisor connections</h3>
+      <div class="card step" id="nutanixCard">
+        <h3>Nutanix CE <span id="ntxBadge" class="badge">checking...</span></h3>
+        <p>Connects your Prism Central to your benchmarkle environment. The wizard reads the clusters, subnets, storage containers and ISOs from Prism Central for you to pick from; benchmarkle's <code>scripts/nutanix/Setup.ps1</code> then checks everything and writes the Nutanix settings (variables and secrets) into your environment. The jobs run on this appliance's self-hosted runner (<a href="#githubCard">Setup step 5</a>). Needs Prism Central (pc.2024.3 recommended) with the Community Edition cluster registered.</p>
+        <p class="hint doc-links">Documentation: <a data-doc="docs/nutanix/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/nutanix/README.md" target="_blank" rel="noopener">benchmarkle on Nutanix</a> &middot; <a data-doc="docs/appliance-on-prem-requirements.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/appliance-on-prem-requirements.md" target="_blank" rel="noopener">What the appliance provides</a></p>
+        <div class="hint warn" id="ntxNeeds" hidden></div>
+        <table class="kv" id="ntxSummary" hidden></table>
+        <p class="hint" id="ntxRunner" hidden></p>
+        <div class="iso__actions">
+          <button id="ntxWizardBtn" class="primary" type="button">Set up Nutanix CE</button>
+          <button id="ntxRemoveBtn" type="button" hidden>Remove</button>
+        </div>
+        <p class="hint">VMware vSphere follows later, the same way.</p>
       </div>
     </section>
 
@@ -1701,6 +1749,56 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       <div id="activityLog"></div>
     </aside>
   </main>
+  <dialog id="ntxWizard" class="wizard" aria-labelledby="ntxTitle">
+    <div class="wizard__head">
+      <h2 id="ntxTitle">Set up Nutanix CE</h2>
+      <button id="ntxClose" class="small" type="button">Close</button>
+    </div>
+    <ol class="wizard__steps">
+      <li data-step="1">1 Connect</li><li data-step="2">2 Cluster</li><li data-step="3">3 ISOs</li><li data-step="4">4 Check &amp; save</li>
+    </ol>
+    <div class="wizard__body">
+      <section data-step="1">
+        <p>Enter Prism Central (not Prism Element). The appliance logs in, read-only, and looks up everything else.</p>
+        <label for="ntxEndpoint">Prism Central address</label>
+        <input id="ntxEndpoint" type="text" placeholder="pc.lab.local, 10.0.0.30 or https://pc.lab.local:9440" autocomplete="off" spellcheck="false">
+        <label for="ntxUser">User name</label>
+        <input id="ntxUser" type="text" placeholder="admin" autocomplete="off" spellcheck="false">
+        <label for="ntxPass">Password</label>
+        <input id="ntxPass" type="password" autocomplete="new-password">
+        <label class="check"><input id="ntxInsecure" type="checkbox" checked> Self-signed certificate (the Community Edition default)</label>
+        <p class="hint">The user needs to list clusters, subnets, storage containers and images, create and delete VMs and images: on a lab, a local Prism Central user with the Prism Admin role. The password isn't stored on this appliance; benchmarkle keeps it as the secret <code>NUTANIX_PASSWORD</code> of your environment.</p>
+      </section>
+      <section data-step="2" hidden>
+        <p class="hint" id="ntxPcInfo"></p>
+        <label for="ntxCluster">Cluster</label>
+        <select id="ntxCluster"></select>
+        <p class="hint" id="ntxClusterInfo"></p>
+        <label for="ntxSubnet">Subnet</label>
+        <select id="ntxSubnet"></select>
+        <p class="hint" id="ntxSubnetInfo">The VMs get their address by DHCP on this subnet and need internet access (Windows Update, OBUX, Telegraf) and a route to this appliance.</p>
+        <label for="ntxContainer">Storage container</label>
+        <select id="ntxContainer"></select>
+        <p class="hint">Holds the image and the VM disks (thin). <em>Cluster default</em> uses the cluster's default container.</p>
+      </section>
+      <section data-step="3" hidden>
+        <p>Prism Central downloads an ISO from this appliance once and keeps it as an image. Pick where each one comes from; at least one Windows version, and the VirtIO drivers.</p>
+        <div id="ntxIsos"></div>
+        <p class="hint">Missing one? Add it under <a href="#isoCard" id="ntxIsoLink">Installation ISOs</a> first, then come back. Every image gets a failsafe local administrator: <code id="ntxAdmin">goeucadmin</code> with this appliance's login password.</p>
+      </section>
+      <section data-step="4" hidden>
+        <table class="kv" id="ntxReview"></table>
+        <p class="hint" id="ntxSaveNote"></p>
+        <p id="ntxProgress" class="hint" hidden></p>
+        <ul id="ntxChecks" class="checks" hidden></ul>
+      </section>
+      <div class="hint warn" id="ntxError" hidden></div>
+    </div>
+    <div class="wizard__foot">
+      <button id="ntxBack" type="button">Back</button>
+      <button id="ntxNext" class="primary" type="button">Connect</button>
+    </div>
+  </dialog>
   <script>
     // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
     document.getElementById('influxTile').href = `https://${location.hostname}:8086/`;
@@ -2296,7 +2394,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         : env.slug ? `Environment ${env.slug} set up ${env.set_up}.` + (pub.tls_verify ? '' : ' Make sure the public address has a trusted certificate (step 3).')
         : '';
 
-      const running = [renderAzure(s), renderAws(s), renderGcp(s)].some(Boolean);
+      const running = [renderAzure(s), renderAws(s), renderGcp(s), renderNutanix(s), renderRunner(s)].some(Boolean);
       bm.firstLoad = false;
 
       clearTimeout(bm.pollTimer);
@@ -2306,6 +2404,304 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       if (env.slug) loadRuns();
       if (s.github.configured && !bm.prsLoaded) { bm.prsLoaded = true; loadPrs(); }
     }
+
+    // On-Prem Providers > Hypervisor connections > Nutanix CE: card and wizard (go-euc-benchmarkle nutanix-*).
+    const ntx = { ctx: null, step: 1, conn: null, polling: false };
+    const NTX_STEP_OF = { Endpoint: 1, Port: 1, Insecure: 1, Username: 1, Password: 1, Cluster: 2, Subnet: 2, StorageContainer: 2,
+                          IsoWs2022: 3, IsoWs2025: 3, IsoWin11: 3, VirtioIso: 3 };
+    const NTX_ISOS = [['ws2022', 'Windows Server 2022', 'windows_server_2022'], ['ws2025', 'Windows Server 2025', 'windows_server_2025'],
+                      ['win11', 'Windows 11', 'windows_11'], ['virtio', 'Nutanix VirtIO', 'nutanix_virtio']];
+    const gb = (n) => (n === null || n === undefined) ? '?' : n >= 1e9 ? `${Math.round(n / 1e9)} GB` : `${Math.round(n / 1e6)} MB`;
+    const ntxEl = (id) => document.getElementById(id);
+    function kvRows(table, rows) {
+      table.replaceChildren(...rows.map(([k, v]) => { const tr = document.createElement('tr'); const a = document.createElement('td'); const b = document.createElement('td'); a.textContent = k; b.textContent = v; tr.append(a, b); return tr; }));
+      table.hidden = !rows.length;
+    }
+    function renderNutanix(s) {
+      const n = s.nutanix;
+      if (!n) return false;
+      const badge = ntxEl('ntxBadge');
+      const r = s.runner || {};
+      const online = r.github && r.github.status === 'online';
+      const setupRunning = n.setup.state === 'running', removeRunning = n.remove.state === 'running';
+      followJob('ntxSetup', 'Nutanix CE setup', n.setup, null, bm.firstLoad, true);
+      followJob('ntxRemove', 'Nutanix CE removal', n.remove, null, bm.firstLoad, true);
+      if (!n.available) setBadge(badge, 'not in benchmarkle yet', '');
+      else if (setupRunning) setBadge(badge, 'setting up...', '');
+      else if (removeRunning) setBadge(badge, 'removing...', '');
+      else if (n.ready && online) setBadge(badge, r.github.busy ? 'set up · runner busy' : 'set up · runner online', 'ok');
+      else if (n.ready) setBadge(badge, r.registered ? 'set up · runner offline' : 'set up · no runner', 'err');
+      else setBadge(badge, 'not set up', '');
+      needsHint('ntxNeeds', !n.available ? `${n.unavailable_reason}: Nutanix CE appears here once benchmarkle's configured branch (${s.ref}) has it.`
+        : !s.github.configured ? 'Do Setup step 5 GitHub access first (token, then Set up environment).'
+        : !s.environment.slug ? 'Do Setup step 5 first: Set up environment (Setup.ps1 writes into that environment).'
+        : (n.ready && !r.registered) ? 'Start the self-hosted runner under Setup step 5: it runs the Nutanix image builds and researches.'
+        : (n.ready && !r.matches_environment) ? `The runner is registered for environment ${r.environment}, not ${s.environment.slug}: start it again under Setup step 5.`
+        : (n.ready && !online && !setupRunning) ? 'The runner is offline: Nutanix image builds and researches wait in GitHub\'s queue until it is back (Setup step 5).'
+        : '');
+      const v = n.values || {};
+      const isoName = (val) => !val ? '' : (val.match(/\/([^/]+\.iso)$/) || [null, val])[1];
+      kvRows(ntxEl('ntxSummary'), n.ready || Object.keys(v).length ? [
+        ['Prism Central', v.NUTANIX_ENDPOINT ? `${v.NUTANIX_ENDPOINT}:${v.NUTANIX_PORT || 9440}${v.NUTANIX_INSECURE === 'true' ? ' (self-signed)' : ''}, user ${v.NUTANIX_USERNAME || '?'}` : ''],
+        ['Cluster / subnet', [v.NUTANIX_CLUSTER, v.NUTANIX_SUBNET].filter(Boolean).join(' / ')],
+        ['Storage container', v.NUTANIX_STORAGE_CONTAINER || 'cluster default'],
+        ['ISOs', ['NUTANIX_ISO_WS2022', 'NUTANIX_ISO_WS2025', 'NUTANIX_ISO_WIN11', 'NUTANIX_VIRTIO_ISO'].map((k) => isoName(v[k])).filter(Boolean).join(', ')],
+      ].filter(([, val]) => val) : []);
+      const runnerText = r.registered ? `Runs on ${r.name}: ${runnerState(r)}.` : '';
+      ntxEl('ntxRunner').textContent = runnerText; ntxEl('ntxRunner').hidden = !runnerText;
+      const can = n.available && s.github.configured && !!s.environment.slug;
+      ntxEl('ntxWizardBtn').textContent = n.ready ? 'Change settings' : 'Set up Nutanix CE';
+      ntxEl('ntxWizardBtn').disabled = !can || setupRunning || removeRunning;
+      ntxEl('ntxRemoveBtn').hidden = !n.ready;
+      ntxEl('ntxRemoveBtn').disabled = setupRunning || removeRunning;
+      if (ntx.polling) ntxShowResult(n);
+      return setupRunning || removeRunning;
+    }
+
+    function ntxError(text) { const e = ntxEl('ntxError'); e.textContent = text || ''; e.hidden = !text; }
+    function ntxGo(step) {
+      ntx.step = step;
+      document.querySelectorAll('#ntxWizard section[data-step]').forEach((sec) => { sec.hidden = Number(sec.dataset.step) !== step; });
+      document.querySelectorAll('#ntxWizard .wizard__steps li').forEach((li) => {
+        const k = Number(li.dataset.step); li.classList.toggle('on', k === step); li.classList.toggle('done', k < step);
+      });
+      ntxEl('ntxBack').hidden = step === 1;
+      ntxEl('ntxBack').disabled = false;
+      ntxEl('ntxNext').hidden = false;
+      ntxEl('ntxNext').disabled = false;
+      ntxEl('ntxNext').textContent = { 1: 'Connect', 2: 'Next', 3: 'Next', 4: 'Run checks and save' }[step];
+      if (step === 4) ntxReview();
+      ntxError('');
+    }
+    function ntxOption(value, text, disabled) { const o = document.createElement('option'); o.value = value; o.textContent = text; o.disabled = !!disabled; return o; }
+    function ntxFillCluster() {
+      const c = ntx.ctx, saved = c.saved || {};
+      const sel = ntxEl('ntxCluster');
+      const keep = sel.value || saved.cluster;
+      sel.replaceChildren(...c.clusters.map((cl) => ntxOption(cl.name, `${cl.name} (AOS ${cl.version || '?'})`)));
+      if (c.clusters.some((cl) => cl.name === keep)) sel.value = keep;
+      ntxFillForCluster();
+    }
+    function ntxFillForCluster() {
+      const c = ntx.ctx, saved = c.saved || {};
+      const cl = c.clusters.find((x) => x.name === ntxEl('ntxCluster').value) || c.clusters[0];
+      ntxEl('ntxClusterInfo').textContent = cl ? [cl.free_memory_bytes != null ? `${gb(cl.free_memory_bytes)} memory free` : '',
+        cl.threads ? `${cl.threads} CPU threads${cl.hosts ? ` on ${cl.hosts} host${cl.hosts > 1 ? 's' : ''}` : ''}` : ''].filter(Boolean).join(', ') : '';
+      const subnets = c.subnets.filter((sn) => !sn.cluster_uuid || sn.cluster_uuid === cl.uuid);
+      const sub = ntxEl('ntxSubnet'), keepSub = sub.value || saved.subnet;
+      sub.replaceChildren(...(subnets.length ? subnets.map((sn) => ntxOption(sn.name,
+        `${sn.name}${sn.ipam ? ' (Prism IPAM: its pool needs a free address per VM)' : ' (external DHCP)'}${sn.ambiguous ? ', name not unique: rename it in Prism' : ''}`, sn.ambiguous))
+        : [ntxOption('', 'No subnet on this cluster', true)]));
+      const firstOk = subnets.find((sn) => !sn.ambiguous && sn.name === keepSub) || subnets.find((sn) => !sn.ambiguous && !sn.ipam) || subnets.find((sn) => !sn.ambiguous);
+      if (firstOk) sub.value = firstOk.name;
+      const cont = ntxEl('ntxContainer'), keepCont = cont.dataset.touched ? cont.value : (saved.storage_container || '');
+      const conts = c.containers.filter((x) => !x.cluster_uuid || x.cluster_uuid === cl.uuid);
+      cont.replaceChildren(ntxOption('', 'Cluster default'), ...conts.map((x) => ntxOption(x.name, `${x.name}${x.free_bytes != null ? ` (${gb(x.free_bytes)} free)` : ''}`)));
+      cont.value = conts.some((x) => x.name === keepCont) ? keepCont : '';
+    }
+    function ntxFillIsos() {
+      const c = ntx.ctx, saved = (c.saved || {}).isos || {};
+      const rows = NTX_ISOS.map(([key, label, slot]) => {
+        const row = document.createElement('div'); row.className = 'iso-pick';
+        const lab = document.createElement('label'); lab.htmlFor = `ntxIso_${key}`; lab.textContent = label;
+        const sel = document.createElement('select'); sel.id = `ntxIso_${key}`; sel.dataset.key = key;
+        const mine = c.appliance_isos[slot] || {};
+        const opts = [];
+        if (mine.present) opts.push(ntxOption('appliance', `This appliance: ${slot}.iso${mine.size ? ` (${gb(mine.size)})` : ''}`));
+        else opts.push(ntxOption('appliance', `This appliance: ${slot}.iso (not added yet)`, true));
+        c.iso_images.forEach((name) => opts.push(ntxOption(`image:${name}`, `Prism image: ${name}`)));
+        if (key !== 'virtio') opts.push(ntxOption('none', 'None (no images of this version)'));
+        sel.replaceChildren(...opts);
+        const want = saved[key] ? (saved[key].kind === 'image' ? `image:${saved[key].name}` : saved[key].kind) : null;
+        const guess = mine.present ? 'appliance'
+          : key === 'virtio' ? (c.iso_images.find((n) => /virtio/i.test(n)) ? `image:${c.iso_images.find((n) => /virtio/i.test(n))}` : 'appliance')
+          : 'none';
+        const pick = [want, guess].find((v) => v && opts.some((o) => o.value === v && !o.disabled));
+        if (pick) sel.value = pick;
+        row.append(lab, sel);
+        return row;
+      });
+      ntxEl('ntxIsos').replaceChildren(...rows);
+      ntxEl('ntxAdmin').textContent = c.image_admin || 'goeucadmin';
+    }
+    function ntxIsoChoices() {
+      const out = {};
+      document.querySelectorAll('#ntxIsos select').forEach((sel) => {
+        const v = sel.value || 'none';
+        out[sel.dataset.key] = v.startsWith('image:') ? { kind: 'image', name: v.slice(6) } : { kind: v };
+      });
+      return out;
+    }
+    function ntxPayload() {
+      return Object.assign({}, ntx.conn, { cluster: ntxEl('ntxCluster').value, subnet: ntxEl('ntxSubnet').value,
+                                           storage_container: ntxEl('ntxContainer').value, isos: ntxIsoChoices() });
+    }
+    function ntxReview() {
+      const p = ntxPayload(), c = ntx.ctx;
+      const isoText = (k) => { const x = p.isos[k]; return x.kind === 'appliance' ? `this appliance (${NTX_ISOS.find((i) => i[0] === k)[2]}.iso)` : x.kind === 'image' ? `Prism image ${x.name}` : 'none'; };
+      kvRows(ntxEl('ntxReview'), [
+        ['Environment', c.environment],
+        ['Prism Central', `${c.endpoint}:${c.port}${p.insecure ? ' (self-signed)' : ''}, user ${p.username}`],
+        ['Cluster / subnet', `${p.cluster} / ${p.subnet}`],
+        ['Storage container', p.storage_container || 'cluster default'],
+        ...NTX_ISOS.map(([k, label]) => [label, isoText(k)]),
+        ['Image failsafe admin', `${c.image_admin || 'goeucadmin'} with this appliance's login password`],
+      ]);
+      ntxEl('ntxSaveNote').textContent = `benchmarkle's Setup.ps1 runs in the runner image on this appliance: it checks Prism Central, the cluster, subnet, container, ISOs, the image admin and the runner's tools, and writes the variables and secrets of environment ${c.environment} only when every check passes. The first time builds the runner image (a few minutes).`;
+      ntxEl('ntxProgress').hidden = true; ntxEl('ntxChecks').hidden = true;
+    }
+    function ntxShowResult(n) {
+      const job = n.setup;
+      const prog = ntxEl('ntxProgress');
+      prog.hidden = false;
+      prog.textContent = job.state === 'running' ? `Working: ${lastLine(job.log) || 'starting...'}`
+        : job.state === 'succeeded' ? 'Done: Nutanix CE is set up for your environment.' + ((bm.status && bm.status.runner && bm.status.runner.registered) ? '' : ' Next: start the self-hosted runner under Setup step 5, which runs the Nutanix jobs.')
+        : job.state === 'failed' ? `Stopped: ${lastLine(job.log) || 'see Activity'}` : '';
+      const checks = n.checks || [];
+      const list = ntxEl('ntxChecks');
+      list.hidden = !checks.length || job.state === 'running';
+      const order = { fail: 0, warn: 1, ok: 2 };
+      list.replaceChildren(...checks.slice().sort((a, b) => order[a.status] - order[b.status]).map((c) => {
+        const li = document.createElement('li'); li.className = c.status;
+        const st = document.createElement('span'); st.className = 'st'; st.textContent = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✕';
+        const body = document.createElement('div');
+        const what = document.createElement('div'); what.className = 'what'; what.textContent = c.title;
+        const why = document.createElement('div'); why.className = 'why';
+        why.textContent = (c.detail || '') + (c.status !== 'ok' && c.fix ? `${/[.!?)]$/.test(c.detail || '') ? '' : '.'} Fix: ${c.fix}.` : '');
+        body.append(what, why);
+        const step = c.status === 'fail' && (c.parameters || []).map((p) => NTX_STEP_OF[p]).find(Boolean);
+        if (step) {
+          const a = document.createElement('a'); a.href = '#'; a.textContent = `Change in step ${step}`;
+          a.addEventListener('click', (e) => { e.preventDefault(); ntx.polling = false; ntxGo(step); });
+          body.append(a);
+        }
+        li.append(st, body);
+        return li;
+      }));
+      if (job.state === 'running') return;
+      ntx.polling = false;
+      ntxEl('ntxBack').disabled = false;
+      if (job.state === 'succeeded') { ntxEl('ntxNext').hidden = true; ntxEl('ntxBack').hidden = true; ntxEl('ntxClose').textContent = 'Done'; }
+      else { ntxEl('ntxNext').disabled = false; ntxEl('ntxNext').textContent = 'Run checks again'; }
+    }
+    async function ntxNext() {
+      ntxError('');
+      const next = ntxEl('ntxNext');
+      if (ntx.step === 1) {
+        const conn = { endpoint: ntxEl('ntxEndpoint').value.trim(), username: ntxEl('ntxUser').value.trim(),
+                       password: ntxEl('ntxPass').value, insecure: ntxEl('ntxInsecure').checked };
+        if (!conn.endpoint || !conn.username || !conn.password) { ntxError('Enter the address, user name and password.'); return; }
+        next.disabled = true; next.textContent = 'Connecting...';
+        let r;
+        try { r = await bm.call('nutanix-discover', conn); } catch (err) { r = { ok: false, message: String(err) }; }
+        next.disabled = false; next.textContent = 'Connect';
+        if (!r.ok) { ntxError(r.message || 'Could not read Prism Central.'); return; }
+        ntx.ctx = r; ntx.conn = Object.assign(conn, { endpoint: r.endpoint, port: r.port });
+        const vnote = { ok: '', newer: ` (newer than ${r.proven}, the version benchmarkle is proven on)`, older: ` (older than ${r.proven}, the version benchmarkle is proven on)`, unknown: '' }[r.version_note];
+        ntxEl('ntxPcInfo').textContent = `Connected to Prism Central ${r.endpoint} ${r.version || ''}${vnote} as ${r.user}. ${r.notes.join(' ')}`;
+        ntxEl('ntxContainer').dataset.touched = '';
+        ntxFillCluster(); ntxFillIsos();
+        ntxGo(2);
+      } else if (ntx.step === 2) {
+        if (!ntxEl('ntxSubnet').value) { ntxError('Pick a subnet: the cluster has none that benchmarkle can use.'); return; }
+        ntxGo(3);
+      } else if (ntx.step === 3) {
+        const p = ntxIsoChoices();
+        if (p.virtio.kind === 'none' || (p.virtio.kind === 'appliance' && !ntx.ctx.appliance_isos.nutanix_virtio?.present)) { ntxError('Pick the Nutanix VirtIO drivers: Windows setup needs them.'); return; }
+        if (!['ws2022', 'ws2025', 'win11'].some((k) => p[k].kind !== 'none')) { ntxError('Pick at least one Windows version.'); return; }
+        ntxGo(4);
+      } else {
+        next.disabled = true; ntxEl('ntxBack').disabled = true;
+        const r = await runAction('Setting up Nutanix CE...', '/api/benchmarkle/nutanix-setup', {
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ntxPayload())
+        }, (res, payload) => payload.message || 'The setup could not start.', true);
+        if (!r || !r.res.ok || !r.payload.ok) { ntxError((r && r.payload.message) || 'The setup could not start.'); next.disabled = false; ntxEl('ntxBack').disabled = false; return; }
+        bm.jobs.ntxSetup = r.entry;
+        ntx.polling = true;
+        ntxEl('ntxChecks').hidden = true;
+        ntxEl('ntxProgress').hidden = false; ntxEl('ntxProgress').textContent = 'Working: starting...';
+        loadTesting();
+      }
+    }
+    function ntxOpen() {
+      const n = (bm.status && bm.status.nutanix) || {};
+      const saved = n.saved || {};
+      ntx.ctx = null; ntx.conn = null; ntx.polling = false;
+      ntxEl('ntxEndpoint').value = saved.endpoint ? `${saved.endpoint}${saved.port && saved.port !== '9440' ? ':' + saved.port : ''}` : '';
+      ntxEl('ntxUser').value = saved.username || '';
+      ntxEl('ntxPass').value = '';
+      ntxEl('ntxInsecure').checked = saved.insecure !== false;
+      ntxEl('ntxClose').textContent = 'Close';
+      ntxGo(1);
+      ntxEl('ntxWizard').showModal();
+      (ntxEl('ntxEndpoint').value && ntxEl('ntxUser').value ? ntxEl('ntxPass') : ntxEl('ntxEndpoint')).focus();
+    }
+    function ntxCloseWizard() { ntx.polling = false; ntxEl('ntxPass').value = ''; if (ntx.conn) ntx.conn.password = ''; ntxEl('ntxWizard').close(); }
+    ntxEl('ntxWizardBtn').addEventListener('click', ntxOpen);
+    ntxEl('ntxClose').addEventListener('click', ntxCloseWizard);
+    ntxEl('ntxWizard').addEventListener('cancel', () => { ntx.polling = false; ntxEl('ntxPass').value = ''; });
+    ntxEl('ntxNext').addEventListener('click', ntxNext);
+    ntxEl('ntxBack').addEventListener('click', () => { ntx.polling = false; ntxGo(Math.max(1, ntx.step - 1)); });
+    ntxEl('ntxCluster').addEventListener('change', ntxFillForCluster);
+    ntxEl('ntxContainer').addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
+    ntxEl('ntxPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ntxNext(); } });
+    ntxEl('ntxIsoLink').addEventListener('click', () => ntxCloseWizard());
+    ntxEl('ntxRemoveBtn').addEventListener('click', async () => {
+      const env = (bm.status && bm.status.environment.slug) || 'your environment';
+      if (!confirm(`Remove the Nutanix settings (variables and secrets) of ${env} from GitHub? The runner, images, VMs and Terraform state stay as they are.`)) return;
+      const r = await runAction('Removing Nutanix CE...', '/api/benchmarkle/nutanix-remove', null,
+        (res, payload) => payload.message || 'The removal could not start.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.ntxRemove = r.entry;
+      loadTesting();
+    });
+
+    // Setup step 5 > Self-hosted runner (go-euc-benchmarkle runner-*).
+    function runnerState(r) {
+      const gh = r.github;
+      return (gh ? (gh.status === 'online' ? (gh.busy ? 'online, running a job' : 'online, idle') : gh.status) : 'GitHub status unknown')
+        + (r.container && r.container !== 'running' ? ` (container ${r.container})` : '');
+    }
+    function renderRunner(s) {
+      const r = s.runner;
+      if (!r) return false;
+      const badge = ntxEl('runnerBadge');
+      const busy = r.setup.state === 'running' || r.remove.state === 'running';
+      followJob('runnerSetup', 'Self-hosted runner', r.setup, null, bm.firstLoad, true);
+      followJob('runnerRemove', 'Removing the runner', r.remove, null, bm.firstLoad, true);
+      const online = r.github && r.github.status === 'online';
+      if (r.setup.state === 'running') setBadge(badge, 'starting...', '');
+      else if (r.remove.state === 'running') setBadge(badge, 'removing...', '');
+      else if (!r.registered) setBadge(badge, 'not started', '');
+      else if (!r.matches_environment) setBadge(badge, `registered for ${r.environment}`, 'err');
+      else setBadge(badge, online ? (r.github.busy ? 'busy' : 'online') : (r.github ? r.github.status : 'unknown'), online ? 'ok' : 'err');
+      const env = s.environment.slug;
+      ntxEl('runnerName').textContent = r.name || (env ? `go-euc-${env}` : 'go-euc-<environment>');
+      ntxEl('runnerLabel').textContent = env ? `benchmarkle-${env}` : 'benchmarkle-<environment>';
+      const info = !r.registered ? '' : `${r.name}: ${runnerState(r)}.`
+        + (!r.matches_environment ? ` It belongs to environment ${r.environment}; start it again to move it to ${env}.` : '')
+        + (r.state_folders ? ` ${r.state_folders} Terraform state folder${r.state_folders > 1 ? 's' : ''} in /var/lib/go-euc/tfstate (VMs may still exist).` : '');
+      ntxEl('runnerInfo').textContent = info; ntxEl('runnerInfo').hidden = !info;
+      const btn = ntxEl('runnerSetupBtn');
+      btn.textContent = r.registered ? 'Register again' : 'Start runner';
+      btn.disabled = busy || !s.github.configured || !env;
+      btn.title = !env ? 'Set up your environment first' : '';
+      ntxEl('runnerRemoveBtn').hidden = !r.registered && (r.container || 'none') === 'none';
+      ntxEl('runnerRemoveBtn').disabled = busy;
+      return busy;
+    }
+    ntxEl('runnerSetupBtn').addEventListener('click', async () => {
+      const r = await runAction('Starting the self-hosted runner...', '/api/benchmarkle/runner-setup', null,
+        (res, payload) => payload.message || 'The runner could not start.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.runnerSetup = r.entry;
+      loadTesting();
+    });
+    ntxEl('runnerRemoveBtn').addEventListener('click', async () => {
+      if (!confirm('Stop and unregister this appliance\'s runner? Nutanix image builds and researches wait in GitHub\'s queue until a runner is back. Its Terraform state folder is kept.')) return;
+      const r = await runAction('Removing the self-hosted runner...', '/api/benchmarkle/runner-remove', null,
+        (res, payload) => payload.message || 'The runner could not be removed.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.runnerRemove = r.entry;
+      loadTesting();
+    });
 
     async function loadSubscriptions(current) {
       const sel = document.getElementById('azSubscription');

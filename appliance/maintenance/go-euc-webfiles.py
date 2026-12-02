@@ -268,7 +268,9 @@ BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "c
                     "aws-cancel": "aws-cancel", "aws-setup": "aws-setup", "gcp-login": "gcp-login",
                     "gcp-login-code": "gcp-login-code", "gcp-cancel": "gcp-cancel", "gcp-setup": "gcp-setup", "run": "run-research", "run-progress": "run-progress",
                     "research-file": "research-file", "cloud-check": "cloud-check", "azure-check": "cloud-check",
-                    "submit-research": "submit-research", "pr-status": "pr-status", "claude-research": "claude-research"}
+                    "submit-research": "submit-research", "pr-status": "pr-status", "claude-research": "claude-research",
+                    "nutanix-discover": "nutanix-discover", "nutanix-setup": "nutanix-setup", "nutanix-remove": "nutanix-remove",
+                    "runner-setup": "runner-setup", "runner-remove": "runner-remove"}
 
 
 def _benchmarkle(command, payload=b""):

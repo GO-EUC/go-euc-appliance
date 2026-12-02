@@ -31,6 +31,16 @@ Commands:
     gcp-billing                             the open billing accounts the signed-in Google account can see (read-only)
     gcp-setup                 {"region", "project_id", "billing_account"}
                                             run benchmarkle's scripts/gcp/Setup.ps1 for the person (background job)
+    nutanix-discover          {"endpoint", "port", "username", "password", "insecure"}
+                                            Nutanix CE: log in to Prism Central (read-only) and list its clusters,
+                                            subnets, storage containers and ISO images for the wizard; nothing stored
+    nutanix-setup             {..discover's fields.., "cluster", "subnet", "storage_container", "isos"}
+                                            run benchmarkle's scripts/nutanix/Setup.ps1 in the runner image (background
+                                            job): writes the environment's Nutanix variables and secrets
+    nutanix-remove                          Setup.ps1 -Teardown (the runner, images, VMs and state are kept)
+    runner-setup                            build the runner image (once) and register this appliance's self-hosted
+                                            runner go-euc-<environment> (labels benchmarkle, benchmarkle-<environment>)
+    runner-remove                           stop and unregister the runner (the Terraform state folder is kept)
     research-list                           research files in the repository (with their cloud)
     run-research              {"config", "validate_only", "analyse"}
                                             start the Research workflow in the person's environment
@@ -97,11 +107,31 @@ ENV_SECRETS = ("INFLUXDB_TOKEN",)
 AZURE_VARS = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "TF_STATE_RG", "TF_STATE_STORAGE", "TF_STATE_CONTAINER")
 AWS_VARS = ("AWS_ROLE_ARN", "AWS_REGION", "TF_STATE_BUCKET")
 GCP_VARS = ("GCP_PROJECT_ID", "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_SERVICE_ACCOUNT", "GCP_STATE_BUCKET")
-CLOUD_VARS = {"azure": AZURE_VARS, "aws": AWS_VARS, "gcp": GCP_VARS}
+# Nutanix CE (on-prem): what scripts/nutanix/Setup.ps1 writes that a real run needs (the ISO variables: at least one
+# OS ISO, checked by Setup itself; the storage container is optional)
+NUTANIX_VARS = ("NUTANIX_ENDPOINT", "NUTANIX_PORT", "NUTANIX_INSECURE", "NUTANIX_USERNAME", "NUTANIX_CLUSTER",
+                "NUTANIX_SUBNET", "NUTANIX_VIRTIO_ISO", "TF_STATE_DIR")
+NUTANIX_SECRETS = ("NUTANIX_PASSWORD", "IMAGE_ADMIN_USERNAME", "IMAGE_ADMIN_PASSWORD")
+CLOUD_VARS = {"azure": AZURE_VARS, "aws": AWS_VARS, "gcp": GCP_VARS, "nutanix": NUTANIX_VARS + NUTANIX_SECRETS}
+CLOUD_LABELS_ALL = {"nutanix": "Nutanix"}  # hypervisors next to CLOUD_LABELS, for the availability check
+RUNNER_CMD = "/usr/local/bin/go-euc-runner.sh"
+RUNNER_IMAGE = "go-euc/benchmarkle-runner:latest"
+TF_STATE_DIR = "/var/lib/go-euc/tfstate"
+ISO_CMD = "/usr/local/bin/go-euc-iso.py"
+APPLIANCE_LOGIN_FILE = "/opt/influx-grafana/appliance-login.env"  # APPLIANCE_LOGIN_USER / _PASSWORD (first boot)
+NUTANIX_CHECKS = os.path.join(STATE_DIR, "nutanix-checks.json")
+PC_PROVEN = "pc.2024.3"  # the Prism Central version benchmarkle's Packer plugin and Terraform provider are pinned to
+PRISM_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+PRISM_NAME_RE = re.compile(r"^[^\x00-\x1f]{1,80}$")
+# Installation media: wizard key -> (go-euc-iso slot, Setup.ps1 parameter)
+NUTANIX_ISOS = {"ws2022": ("windows_server_2022", "IsoWs2022"), "ws2025": ("windows_server_2025", "IsoWs2025"),
+                "win11": ("windows_11", "IsoWin11"), "virtio": ("nutanix_virtio", "VirtioIso")}
 BUCKETS = ("Tests", "Performance", "OBUX")
 JOBS = {"azure-login": "goeuc-benchmarkle-azure-login", "azure-setup": "goeuc-benchmarkle-azure-setup",
         "aws-login": "goeuc-benchmarkle-aws-login", "aws-setup": "goeuc-benchmarkle-aws-setup",
-        "gcp-login": "goeuc-benchmarkle-gcp-login", "gcp-setup": "goeuc-benchmarkle-gcp-setup"}
+        "gcp-login": "goeuc-benchmarkle-gcp-login", "gcp-setup": "goeuc-benchmarkle-gcp-setup",
+        "nutanix-setup": "goeuc-benchmarkle-nutanix-setup", "nutanix-remove": "goeuc-benchmarkle-nutanix-remove",
+        "runner-setup": "goeuc-benchmarkle-runner-setup", "runner-remove": "goeuc-benchmarkle-runner-remove"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,29}$")
 CONFIG_PATH_RE = re.compile(r"^research/[A-Za-z0-9._-]+\.json$")
 SCHEMA_FILE_RE = re.compile(r"^research/config(\.[A-Za-z0-9_-]+)?\.schema\.json$")
@@ -625,20 +655,24 @@ def cloud_availability(s, token):
     """{cloud: (available, reason)}: a cloud is offered when benchmarkle's configured ref has its schema
     (research/config.<cloud>.schema.json). Kept for 10 minutes; without a token every cloud counts as available."""
     ref = s["BENCHMARKLE_REF"]
+    kinds = CLOUDS + tuple(CLOUD_LABELS_ALL)
     if not token:
-        return {c: (True, "") for c in CLOUDS}
+        return {c: (True, "") for c in kinds}
     cache = os.path.join(STATE_DIR, "clouds-" + re.sub(r"[^A-Za-z0-9._-]", "_", f"{s['BENCHMARKLE_REPO']}-{ref}") + ".json")
     try:
         if time.time() - os.path.getmtime(cache) < 600:
-            return {c: tuple(v) for c, v in json.load(open(cache, encoding="utf-8")).items()}
+            cached = {c: tuple(v) for c, v in json.load(open(cache, encoding="utf-8")).items()}
+            if all(c in cached for c in kinds):
+                return cached
     except (OSError, ValueError):
         pass
     found, codes = {}, []
-    for cloud in CLOUDS:
+    for cloud in kinds:
         code, _ = github("GET", f"/repos/{s['BENCHMARKLE_REPO']}/contents/{schema_path(cloud)}?ref={urllib.parse.quote(ref)}", token)
         codes.append(code)
         if code == 404:
-            found[cloud] = (False, f"benchmarkle {ref} has no {CLOUD_LABELS[cloud]} support yet")
+            label = CLOUD_LABELS.get(cloud) or CLOUD_LABELS_ALL[cloud]
+            found[cloud] = (False, f"benchmarkle {ref} has no {label} support yet")
         else:  # also when GitHub can't tell (rate limit, network): don't hide a cloud by mistake
             found[cloud] = (True, "")
     if all(code in (200, 404) for code in codes):
@@ -663,6 +697,8 @@ def cmd_status(_):
         f_missing, f_avail = pool.submit(missing_or_all, s), pool.submit(cloud_availability, s, s.get("GITHUB_TOKEN"))
         pub, tools, account, aws_acct, missing = f_pub.result(), f_tools.result(), f_az.result(), f_aws.result(), f_missing.result()
         gcp_acct, avail = f_gcp.result(), f_avail.result()
+        nutanix = nutanix_status(s, missing, avail)
+        runner = runner_status(s)
     cred = read_env(CREDENTIALS_FILE)
     key = cred.get("SAVED_ANTHROPIC_API_KEY", "")
     login = job_status("azure-login")
@@ -697,6 +733,8 @@ def cmd_status(_):
                 "ready": not missing["gcp"], "missing": missing["gcp"],
                 "project": missing["values"].get("GCP_PROJECT_ID") or s.get("GCP_SETUP_PROJECT") or (gcp_acct or {}).get("project", ""),
                 "region": s.get("GCP_SETUP_REGION") or GCP_SETUP_DEFAULT, "billing_account": s.get("GCP_BILLING_ACCOUNT", "")},
+        "nutanix": nutanix,
+        "runner": runner,
     }
 
 
@@ -1138,6 +1176,402 @@ def cmd_gcp_setup(data):
     save_settings(GCP_SETUP_REGION=region, GCP_SETUP_PROJECT=project or None, GCP_BILLING_ACCOUNT=billing or None)
     return {"ok": True, "message": f"scripts/gcp/Setup.ps1 started for '{slug}' as {account['account']}"
                                    f"{f' in project {project}' if project else ''} ({region}): follow it in Activity (a few minutes)."}
+
+
+# ----------------------------------------------------------------------------- Nutanix CE (on-prem)
+# The wizard reads Prism Central (v3 API, read-only, the same calls as benchmarkle's scripts/nutanix/NutanixApi.psm1)
+# to fill its drop-downs; the password is only used for that request and for Setup.ps1, never stored on the appliance.
+# Setup.ps1 runs in the runner image (it checks the runner's tools and TF_STATE_DIR), then the runner is registered.
+
+def prism_conn(data):
+    raw = str(data.get("endpoint", "")).strip()
+    m = re.match(r"^(?:https?://)?\[?([^/\]\s:]+)\]?(?::(\d{1,5}))?(?:/.*)?$", raw)
+    if not m or not PRISM_HOST_RE.match(m.group(1)):
+        raise Fail("Enter Prism Central's address: a host name or IP, optionally https://host:9440.")
+    port = int(data.get("port") or m.group(2) or 9440)
+    if not 1 <= port <= 65535:
+        raise Fail("The port must be 1-65535 (Prism Central uses 9440).")
+    username = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
+    if not username or not PRISM_NAME_RE.match(username):
+        raise Fail("Enter the Prism Central user name.")
+    if not password:
+        raise Fail("Enter the Prism Central password (it is not stored on the appliance).")
+    return {"host": m.group(1), "port": port, "username": username, "password": password,
+            "insecure": bool(data.get("insecure", True))}
+
+
+def prism(conn, method, path, body=None, timeout=30):
+    auth = base64.b64encode(f"{conn['username']}:{conn['password']}".encode()).decode()
+    url = f"https://{conn['host']}:{conn['port']}/api/nutanix/v3{path}"
+    try:
+        code, resp = http(method, url, {"Authorization": f"Basic {auth}", "Accept": "application/json"}, body,
+                          timeout, verify=not conn["insecure"])
+    except Fail as err:
+        text = str(err)
+        if "CERTIFICATE_VERIFY_FAILED" in text or "certificate verify failed" in text:
+            raise Fail("Prism Central's certificate isn't trusted by the appliance: tick 'Self-signed certificate' "
+                       "(the Community Edition default).")
+        raise Fail(f"Can't reach Prism Central at {conn['host']}:{conn['port']} ({text.split(': ', 1)[-1]}). "
+                   "Check the address and that the appliance can reach it.")
+    if code in (401, 403):
+        raise Fail(f"Prism Central refused the login for {conn['username']}: check the user name and password "
+                   "(a Prism Central user, for example a local one with the Prism Admin role).")
+    if code == 404 and path == "/users/me":
+        raise Fail(f"{conn['host']} has no Prism Central v3 API: enter Prism Central, not Prism Element "
+                   f"(benchmarkle needs Prism Central, {PC_PROVEN} recommended).")
+    if code != 200:
+        detail = ""
+        if isinstance(resp, dict):
+            detail = "; ".join(str(x.get("message", "")) for x in resp.get("message_list", []) if isinstance(x, dict))
+        raise Fail(f"Prism Central answered HTTP {code} on {path}{f': {detail}' if detail else ''}.")
+    return resp
+
+
+def prism_list(conn, kind):
+    out, offset = [], 0
+    while True:
+        resp = prism(conn, "POST", f"/{kind}s/list", {"kind": kind, "length": 250, "offset": offset})
+        entities = resp.get("entities") or []
+        out.extend(entities)
+        offset += len(entities)
+        total = (resp.get("metadata") or {}).get("total_matches")
+        if not entities or total is None or offset >= int(total):
+            return out
+
+
+def dig(obj, *paths):
+    """The first non-empty value of several dotted paths (spec.name, status.name, ...)."""
+    for path in paths:
+        cur = obj
+        for part in path.split("."):
+            cur = cur.get(part) if isinstance(cur, dict) else None
+        if cur not in (None, "", []):
+            return cur
+    return None
+
+
+def prism_groups(conn, entity_type, attributes):
+    body = {"entity_type": entity_type, "group_member_attributes": [{"attribute": a} for a in attributes],
+            "group_member_count": 500, "group_member_offset": 0}
+    resp = prism(conn, "POST", "/groups", body)
+    rows = []
+    for group in resp.get("group_results") or []:
+        for entity in group.get("entity_results") or []:
+            row = {"entity_id": str(entity.get("entity_id", ""))}
+            for item in entity.get("data") or []:
+                values = (item.get("values") or [{}])[0].get("values") or [None]
+                row[item.get("name")] = values[0]
+            rows.append(row)
+    return rows
+
+
+def to_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def pc_version_note(version):
+    """ok, newer or older than the proven Prism Central version (pc.2024.3), or unknown."""
+    m = re.match(r"^pc\.(\d+)\.(\d+)(?:\.(\d+))?", version or "")
+    proven = (2024, 3, 0)
+    if not m:
+        return "unknown"
+    have = tuple(int(x or 0) for x in m.groups())
+    return "ok" if have[:2] == proven[:2] else ("newer" if have > proven else "older")
+
+
+def appliance_isos():
+    """The appliance's ISOs (go-euc-iso status): {slot: {present, url, size, release}}."""
+    try:
+        out = subprocess.run([ISO_CMD, "status"], input=b"", capture_output=True, timeout=60).stdout
+        isos = json.loads(out or b"{}").get("isos") or []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        isos = []
+    return {i["slot"]: {"present": bool(i.get("present")), "url": i.get("url"), "size": i.get("size"),
+                        "release": i.get("release") or i.get("original_name"), "label": i.get("label")} for i in isos}
+
+
+def cmd_nutanix_discover(data):
+    conn = prism_conn(data)
+    user = prism(conn, "GET", "/users/me")
+    clusters, pcs = [], []
+    for e in prism_list(conn, "cluster"):
+        services = dig(e, "status.resources.config.service_list") or []
+        item = {"name": str(dig(e, "spec.name", "status.name") or ""), "uuid": str(dig(e, "metadata.uuid") or ""),
+                "version": str(dig(e, "status.resources.config.build.version") or "")}
+        (pcs if "PRISM_CENTRAL" in services else clusters).append(item)
+    if not pcs:
+        raise Fail(f"{conn['host']} answers like Prism Element, not Prism Central: enter Prism Central's address "
+                   f"(benchmarkle needs Prism Central, {PC_PROVEN} recommended).")
+    if not clusters:
+        raise Fail("Prism Central has no Prism Element cluster registered: register the CE cluster first.")
+    by_uuid = {c["uuid"]: c for c in clusters}
+    subnets = []
+    for e in prism_list(conn, "subnet"):
+        cuuid = str(dig(e, "spec.cluster_reference.uuid", "status.cluster_reference.uuid") or "")
+        subnets.append({"name": str(dig(e, "spec.name", "status.name") or ""), "uuid": str(dig(e, "metadata.uuid") or ""),
+                        "cluster_uuid": cuuid,
+                        "cluster_name": str(dig(e, "spec.cluster_reference.name", "status.cluster_reference.name")
+                                            or by_uuid.get(cuuid, {}).get("name", "")),
+                        "type": str(dig(e, "spec.resources.subnet_type", "status.resources.subnet_type") or ""),
+                        "ipam": bool(dig(e, "spec.resources.ip_config.subnet_ip", "status.resources.ip_config.subnet_ip"))})
+    for sn in subnets:  # Setup.ps1 refuses a name that is on the cluster more than once
+        sn["ambiguous"] = sum(1 for o in subnets if o["name"] == sn["name"] and o["cluster_uuid"] == sn["cluster_uuid"]) > 1
+    containers, notes = [], []
+    try:
+        for row in prism_groups(conn, "storage_container", ["container_name", "cluster", "cluster_name",
+                                                            "storage.free_bytes", "storage.user_free_bytes"]):
+            free = to_int(row.get("storage.free_bytes"))
+            containers.append({"name": str(row.get("container_name") or ""), "uuid": row["entity_id"],
+                               "cluster_uuid": str(row.get("cluster") or ""), "cluster_name": str(row.get("cluster_name") or ""),
+                               "free_bytes": free if free is not None else to_int(row.get("storage.user_free_bytes"))})
+    except Fail as err:
+        notes.append(f"Storage containers couldn't be listed ({err}); the cluster's default container is used.")
+    try:  # capacity per cluster, for information (Test-Environment.ps1 checks it per research)
+        mem = {r["entity_id"]: r for r in prism_groups(conn, "cluster", ["memory_capacity_bytes", "hypervisor_memory_usage_ppm"])}
+        hosts = prism_groups(conn, "host", ["num_cpu_threads", "cluster"])
+        for c in clusters:
+            row = mem.get(c["uuid"]) or {}
+            cap, ppm = to_int(row.get("memory_capacity_bytes")), to_int(row.get("hypervisor_memory_usage_ppm"))
+            c["free_memory_bytes"] = int(cap * (1 - ppm / 1e6)) if cap is not None and ppm is not None else None
+            threads = [to_int(h.get("num_cpu_threads")) for h in hosts if (h.get("cluster") or c["uuid"]) == c["uuid"]]
+            threads = [t for t in threads if t]
+            c["threads"] = sum(threads) if threads else None
+            c["hosts"] = len(threads) or None
+    except Fail:
+        pass
+    images = sorted({str(dig(e, "spec.name", "status.name") or "") for e in prism_list(conn, "image")
+                     if dig(e, "spec.resources.image_type", "status.resources.image_type") == "ISO_IMAGE"
+                     and dig(e, "status.state") in (None, "COMPLETE")} - {""})
+    s = settings()
+    creds = read_env(APPLIANCE_LOGIN_FILE)
+    version = pcs[0]["version"]
+    return {"ok": True, "endpoint": conn["host"], "port": conn["port"],
+            "user": str(dig(user, "status.name", "spec.name", "metadata.name") or conn["username"]),
+            "version": version, "version_note": pc_version_note(version), "proven": PC_PROVEN,
+            "clusters": sorted(clusters, key=lambda c: c["name"].lower()),
+            "subnets": sorted(subnets, key=lambda x: x["name"].lower()),
+            "containers": sorted(containers, key=lambda x: x["name"].lower()),
+            "iso_images": images, "appliance_isos": appliance_isos(), "notes": notes,
+            "image_admin": creds.get("APPLIANCE_LOGIN_USER", ""),
+            "environment": s.get("BENCHMARKLE_ENV", ""), "saved": nutanix_saved(s)}
+
+
+def nutanix_saved(s):
+    try:
+        isos = json.loads(s.get("NUTANIX_ISO_CHOICES") or "{}")
+    except ValueError:
+        isos = {}
+    return {"endpoint": s.get("NUTANIX_ENDPOINT", ""), "port": s.get("NUTANIX_PORT", ""),
+            "insecure": s.get("NUTANIX_INSECURE", "true") == "true", "username": s.get("NUTANIX_USERNAME", ""),
+            "cluster": s.get("NUTANIX_CLUSTER", ""), "subnet": s.get("NUTANIX_SUBNET", ""),
+            "storage_container": s.get("NUTANIX_STORAGE_CONTAINER", ""), "isos": isos}
+
+
+def runner_local():
+    try:
+        out = subprocess.run([RUNNER_CMD, "status"], capture_output=True, timeout=30).stdout
+        return json.loads(out or b"{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def runner_github(s, token, name):
+    """The runner on GitHub (online/offline, busy), or None when it isn't registered or GitHub can't tell."""
+    code, body = github("GET", f"/repos/{s['BENCHMARKLE_REPO']}/actions/runners?per_page=100", token)
+    if code != 200 or not isinstance(body, dict):
+        return None
+    for r in body.get("runners") or []:
+        if r.get("name") == name:
+            return {"status": r.get("status"), "busy": bool(r.get("busy")),
+                    "labels": [label.get("name") for label in r.get("labels") or []]}
+    return {"status": "not registered", "busy": False, "labels": []}
+
+
+def nutanix_status(s, missing, avail):
+    checks = read_json_file(NUTANIX_CHECKS)
+    return {"available": avail["nutanix"][0], "unavailable_reason": avail["nutanix"][1],
+            "ready": not missing["nutanix"], "missing": missing["nutanix"],
+            "values": {k: v for k, v in missing["values"].items() if k.startswith("NUTANIX_") or k == "TF_STATE_DIR"},
+            "setup": job_status("nutanix-setup"), "remove": job_status("nutanix-remove"),
+            "checks": checks if isinstance(checks, list) else None, "saved": nutanix_saved(s)}
+
+
+def runner_status(s):
+    """The appliance's self-hosted runner (Setup > GitHub access): image, container, registration, and GitHub's view."""
+    slug = s.get("BENCHMARKLE_ENV", "")
+    local = runner_local()
+    meta = local.get("runner") or {}
+    gh_runner = None
+    if local.get("registered") and s.get("GITHUB_TOKEN"):
+        gh_runner = runner_github(s, s["GITHUB_TOKEN"], meta.get("name", ""))
+    return {"image": bool(local.get("image")), "container": local.get("container", "none"),
+            "registered": bool(local.get("registered")), "name": meta.get("name", "") or (f"go-euc-{slug}" if slug else ""),
+            "environment": meta.get("environment", ""), "label": f"benchmarkle-{meta.get('environment') or slug}",
+            "matches_environment": not meta or meta.get("environment") == slug,
+            "github": gh_runner, "state_folders": local.get("state_folders", 0),
+            "setup": job_status("runner-setup"), "remove": job_status("runner-remove")}
+
+
+def read_json_file(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def runner_token(s, token, kind):
+    """A short-lived runner registration or removal token (Administration: read and write)."""
+    code, body = github("POST", f"/repos/{s['BENCHMARKLE_REPO']}/actions/runners/{kind}-token", token)
+    if code == 403:
+        raise Fail("The GitHub token can't manage self-hosted runners: edit it and grant Administration (read and write).")
+    if code != 201 or not isinstance(body, dict) or not body.get("token"):
+        raise Fail(f"GitHub didn't issue a runner {kind} token (HTTP {code}).")
+    return body["token"]
+
+
+def nutanix_iso_values(data, isos):
+    """Setup.ps1's ISO values from the wizard's choices: the appliance's versioned URL, a Prism image name, or ''."""
+    chosen, values = {}, {}
+    for key, (slot, param) in NUTANIX_ISOS.items():
+        pick = (data.get("isos") or {}).get(key) or {}
+        kind = str(pick.get("kind", "none"))
+        if kind == "appliance":
+            iso = isos.get(slot) or {}
+            if not iso.get("present") or not iso.get("url"):
+                raise Fail(f"{iso.get('label') or slot} isn't on the appliance yet: add it under Installation ISOs, or pick another source.")
+            values[param] = iso["url"]
+        elif kind == "image":
+            name = str(pick.get("name", ""))
+            if not PRISM_NAME_RE.match(name):
+                raise Fail("Pick the Prism image for each ISO.")
+            values[param] = name
+        else:
+            kind, values[param] = "none", ""
+        chosen[key] = {"kind": kind, "name": str(pick.get("name", "")) if kind == "image" else ""}
+    if not values["VirtioIso"]:
+        raise Fail("The Nutanix VirtIO drivers are needed: Windows setup loads its disk and network drivers from them.")
+    if not (values["IsoWs2022"] or values["IsoWs2025"] or values["IsoWin11"]):
+        raise Fail("Pick at least one Windows ISO (Server 2022, Server 2025 or Windows 11).")
+    return values, chosen
+
+
+def runner_container_args(clone):
+    """docker run for a one-off container of the runner image: the clone read-only, the state folder, as the runner
+    user. Secrets are named only (-e NAME): their values come from the job's environment, never the command line."""
+    return ["docker", "run", "--rm", "--user", "1001", "-v", f"{clone}:/src:ro", "-v", f"{TF_STATE_DIR}:{TF_STATE_DIR}",
+            "-w", "/src", "-e", "GH_TOKEN", "-e", "GH_PROMPT_DISABLED=1", "-e", "NO_COLOR=1", "-e", "NUTANIX_PASSWORD",
+            "-e", "IMAGE_ADMIN_USERNAME", "-e", "IMAGE_ADMIN_PASSWORD", RUNNER_IMAGE,
+            "pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/nutanix/Setup.ps1"]
+
+
+def cmd_nutanix_setup(data):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    need_available(s, "nutanix")
+    if job_status("nutanix-setup")["state"] == "running" or job_status("nutanix-remove")["state"] == "running":
+        raise Fail("A Nutanix setup or removal is already running: follow it in Activity.")
+    conn = prism_conn(data)
+    cluster, subnet = str(data.get("cluster", "")), str(data.get("subnet", ""))
+    container = str(data.get("storage_container", ""))
+    if not PRISM_NAME_RE.match(cluster) or not PRISM_NAME_RE.match(subnet) or (container and not PRISM_NAME_RE.match(container)):
+        raise Fail("Pick the cluster, subnet and storage container.")
+    values, chosen = nutanix_iso_values(data, appliance_isos())
+    login = read_env(APPLIANCE_LOGIN_FILE)
+    admin_user, admin_password = login.get("APPLIANCE_LOGIN_USER", ""), login.get("APPLIANCE_LOGIN_PASSWORD", "")
+    if not admin_user or not admin_password:
+        raise Fail("The appliance's login (the images' failsafe admin) can't be read from its credentials file.")
+    need_tools("docker", "gh")
+    clone = fresh_clone(s, "nutanix")
+    if not os.path.exists(os.path.join(clone, "scripts", "nutanix", "Setup.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/nutanix/Setup.ps1 yet.")
+    args = ["-Name", name, "-Repo", repo, "-NonInteractive", "-Json", "-Endpoint", conn["host"], "-Port", str(conn["port"]),
+            "-Insecure", "true" if conn["insecure"] else "false", "-Username", conn["username"], "-Cluster", cluster,
+            "-Subnet", subnet, "-StorageContainer", container, "-StateDir", TF_STATE_DIR]
+    for param, value in values.items():
+        args += [f"-{param}", value]
+    checks = shlex.quote(NUTANIX_CHECKS)
+    script = "\n".join([
+        f"rm -f {checks}",
+        "echo '==> Runner image (built once, a few minutes)'",
+        f"{RUNNER_CMD} image || exit 1",
+        "echo '==> scripts/nutanix/Setup.ps1: checks Prism Central, the ISOs and the runner tools; writes GitHub only when all pass'",
+        f"{shlex.join(runner_container_args(clone) + args)} >{checks}",
+        "rc=$?",
+        "if [ $rc -ne 0 ]; then echo \"Setup.ps1 stopped (exit code $rc): nothing was written to GitHub. See the checks in the wizard.\"; exit $rc; fi",
+        "echo '==> Done: Nutanix CE is set up for this environment.'",
+    ])
+    env = {"GH_TOKEN": token, "NUTANIX_PASSWORD": conn["password"], "IMAGE_ADMIN_USERNAME": admin_user,
+           "IMAGE_ADMIN_PASSWORD": admin_password}
+    start_job("nutanix-setup", ["/bin/bash", "-c", script], env, cwd=clone)
+    save_settings(NUTANIX_ENDPOINT=conn["host"], NUTANIX_PORT=str(conn["port"]),
+                  NUTANIX_INSECURE="true" if conn["insecure"] else "false", NUTANIX_USERNAME=conn["username"],
+                  NUTANIX_CLUSTER=cluster, NUTANIX_SUBNET=subnet, NUTANIX_STORAGE_CONTAINER=container or None,
+                  NUTANIX_ISO_CHOICES=json.dumps(chosen, separators=(",", ":")))
+    return {"ok": True, "message": f"Checking Prism Central and writing environment '{slug}': follow it in Activity "
+                                   "(the first time builds the runner image, a few minutes)."}
+
+
+def cmd_nutanix_remove(_):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    if any(job_status(j)["state"] == "running" for j in ("nutanix-setup", "nutanix-remove")):
+        raise Fail("A Nutanix setup or removal is already running: follow it in Activity.")
+    need_tools("docker", "gh")
+    clone = fresh_clone(s, "nutanix")
+    if not os.path.exists(os.path.join(clone, "scripts", "nutanix", "Setup.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/nutanix/Setup.ps1 to remove the settings with.")
+    script = "\n".join([
+        f"{RUNNER_CMD} image || exit 1",
+        "echo '==> scripts/nutanix/Setup.ps1 -Teardown: removes the Nutanix settings of the environment'",
+        shlex.join(runner_container_args(clone) + ["-Name", name, "-Repo", repo, "-Teardown", "-NonInteractive"]) + " || exit 1",
+        f"rm -f {shlex.quote(NUTANIX_CHECKS)}",
+    ])
+    env = {"GH_TOKEN": token, "NUTANIX_PASSWORD": "", "IMAGE_ADMIN_USERNAME": "", "IMAGE_ADMIN_PASSWORD": ""}
+    start_job("nutanix-remove", ["/bin/bash", "-c", script], env, cwd=clone)
+    return {"ok": True, "message": f"Removing the Nutanix settings of '{slug}': follow it in Activity. The runner, images, "
+                                   "VMs and Terraform state are left alone."}
+
+
+def cmd_runner_setup(_):
+    """Build the runner image (once) and register the runner for the person's environment, then start it."""
+    s = settings()
+    token, repo, slug = need_token(s), s["BENCHMARKLE_REPO"], need_environment(s)
+    if any(job_status(j)["state"] == "running" for j in ("runner-setup", "runner-remove")):
+        raise Fail("The runner is already being set up or removed: follow it in Activity.")
+    need_tools("docker")
+    reg = runner_token(s, token, "registration")
+    script = "\n".join([
+        "echo '==> Runner image (built once, a few minutes)'",
+        f"{RUNNER_CMD} image || exit 1",
+        f"echo '==> Registering go-euc-{slug} with {repo} (labels self-hosted, benchmarkle, benchmarkle-{slug})'",
+        f"printf '%s\\n' \"$RUNNER_TOKEN\" | {RUNNER_CMD} register {shlex.quote(repo)} {shlex.quote(slug)} || exit 1",
+        "echo '==> The runner is running; GitHub shows it online within a minute.'",
+    ])
+    start_job("runner-setup", ["/bin/bash", "-c", script], {"RUNNER_TOKEN": reg})
+    return {"ok": True, "message": f"Setting up the runner go-euc-{slug}: follow it in Activity (the first time builds the "
+                                   "runner image, a few minutes)."}
+
+
+def cmd_runner_remove(_):
+    s = settings()
+    token = need_token(s)
+    if any(job_status(j)["state"] == "running" for j in ("runner-setup", "runner-remove")):
+        raise Fail("The runner is already being set up or removed: follow it in Activity.")
+    local = runner_local()
+    if not local.get("registered") and local.get("container", "none") == "none":
+        raise Fail("There's no runner on this appliance.")
+    remove_token = runner_token(s, token, "remove") if local.get("registered") else ""
+    script = "\n".join(["echo '==> Stopping and unregistering the runner'",
+                         f"printf '%s\\n' \"$RUNNER_TOKEN\" | {RUNNER_CMD} unregister"])
+    start_job("runner-remove", ["/bin/bash", "-c", script], {"RUNNER_TOKEN": remove_token})
+    return {"ok": True, "message": "Removing the runner: follow it in Activity. Its Terraform state folder is kept."}
 
 
 def is_research_path(path):
@@ -2456,6 +2890,8 @@ COMMANDS = {
     "aws-regions": cmd_aws_regions, "aws-setup": cmd_aws_setup,
     "gcp-login": cmd_gcp_login, "gcp-login-code": cmd_gcp_login_code, "gcp-cancel": cmd_gcp_cancel,
     "gcp-regions": cmd_gcp_regions, "gcp-billing": cmd_gcp_billing, "gcp-setup": cmd_gcp_setup,
+    "nutanix-discover": cmd_nutanix_discover, "nutanix-setup": cmd_nutanix_setup, "nutanix-remove": cmd_nutanix_remove,
+    "runner-setup": cmd_runner_setup, "runner-remove": cmd_runner_remove,
 }
 
 

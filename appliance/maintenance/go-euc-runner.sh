@@ -3,6 +3,7 @@
 # builds, scenarios, cleanup and the janitor sweep) in a container.
 #
 #   go-euc-runner.sh build                         build the runner image (tools only) from /opt/go-euc-installer/runner
+#   go-euc-runner.sh image                         create the state folders and build the image if it isn't there yet
 #   go-euc-runner.sh register <owner/repo> <env>   register the runner (labels benchmarkle, benchmarkle-<env>) and
 #                                                  start it; the registration token arrives on stdin, never as an argument
 #   go-euc-runner.sh unregister                    stop the runner and remove it from GitHub; the removal token arrives
@@ -37,7 +38,11 @@ die() { echo "[runner] $*" >&2; exit 1; }
 log() { echo "[runner] $*" >&2; }
 
 image_exists() { docker image inspect "${IMAGE}" >/dev/null 2>&1; }
-container_state() { docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo none; }
+container_state() {
+  local state
+  state="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null)" || state=""
+  echo "${state:-none}"
+}
 
 prepare_dirs() {
   install -d -m 0750 -o "${RUNNER_UID}" -g "${RUNNER_UID}" "${DATA}"
@@ -143,11 +148,12 @@ cmd_status() {
 
 case "${1:-}" in
   build) cmd_build ;;
+  image) prepare_dirs; image_exists || cmd_build ;;
   register) shift; cmd_register "$@" ;;
   unregister) cmd_unregister ;;
   start) cmd_start ;;
   stop) cmd_stop ;;
   restart) cmd_stop; cmd_start ;;
   status) cmd_status ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac

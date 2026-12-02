@@ -210,6 +210,9 @@ Things to know before forwarding:
 | `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
 | `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
+| Prism Central | 9440 | On-Prem Providers → Nutanix CE: the wizard's look-ups and `scripts/nutanix/Setup.ps1`; the runner's image builds, deploys and cleanup |
+| Research and Packer build VMs (on the Nutanix subnet) | 5985, 3389 | the self-hosted runner: WinRM and the OBUX RDP session |
+| `apt.releases.hashicorp.com`, `releases.hashicorp.com`, `registry.terraform.io`, `galaxy.ansible.com`, `objects.githubusercontent.com` | 443 | the runner image (built once) and the runner's jobs: Terraform providers, Packer plugins, Ansible collections |
 | Old appliance | 8086 (+ its web port for `config.txt` and Grafana) | `go-euc-migrate` |
 
 ## On disk
@@ -222,4 +225,7 @@ Things to know before forwarding:
 | `/opt/influx-grafana/run/api.sock` | API backend socket (shared with nginx) |
 | `/opt/influx-grafana/collectors/` | Rendered collector configs (no secrets) |
 | `/opt/influx-grafana/credentials.env`, `install-summary.txt` | Credentials (root-only) |
+| `/var/lib/go-euc/runner/` | The self-hosted runner's agent, registration and work folder (`/runner` in the `go-euc-runner` container) |
+| `/var/lib/go-euc/tfstate/` | Terraform state of every Nutanix scenario (`TF_STATE_DIR`); a leftover folder means VMs may still exist |
+| `/var/lib/go-euc/iso/`, `/var/lib/go-euc/iso-work/` | Installation ISOs (served on 8090) and their partial downloads, logs and caches (root-only) |
 | `/etc/go-euc/` | `config.env` (wizard answers, web ports, public host name), collector settings, break-glass account, dashboard URL |
