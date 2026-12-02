@@ -68,12 +68,13 @@ install_agent() {
     digest="$(jq -r .body <<<"${release}" | sed -n 's/.*<!-- BEGIN SHA linux-x64 -->\([0-9a-f]\{64\}\)<!-- END SHA linux-x64 -->.*/\1/p' | head -n1)"
   fi
   [[ -n "${digest}" ]] || die "no SHA-256 published for ${url}"
+  # Cleaned up explicitly: a RETURN trap would stay set and fire again on later returns, where tmp is gone (set -u)
   tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp}"' RETURN
   log "downloading $(basename "${url}")"
-  curl -fsSL --retry 3 -o "${tmp}/runner.tar.gz" "${url}"
-  echo "${digest}  ${tmp}/runner.tar.gz" | sha256sum -c --quiet - || die "checksum mismatch for ${url}"
+  if ! curl -fsSL --retry 3 -o "${tmp}/runner.tar.gz" "${url}"; then rm -rf "${tmp}"; die "could not download ${url}"; fi
+  if ! echo "${digest}  ${tmp}/runner.tar.gz" | sha256sum -c --quiet -; then rm -rf "${tmp}"; die "checksum mismatch for ${url}"; fi
   tar -xzf "${tmp}/runner.tar.gz" -C "${DATA}"
+  rm -rf "${tmp}"
   chown -R "${RUNNER_UID}:${RUNNER_UID}" "${DATA}"
 }
 
