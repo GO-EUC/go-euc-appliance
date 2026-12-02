@@ -70,7 +70,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 url = f"http://{host}/{m['version']}/{slot}.iso"
                 rows.append(f"<li><a href=\"{html.escape(url)}\">{html.escape(url)}</a> &middot; {m['size'] / 1e9:.1f} GB"
                             f" &middot; SHA-256 <code>{html.escape(m['sha256'])}</code></li>")
-        listing = "".join(rows) or "<li>No ISOs yet: add them on the appliance's landing page (Setup &gt; On-prem providers).</li>"
+        listing = "".join(rows) or "<li>No ISOs yet: add them on the appliance's landing page (On-Prem Providers &gt; Installation ISOs).</li>"
         self.plain(200, f"<!DOCTYPE html><title>GO-EUC appliance ISOs</title><h1>GO-EUC appliance ISOs</h1><ul>{listing}</ul>", head)
 
     def serve(self, head):

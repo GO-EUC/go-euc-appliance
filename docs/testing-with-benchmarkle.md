@@ -2,9 +2,10 @@
 
 The landing page connects the appliance to [GO-EUC/benchmarkle](https://github.com/GO-EUC/benchmarkle), the GO-EUC research framework. benchmarkle deploys short-lived Windows VMs in **Azure**, on **AWS EC2** or on **Google Cloud** (Compute Engine), runs the OBUX benchmark on them, writes the results to InfluxDB and destroys the VMs again, all from GitHub Actions. One research runs in one cloud (`research.cloud` in the research file: `"aws"`, `"gcp"`, or left out for Azure).
 
-Two sections of the landing page do this:
+Three sections of the landing page do this:
 
-- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5), **Cloud providers** (6): sign in to Azure, AWS and/or Google Cloud and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you, and **On-prem providers** (7): the Windows installation ISOs and Nutanix VirtIO drivers that benchmarkle builds its Nutanix CE images from.
+- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5), **Cloud providers** (6): sign in to Azure, AWS and/or Google Cloud and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you.
+- **On-Prem Providers**: research on your own hypervisor. For now the installation ISOs (Windows and the Nutanix VirtIO drivers) that benchmarkle builds its Nutanix CE images from.
 - **Testing**: *Run a research* starts research runs, lists them and opens the Research Builder.
 
 The results show up in the appliance's Grafana dashboards (Analyzing, Comparing New, Windows Process Test Runs).
@@ -96,11 +97,11 @@ The Google Cloud card is active once benchmarkle's configured branch (`main` by 
 
 The Google sign-in (gcloud's configuration and credentials) is stored on the appliance in `/var/lib/go-euc/gcloud` (`CLOUDSDK_CONFIG`), root-only. It isn't needed for the research runs themselves: those use the workload identity and the service account, with no keys.
 
-### 7 On-prem providers
+## On-Prem Providers
 
 benchmarkle can also run a research on your own Nutanix CE cluster (with Prism Central). There it builds the Windows images itself with Packer, from installation ISOs that **Prism Central downloads from this appliance**. The Nutanix setup itself follows in a later release; the ISOs can be prepared now.
 
-#### Installation ISOs
+### Installation ISOs
 
 Four ISOs, each stored under a fixed name:
 

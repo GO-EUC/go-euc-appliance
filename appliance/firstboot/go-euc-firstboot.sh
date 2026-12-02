@@ -994,7 +994,7 @@ server {
     proxy_set_header X-Forwarded-Proto https;
   }
 
-  # Windows ISO uploads (Setup > On-prem providers): the page sends 16 MB chunks, the rest of /api/ keeps 1 MB.
+  # ISO uploads (On-Prem Providers > Installation ISOs): the page sends 16 MB chunks, the rest of /api/ keeps 1 MB.
   location = /api/iso/upload {
     auth_basic "GO-EUC Appliance";
     auth_basic_user_file /etc/nginx/auth/htpasswd;
@@ -1282,6 +1282,7 @@ EOF
       <nav>
         <a href="#services">Services</a>
         <a href="#setup">Setup</a>
+        <a href="#onprem">On-Prem Providers</a>
         <a href="#testing">Testing</a>
         <a href="#collectors">Collectors</a>
         <a href="#telegraf">Telegraf</a>
@@ -1330,7 +1331,7 @@ EOF
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 to 6 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>; step 7 adds what research on your own hypervisor needs. Click a heading to fold a finished step.</p>
+      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 to 6 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Research on your own hypervisor is set up under <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
       <h3 class="subhead">Access</h3>
       <div class="grid wide">
       <div class="card step" id="hostnameCard">
@@ -1520,21 +1521,21 @@ EOF
         </div>
       </div>
 
-      <h3 class="subhead">On-prem providers</h3>
-      <div class="card step" id="onpremCard">
-        <h3><span class="step__no">7</span> On-prem providers <span id="onpremBadge" class="badge">checking...</span></h3>
-        <p>A research can also run on your own Nutanix CE cluster. benchmarkle builds the Windows images there itself, from installation ISOs and the Nutanix VirtIO drivers that Prism Central downloads from this appliance.</p>
-        <div class="panel" id="isoPanel">
-          <h4>Installation ISOs <span id="isoBadge" class="badge">checking...</span></h4>
-          <p>Use English (en-US) Windows media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key; or paste a link to an ISO, or upload one from this computer. They are stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code>, <code>windows_11.iso</code> and <code>nutanix_virtio.iso</code>, and the appliance checks the Windows ISOs' sources for newer files.</p>
-          <p class="hint">Served by the appliance's own ISO server at <a id="isoBase" href="#" target="_blank" rel="noopener">port 8090</a>: plain HTTP outside the web login (Prism Central can't log in), read-only, and only to local-network (private) addresses. Give Prism Central the versioned URL shown for each ISO: it changes with every update, so Prism downloads the new file instead of reusing the old one.</p>
-          <div class="hint warn" id="isoServerWarn" hidden></div>
-          <div id="isoList"></div>
-          <div class="iso-foot">
-            <span class="hint" id="isoInfo"></span>
-            <button id="isoCheckBtn" class="small" type="button">Check for updates</button>
-            <button id="isoUpdateAllBtn" class="small primary" type="button" hidden>Update all</button>
-          </div>
+    </section>
+
+    <section id="onprem">
+      <h2>On-Prem Providers</h2>
+      <p class="lead">A research can also run on your own hypervisor. On Nutanix CE (with Prism Central), <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> builds the Windows images itself, from installation ISOs and the Nutanix VirtIO drivers that Prism Central downloads from this appliance. Click a heading to fold a card.</p>
+      <div class="card step" id="isoCard">
+        <h3>Installation ISOs <span id="isoBadge" class="badge">checking...</span></h3>
+        <p>Use English (en-US) Windows media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key; or paste a link to an ISO, or upload one from this computer. They are stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code>, <code>windows_11.iso</code> and <code>nutanix_virtio.iso</code>, and the appliance checks the Windows ISOs' sources for newer files.</p>
+        <p class="hint">Served by the appliance's own ISO server at <a id="isoBase" href="#" target="_blank" rel="noopener">port 8090</a>: plain HTTP outside the web login (Prism Central can't log in), read-only, and only to local-network (private) addresses. Give Prism Central the versioned URL shown for each ISO: it changes with every update, so Prism downloads the new file instead of reusing the old one.</p>
+        <div class="hint warn" id="isoServerWarn" hidden></div>
+        <div id="isoList"></div>
+        <div class="iso-foot">
+          <span class="hint" id="isoInfo"></span>
+          <button id="isoCheckBtn" class="small" type="button">Check for updates</button>
+          <button id="isoUpdateAllBtn" class="small primary" type="button" hidden>Update all</button>
         </div>
       </div>
     </section>
@@ -2476,7 +2477,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     loadTesting();
 
     // Collapsible sections and Setup steps (state per id in localStorage, expanded by default).
-    // Setup > On-prem providers: Windows installation ISOs (go-euc-iso.py), served to Prism Central on port 8090.
+    // On-Prem Providers > Installation ISOs: Windows and Nutanix VirtIO ISOs (go-euc-iso.py), served to Prism Central on port 8090.
     const iso = { status: null, timer: null, entries: {}, uploads: {}, autoChecked: false };
     const fmtSize = (n) => (n === null || n === undefined) ? '?' : `${(n / 1e9).toFixed(1)} GB`;
     async function isoCall(path, body) {
@@ -2609,7 +2610,6 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       const ready = s.isos.filter((i) => i.present).length;
       const updates = s.isos.filter((i) => i.present && i.update && i.update.available);
       setBadge(document.getElementById('isoBadge'), updates.length ? `${updates.length} update${updates.length > 1 ? 's' : ''}` : `${ready} of ${s.isos.length} added`, ready && !updates.length ? 'ok' : '');
-      setBadge(document.getElementById('onpremBadge'), `${ready} of ${s.isos.length} ISOs`, ready ? 'ok' : '');
       const base = document.getElementById('isoBase');
       base.href = s.server.base_url + '/'; base.textContent = s.server.base_url + '/';
       needsHint('isoServerWarn', s.server.running ? '' : 'The ISO server (go-euc-iso-server) is not running, so Prism Central cannot download the ISOs: run Maintenance > Run Full Appliance Update, or restart the appliance.');
@@ -2623,7 +2623,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       clearTimeout(iso.timer);
       let s;
       try { s = await (await fetch('/api/iso/status', { cache: 'no-store' })).json(); } catch (err) { s = null; }
-      if (!s || !s.ok) { setBadge(document.getElementById('isoBadge'), 'unavailable', 'err'); setBadge(document.getElementById('onpremBadge'), 'unavailable', 'err'); return; }
+      if (!s || !s.ok) { setBadge(document.getElementById('isoBadge'), 'unavailable', 'err'); return; }
       renderIso(s);
       if (s.isos.some((i) => i.job.state === 'running')) iso.timer = setTimeout(loadIso, 3000);
       // Once a day, ask the sources of the downloaded ISOs whether a newer file exists (HEAD requests only).
