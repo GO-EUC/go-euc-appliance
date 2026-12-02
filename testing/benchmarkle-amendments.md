@@ -59,5 +59,13 @@ being added twice, or *DriverPackage* / *PnP* errors, confirm the cause.
 fallback the template intends). That is a variable change only, but whether such a 1.2.x ISO still exists for
 download, and whether Server 2025 runs well on the 2022 drivers, is not checked.
 
+**Outcome of that run:** cancelled at 11:12 UTC while the image job waited for WinRM (cleanup job: success; no
+research VM was deployed). The cancel left the powered-off build VM `go-packer-windows-server-2025` and its
+answer-file image `packer2014363936.iso` in Prism Central: benchmarkle's own open point (*a build VM left by an
+aborted image build is not swept by the janitor*). Delete both in Prism Central before the next build. The ISO images
+Prism Central created from the appliance (`windows_server_2025.iso`, `nutanix_virtio.iso`) can stay: the Packer plugin
+reuses them while name and URL match. The build VM's disk may still hold Windows setup's logs
+(`$WINDOWS.~BT\Sources\Panther` on its system disk), which would also confirm the cause.
+
 **Appliance side:** nothing to change. The ISOs were served and downloaded by Prism Central as designed (versioned
 URLs on port 8090), the runner picked up the job, and `Setup.ps1`'s checks passed.
