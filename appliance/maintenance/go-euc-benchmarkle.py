@@ -1661,15 +1661,28 @@ def cmd_run_research(data):
     analyse = bool(data.get("analyse", True))
     if not validate_only:
         cloud = next((f.get("cloud", "azure") for f in files if f["config"] == config), "azure")
-        if cloud not in CLOUDS:
-            raise Fail(f"{config} has research.cloud '{cloud}': the appliance runs Azure and AWS research only.")
+        if cloud not in CLOUDS + ("nutanix",):
+            raise Fail(f"{config} has research.cloud '{cloud}': the appliance runs Azure, AWS, Google Cloud and Nutanix CE research.")
         missing = environment_missing(s, token, slug)
         if missing is None:
             raise Fail(f"could not read the variables and secrets of environment '{slug}' on GitHub.")
         if missing["environment"]:
             raise Fail(f"Environment '{slug}' lacks {', '.join(missing['environment'])}: "
                        "run Setup > GitHub access > Set up environment again. Validate only works without them.")
-        if missing[cloud]:
+        if cloud == "nutanix":
+            need_available(s, "nutanix")
+            if missing["nutanix"]:
+                raise Fail(f"{config} is a Nutanix CE research and environment '{slug}' has no Nutanix settings yet "
+                           f"({', '.join(missing['nutanix'])}): finish On-Prem Providers > Nutanix CE first. "
+                           "Validate only works without them.")
+            runner = runner_status(s)
+            if not runner["registered"] or not runner["matches_environment"]:
+                raise Fail(f"Nutanix CE research runs on this appliance's self-hosted runner: start it for '{slug}' under "
+                           "Setup > GitHub access > Self-hosted runner first. Validate only works without it.")
+            if not runner["github"] or runner["github"].get("status") != "online":
+                raise Fail(f"The self-hosted runner {runner['name']} is offline, so the research would wait in GitHub's "
+                           "queue: start it again under Setup > GitHub access > Self-hosted runner.")
+        elif missing[cloud]:
             how = ("sign in, pick the subscription, Run Setup.ps1" if cloud == "azure"
                    else "sign in, Run Setup.ps1")
             raise Fail(f"{config} is an {CLOUD_LABELS[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "

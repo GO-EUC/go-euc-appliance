@@ -2123,7 +2123,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         }, (res, payload) => payload.message || (res.ok ? done : 'The step returned an error.'), keepOpen);
       }
     };
-    const CLOUD_LABEL = { azure: 'Azure', aws: 'AWS', gcp: 'GCP' };
+    const CLOUD_LABEL = { azure: 'Azure', aws: 'AWS', gcp: 'GCP', nutanix: 'Nutanix' };
     const CLOUD_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' };
 
     // A background job (a sign-in, a Setup.ps1) followed in an Activity entry through the status polls.
@@ -2203,6 +2203,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       const c = s[cloud];
       if (!c) return [`This research's cloud (${cloud}) isn't supported here. Validate only works.`, false];
       if (c.available === false) return [`${c.unavailable_reason || 'This cloud is not in benchmarkle yet'}. Validate only works.`, false];
+      if (cloud === 'nutanix') {
+        // Nutanix CE: the environment's Nutanix settings, and this appliance's runner online for this environment
+        if (!c.ready) return [`Real runs of Nutanix research need On-Prem Providers > Nutanix CE first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
+        const r = s.runner || {};
+        if (!r.registered || !r.matches_environment) return ['Real Nutanix runs need this appliance\'s self-hosted runner: start it under Setup step 5. Validate only works now.', false];
+        if (!(r.github && r.github.status === 'online')) return ['The self-hosted runner is offline, so a Nutanix run would wait in GitHub\'s queue: start it again under Setup step 5. Validate only works now.', false];
+        return [`Your environment has everything a real Nutanix run needs; it runs on ${r.name}${r.github.busy ? ' (busy now: it queues behind the current job)' : ''}. A research's first run of an image builds it first (1 to 3 hours).`, true];
+      }
       if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need Cloud Providers > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
       return [`Your environment has everything a real ${CLOUD_LABEL[cloud]} run needs.`, true];
     }
