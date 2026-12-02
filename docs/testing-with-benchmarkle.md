@@ -4,7 +4,7 @@ The landing page connects the appliance to [GO-EUC/benchmarkle](https://github.c
 
 Two sections of the landing page do this:
 
-- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5), and **Cloud providers** (6): sign in to Azure, AWS and/or Google Cloud and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you.
+- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5), **Cloud providers** (6): sign in to Azure, AWS and/or Google Cloud and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you, and **On-prem providers** (7): the Windows installation ISOs that benchmarkle builds its Nutanix CE images from.
 - **Testing**: *Run a research* starts research runs, lists them and opens the Research Builder.
 
 The results show up in the appliance's Grafana dashboards (Analyzing, Comparing New, Windows Process Test Runs).
@@ -96,6 +96,37 @@ The Google Cloud card is active once benchmarkle's configured branch (`main` by 
 
 The Google sign-in (gcloud's configuration and credentials) is stored on the appliance in `/var/lib/go-euc/gcloud` (`CLOUDSDK_CONFIG`), root-only. It isn't needed for the research runs themselves: those use the workload identity and the service account, with no keys.
 
+### 7 On-prem providers
+
+benchmarkle can also run a research on your own Nutanix CE cluster (with Prism Central). There it builds the Windows images itself with Packer, from installation ISOs that **Prism Central downloads from this appliance**. The Nutanix setup itself follows in a later release; the ISOs can be prepared now.
+
+#### Windows installation ISOs
+
+Three ISOs, each stored under a fixed name:
+
+| ISO | File | benchmarkle setting |
+|---|---|---|
+| Windows Server 2022 | `windows_server_2022.iso` | `NUTANIX_ISO_WS2022` |
+| Windows Server 2025 | `windows_server_2025.iso` | `NUTANIX_ISO_WS2025` |
+| Windows 11 | `windows_11.iso` | `NUTANIX_ISO_WIN11` |
+
+For each one, choose how it gets onto the appliance:
+
+- **Download evaluation**: the appliance downloads Microsoft's English (en-US) evaluation ISO itself (Windows Server 180 days, Windows 11 Enterprise 90 days; no product key needed). The links come from [`appliance/iso/catalogue.json`](../appliance/iso/catalogue.json) on this repository's `main` branch (cached for 6 hours, with a built-in copy as fallback), so a new Windows release only needs that file changed, not a new appliance.
+- **Paste a link**: any http(s) link to an ISO; the appliance downloads it.
+- **Upload**: an ISO from your computer. It is sent in 16 MB pieces; if the upload stops (connection lost, page closed), choose the same file again and it carries on where it stopped.
+
+A download or upload runs in the background and shows in Activity. The appliance checks that the file is an ISO image, computes its SHA-256 (shown under the ISO, to compare with the publisher's), and only then replaces the previous file: the old one stays in use until the new one is complete. An interrupted download resumes when you press the button again. Each ISO is 5 to 8 GB; the page shows the free disk space, and the appliance's disk grows by itself when you enlarge the virtual disk.
+
+**Updates.** Once a day, when the page is opened, the appliance asks the source of every downloaded ISO whether a newer file exists (a HEAD request; nothing is downloaded). *Check for updates* does the same on demand. An ISO from Microsoft gets an update when Microsoft refreshes the file behind its link or when `catalogue.json` points at a newer release; one from a pasted link when the file at that link changes. *Update* (or *Update all*) downloads the new file. Uploaded ISOs can't be checked: upload the newer one.
+
+**The ISO server.** Prism Central can't log in to the appliance, so the ISOs are served by a separate, read-only web server (`go-euc-iso-server`), **not through nginx and its login**: plain HTTP on **port 8090**, and only to private (local-network) addresses; anything else gets *403*. Each ISO has two URLs:
+
+- `http://<appliance>:8090/<version>/windows_11.iso`: the one to give benchmarkle and Prism Central. `<version>` is the start of the file's SHA-256. Prism Central names a downloaded image after the file (`windows_11.iso`) and reuses it as long as the URL is the same, so the new URL after an update makes it fetch the new file. The old version's URL stops working.
+- `http://<appliance>:8090/windows_11.iso`: always the current file, for people and other tools.
+
+`http://<appliance>:8090/` lists them. The ISOs are kept in `/var/lib/go-euc/iso` and aren't part of appliance backups (download them again after a restore).
+
 ## Testing: run a research
 
 The *Run a research* card links to benchmarkle's guides for writing your own research file: the [documentation index](https://github.com/GO-EUC/benchmarkle/blob/main/docs/README.md), [Designing a research](https://github.com/GO-EUC/benchmarkle/blob/main/docs/designing-a-research.md), the test scenario catalogues for [Azure](https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/test-scenario-catalogue.md), [AWS](https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/test-scenario-catalogue.md) and Google Cloud (`docs/gcp/test-scenario-catalogue.md`, once merged) (an example of every test type) and [Framework limits](https://github.com/GO-EUC/benchmarkle/blob/main/docs/framework-limits.md). A new research file goes in the repository's `research/` folder; once it's on the branch the appliance uses (`main` by default) it appears in the list, with its cloud.
@@ -154,6 +185,15 @@ echo '{"code": "<code from the browser>"}' | sudo go-euc-benchmarkle gcp-login-c
 
 Commands that take no input still read standard input: over a non-interactive SSH session, give them `</dev/null`.
 
+The ISOs of step 7 work the same way with `go-euc-iso`:
+
+```bash
+sudo go-euc-iso status </dev/null
+echo '{"slot": "windows_server_2025"}' | sudo go-euc-iso download          # Microsoft's evaluation ISO
+echo '{"slot": "windows_11", "url": "https://.../file.iso"}' | sudo go-euc-iso download
+sudo go-euc-iso check-updates </dev/null
+```
+
 `sudo go-euc-benchmarkle --help` lists the commands. To use another branch of benchmarkle (for example to try a change before it's merged), add `BENCHMARKLE_REF=<branch>` to `/etc/go-euc/benchmarkle.env`.
 
 ## Troubleshooting
@@ -172,4 +212,7 @@ Commands that take no input still read standard input: over a non-interactive SS
 | The Google Cloud card says *not in benchmarkle yet* | benchmarkle's configured branch has no `research/config.gcp.schema.json` yet. Nothing to do on the appliance: the card turns on once it's merged. |
 | AWS badge falls back to *not signed in* | The `aws login` session has expired: sign in again. The research runs don't depend on it. |
 | Research fails writing to InfluxDB | From outside your network, `https://<public-name>/influx/health` must answer with a valid certificate. Check the environment's `INFLUX_URL`. |
+| An ISO download stops with "curl exit code" | The connection dropped or the source stalled. Press the button again: it resumes where it stopped. |
+| "Not enough free disk space" for an ISO | Delete an ISO you don't use, or enlarge the appliance's virtual disk (the file system grows by itself at the next boot). |
+| Prism Central can't download an ISO | It must reach `http://<appliance>:8090/` from a private address (firewall, routing). Use the versioned URL from the page: an old version's URL answers 404 after an update. |
 | Data lands in another InfluxDB | `BENCHMARKLE_REF` points at a branch that doesn't read `INFLUX_URL` (see the note under step 5). |

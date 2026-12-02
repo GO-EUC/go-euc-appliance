@@ -60,6 +60,7 @@ flowchart LR
 - **One way in:** nginx is the only container published on ports 80, 443 and 8086 (8080, 4443 and 8086 with the alternative ports). It terminates TLS (self-signed or Let's Encrypt) and routes requests to the containers on the internal Docker network.
 - **Not reachable from outside:** InfluxDB and GO-EUC Web aren't published on the host. Grafana listens on `127.0.0.1:3000` only. The landing page's API backend runs on the host, and nginx reaches it through a Unix socket (`/opt/influx-grafana/run/api.sock`), so it never listens on the network.
 - **Portainer** is the exception: it's also published directly on 9443, its own HTTPS port.
+- **The ISO server** (`go-euc-iso-server`, a host service) serves the Windows installation ISOs on 8090 outside nginx, because Prism Central downloads them and can't log in. It is read-only, serves only the three ISOs, answers only private (local-network) addresses and runs as an unprivileged, sandboxed systemd user. See [Testing with benchmarkle](testing-with-benchmarkle.md#7-on-prem-providers).
 
 ## Ports
 
@@ -70,6 +71,7 @@ flowchart LR
 | 443 (alternative: 4443) | nginx | Landing page, Grafana, Portainer, GO-EUC Web, InfluxDB API (`/influx` and `/api/v2`), API backend | browsers; Telegraf clients; Proxmox Metric Server; test tooling |
 | 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | admins; tools that want InfluxDB at the root of a host:port |
 | 9443 | Portainer | Portainer direct (HTTPS) | admins (optional) |
+| 8090 | host (`go-euc-iso-server`) | Windows installation ISOs, plain HTTP, read-only, private addresses only | Prism Central (Nutanix CE image builds) |
 | 3000 | `127.0.0.1` only | Grafana (local health checks) | the appliance itself |
 | 18080 | `127.0.0.1` only | API backend (local use, e.g. `curl http://127.0.0.1:18080/config.txt`) | the appliance itself |
 

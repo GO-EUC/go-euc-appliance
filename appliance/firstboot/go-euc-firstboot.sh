@@ -994,6 +994,18 @@ server {
     proxy_set_header X-Forwarded-Proto https;
   }
 
+  # Windows ISO uploads (Setup > On-prem providers): the page sends 16 MB chunks, the rest of /api/ keeps 1 MB.
+  location = /api/iso/upload {
+    auth_basic "GO-EUC Appliance";
+    auth_basic_user_file /etc/nginx/auth/htpasswd;
+    client_max_body_size 20m;
+    proxy_pass http://unix:/run/go-euc/api.sock:/api/iso/upload;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+
   location /api/ {
     auth_basic "GO-EUC Appliance";
     auth_basic_user_file /etc/nginx/auth/htpasswd;
@@ -1193,6 +1205,21 @@ EOF
     .billing-help { margin-top: 12px; }
     .doc-links { margin-top: 0; }
     .billing-help summary { font-size: 14px; }
+    .iso { border-top: 1px solid var(--line); padding: 14px 0; }
+    .iso:first-child { border-top: none; }
+    .iso__head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .iso__head strong { font-size: 15px; }
+    .iso .hint { margin-top: 6px; }
+    .iso__url { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
+    .iso__url code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .iso__actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .iso__link { display: flex; gap: 8px; margin-top: 10px; }
+    .iso__link[hidden] { display: none; }
+    .iso__sha { word-break: break-all; }
+    .iso__link input[type=text] { padding: 8px 12px; font-size: 13px; }
+    .iso progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+    .iso-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px; }
+    .iso-foot .hint { flex: 1; margin: 0; }
     .billing-help ol { padding-left: 20px; margin: 8px 0 0; }
     .billing-help li { margin-bottom: 6px; }
     #activityLog { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; overflow-y: auto; min-height: 0; max-height: 75vh; }
@@ -1303,7 +1330,7 @@ EOF
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 to 6 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Click a heading to fold a finished step.</p>
+      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 to 6 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>; step 7 adds what research on your own hypervisor needs. Click a heading to fold a finished step.</p>
       <h3 class="subhead">Access</h3>
       <div class="grid wide">
       <div class="card step" id="hostnameCard">
@@ -1490,6 +1517,24 @@ EOF
           </fieldset>
           <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity. The Google Cloud sign-in stays root-only on the appliance.</p>
         </div>
+        </div>
+      </div>
+
+      <h3 class="subhead">On-prem providers</h3>
+      <div class="card step" id="onpremCard">
+        <h3><span class="step__no">7</span> On-prem providers <span id="onpremBadge" class="badge">checking...</span></h3>
+        <p>A research can also run on your own Nutanix CE cluster. benchmarkle builds the Windows images there itself, from installation ISOs that Prism Central downloads from this appliance.</p>
+        <div class="panel" id="isoPanel">
+          <h4>Windows installation ISOs <span id="isoBadge" class="badge">checking...</span></h4>
+          <p>Use English (en-US) media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key; or paste a link to an ISO, or upload one from this computer. Each is stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code> or <code>windows_11.iso</code>, and the appliance checks its source for newer files.</p>
+          <p class="hint">Served by the appliance's own ISO server at <a id="isoBase" href="#" target="_blank" rel="noopener">port 8090</a>: plain HTTP outside the web login (Prism Central can't log in), read-only, and only to local-network (private) addresses. Give Prism Central the versioned URL shown for each ISO: it changes with every update, so Prism downloads the new file instead of reusing the old one.</p>
+          <div class="hint warn" id="isoServerWarn" hidden></div>
+          <div id="isoList"></div>
+          <div class="iso-foot">
+            <span class="hint" id="isoInfo"></span>
+            <button id="isoCheckBtn" class="small" type="button">Check for updates</button>
+            <button id="isoUpdateAllBtn" class="small primary" type="button" hidden>Update all</button>
+          </div>
         </div>
       </div>
     </section>
@@ -2431,6 +2476,225 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     loadTesting();
 
     // Collapsible sections and Setup steps (state per id in localStorage, expanded by default).
+    // Setup > On-prem providers: Windows installation ISOs (go-euc-iso.py), served to Prism Central on port 8090.
+    const iso = { status: null, timer: null, entries: {}, uploads: {}, autoChecked: false };
+    const fmtSize = (n) => (n === null || n === undefined) ? '?' : `${(n / 1e9).toFixed(1)} GB`;
+    async function isoCall(path, body) {
+      const r = await fetch('/api/iso/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+      return r.json();
+    }
+    function isoPct(j) { return j && j.total ? Math.min(100, Math.floor(100 * (j.done || 0) / j.total)) : null; }
+    function isoJobText(i) {
+      const j = i.job, p = isoPct(j);
+      if (j.phase === 'checking') return 'Checking the file...';
+      if (j.phase === 'hashing') return `Computing SHA-256: ${p === null ? '' : p + '%'}`;
+      const verb = j.phase === 'uploading' ? (iso.uploads[i.slot] ? 'Uploading' : 'Upload paused') : 'Downloading';
+      return `${verb}: ${p === null ? fmtSize(j.done) : `${p}% (${fmtSize(j.done)} of ${fmtSize(j.total)})`}`;
+    }
+    // A background download or check gets one Activity entry per ISO while it runs.
+    function isoFollow(i) {
+      const j = i.job;
+      let e = iso.entries[i.slot];
+      if (j.state === 'running' && (!e || !e.running)) e = iso.entries[i.slot] = act.add(`${i.label} ISO`, true);
+      if (!e || !e.running) return;
+      if (j.state === 'running') {
+        e.status(isoJobText(i)).output(j.log || '');
+        const p = isoPct(j);
+        if (p !== null) e.progress(p / 100);
+      } else if (j.state === 'succeeded' || j.state === 'failed') {
+        e.output(j.log || '');
+        e.finish(j.state === 'succeeded', j.state === 'succeeded' ? `${i.label}: published as ${i.file}.`
+          : `${i.label}: ${lastLine(j.log).replace(/^\[iso\] (ERROR: )?/, '') || 'failed.'}`);
+      } else if (j.state === 'none' && !iso.uploads[i.slot]) {
+        e.finish(false, `${i.label}: stopped.`);
+      }
+    }
+    function isoBtn(text, onClick, cls, title) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'small' + (cls ? ' ' + cls : ''); b.textContent = text;
+      if (title) b.title = title;
+      b.addEventListener('click', onClick);
+      return b;
+    }
+    function isoHint(text, warn) { const p = document.createElement('p'); p.className = 'hint' + (warn ? ' warn' : ''); p.textContent = text; return p; }
+    const ISO_SOURCE = { microsoft: 'from Microsoft', url: 'from a link', upload: 'uploaded' };
+    function renderIso(s) {
+      iso.status = s;
+      // Keep an open link box (and what's typed in it) when the list is redrawn during a download.
+      const typed = {};
+      document.querySelectorAll('#isoList .iso').forEach((r) => {
+        const box = r.querySelector('.iso__link');
+        if (box && !box.hidden) typed[r.dataset.slot] = { value: box.querySelector('input').value, focus: box.contains(document.activeElement) };
+      });
+      const rows = s.isos.map((i) => {
+        const row = document.createElement('div');
+        row.className = 'iso';
+        row.dataset.slot = i.slot;
+        const busy = i.job.state === 'running' || i.job.state === 'uploading';
+        const upd = i.present && i.update && i.update.available;
+        const head = document.createElement('div'); head.className = 'iso__head';
+        const name = document.createElement('strong'); name.textContent = i.label;
+        const badge = document.createElement('span'); badge.className = 'badge';
+        setBadge(badge, busy ? isoJobText(i).split(':')[0].toLowerCase() : upd ? 'update available' : i.present ? 'ready' : 'not added', i.present && !busy && !upd ? 'ok' : '');
+        head.append(name, badge);
+        row.append(head);
+        if (i.present) {
+          const when = (i.updated || '').slice(0, 10);
+          row.append(isoHint(`${i.file} · ${fmtSize(i.size)} · ${i.release || i.original_name || ''} · ${ISO_SOURCE[i.source] || ''}${when ? ' on ' + when : ''}`));
+          const urlRow = document.createElement('div'); urlRow.className = 'iso__url';
+          const code = document.createElement('code'); code.textContent = i.url; code.title = `SHA-256 ${i.sha256}`;
+          urlRow.append(code, isoBtn('Copy URL', async (ev) => {
+            try { await navigator.clipboard.writeText(i.url); ev.target.textContent = 'Copied'; } catch (err) { ev.target.textContent = 'Select and copy'; }
+            setTimeout(() => { ev.target.textContent = 'Copy URL'; }, 2000);
+          }));
+          row.append(urlRow);
+          const sha = isoHint(`SHA-256 ${i.sha256}`); sha.classList.add('iso__sha');
+          row.append(sha);
+          if (upd) row.append(isoHint(`Update available: ${i.update.detail}${i.update.size ? ` (${fmtSize(i.update.size)})` : ''}. The current file stays in use until the new one is downloaded and checked.`, true));
+          else if (i.update && i.update.error) row.append(isoHint(`Couldn't check for updates: ${i.update.error}`, true));
+        } else if (!busy) {
+          row.append(isoHint(i.evaluation ? `Not added yet. Microsoft's evaluation: ${i.evaluation.release}.` : 'Not added yet.'));
+        }
+        if (busy) {
+          const bar = document.createElement('progress'); bar.max = 100;
+          const p = isoPct(i.job);
+          if (p !== null) bar.value = p;
+          row.append(bar, isoHint(isoJobText(i) + (i.job.state === 'uploading' && !iso.uploads[i.slot] ? '. Choose the same file with Upload to resume.' : '')));
+        }
+        const actions = document.createElement('div'); actions.className = 'iso__actions';
+        const link = document.createElement('div'); link.className = 'iso__link'; link.hidden = true;
+        const linkInput = document.createElement('input'); linkInput.type = 'text'; linkInput.placeholder = 'https://.../file.iso';
+        link.append(linkInput, isoBtn('Download', () => isoDownload(i, linkInput.value.trim()), 'primary'));
+        const file = document.createElement('input'); file.type = 'file'; file.accept = '.iso'; file.hidden = true;
+        file.addEventListener('change', () => { if (file.files[0]) isoUpload(i, file.files[0]); });
+        if (busy && !(i.job.state === 'uploading' && !iso.uploads[i.slot])) {
+          actions.append(isoBtn('Cancel', () => isoCancel(i)));
+        } else {
+          if (upd) actions.append(isoBtn('Update', () => isoDownload(i, i.source === 'url' ? i.source_url : ''), 'primary'));
+          if (i.evaluation && !(i.present && i.source === 'microsoft')) {
+            actions.append(isoBtn('Download evaluation', () => isoDownload(i, ''), upd || i.present ? '' : 'primary', `${i.evaluation.release}, from Microsoft`));
+          }
+          actions.append(isoBtn('Paste a link', () => { link.hidden = !link.hidden; if (!link.hidden) linkInput.focus(); }));
+          actions.append(isoBtn(i.job.state === 'uploading' ? 'Resume upload' : 'Upload', () => file.click()));
+          if (i.job.state === 'uploading') actions.append(isoBtn('Cancel upload', () => isoCancel(i)));
+          if (i.present) actions.append(isoBtn('Delete', () => isoDelete(i)));
+        }
+        row.append(actions, link, file);
+        if (typed[i.slot] && !link.querySelector('input').disabled) {
+          link.hidden = false; linkInput.value = typed[i.slot].value;
+          if (typed[i.slot].focus) setTimeout(() => linkInput.focus(), 0);
+        }
+        isoFollow(i);
+        return row;
+      });
+      document.getElementById('isoList').replaceChildren(...rows);
+      const ready = s.isos.filter((i) => i.present).length;
+      const updates = s.isos.filter((i) => i.present && i.update && i.update.available);
+      setBadge(document.getElementById('isoBadge'), updates.length ? `${updates.length} update${updates.length > 1 ? 's' : ''}` : `${ready} of 3 added`, ready && !updates.length ? 'ok' : '');
+      setBadge(document.getElementById('onpremBadge'), `${ready} of 3 ISOs`, ready ? 'ok' : '');
+      const base = document.getElementById('isoBase');
+      base.href = s.server.base_url + '/'; base.textContent = s.server.base_url + '/';
+      needsHint('isoServerWarn', s.server.running ? '' : 'The ISO server (go-euc-iso-server) is not running, so Prism Central cannot download the ISOs: run Maintenance > Run Full Appliance Update, or restart the appliance.');
+      document.getElementById('isoInfo').textContent = `Free disk: ${fmtSize(s.disk.free)} of ${fmtSize(s.disk.total)} (each ISO needs 5 to 8 GB). `
+        + (s.updates_checked ? `Updates checked ${new Date(s.updates_checked).toLocaleString()}.` : '');
+      const upAll = document.getElementById('isoUpdateAllBtn');
+      upAll.hidden = updates.length < 2;
+      upAll.onclick = () => updates.forEach((i) => isoDownload(i, i.source === 'url' ? i.source_url : ''));
+    }
+    async function loadIso() {
+      clearTimeout(iso.timer);
+      let s;
+      try { s = await (await fetch('/api/iso/status', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      if (!s || !s.ok) { setBadge(document.getElementById('isoBadge'), 'unavailable', 'err'); setBadge(document.getElementById('onpremBadge'), 'unavailable', 'err'); return; }
+      renderIso(s);
+      if (s.isos.some((i) => i.job.state === 'running')) iso.timer = setTimeout(loadIso, 3000);
+      // Once a day, ask the sources of the downloaded ISOs whether a newer file exists (HEAD requests only).
+      const stale = !s.updates_checked || Date.now() - new Date(s.updates_checked).getTime() > 86400000;
+      if (!iso.autoChecked && stale && s.isos.some((i) => i.present && i.source !== 'upload')) {
+        iso.autoChecked = true;
+        isoCall('check-updates').then((r) => { if (r.ok) renderIso(r); }).catch(() => {});
+      }
+    }
+    async function isoDownload(i, url) {
+      if (i.present && !confirm(`Replace ${i.file} with ${url ? 'the file at that link' : 'the latest Microsoft evaluation ISO'}? The current file stays in use until the new one is downloaded and checked.`)) return;
+      const r = await runAction(`Downloading the ${i.label} ISO...`, '/api/iso/download', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: i.slot, url })
+      }, (res, payload) => payload.message || 'Download returned an error.', true);
+      if (r && r.res.ok) iso.entries[i.slot] = r.entry;
+      loadIso();
+    }
+    async function isoCancel(i) {
+      if (iso.uploads[i.slot]) { iso.uploads[i.slot].cancel = true; return; }
+      await runAction(`Cancelling the ${i.label} ISO...`, '/api/iso/cancel', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: i.slot })
+      }, (res, payload) => payload.message || 'Cancel returned an error.');
+      loadIso();
+    }
+    async function isoDelete(i) {
+      if (!confirm(`Delete ${i.file}? Image builds that still point at its URL will fail until you add it again.`)) return;
+      await runAction(`Deleting the ${i.label} ISO...`, '/api/iso/delete', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: i.slot })
+      }, (res, payload) => payload.message || 'Delete returned an error.');
+      loadIso();
+    }
+    // Upload in chunks; every chunk says where it starts, so a dropped connection resumes where the file ends.
+    async function isoUpload(i, file) {
+      if (i.present && !confirm(`Replace ${i.file} with ${file.name}? The current file stays in use until the upload is checked.`)) return;
+      const entry = act.add(`Uploading ${file.name} as ${i.file}`);
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      let start;
+      try { start = await isoCall('upload-start', { slot: i.slot, name: file.name, size: file.size }); } catch (err) { start = { ok: false, message: String(err) }; }
+      if (!start.ok) { entry.finish(false, start.message || 'The upload could not start.'); return; }
+      const up = iso.uploads[i.slot] = { cancel: false };
+      let offset = start.offset;
+      const t0 = Date.now(), from = offset;
+      loadIso();
+      try {
+        while (offset < file.size) {
+          if (up.cancel) {
+            await isoCall('cancel', { slot: i.slot });
+            entry.finish(false, 'Upload cancelled; the partial file is removed.');
+            return;
+          }
+          let body = null;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              const res = await fetch(`/api/iso/upload?slot=${encodeURIComponent(i.slot)}&offset=${offset}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(offset, Math.min(offset + start.chunk, file.size))
+              });
+              body = await res.json();
+            } catch (err) { body = null; }
+            if (body && (body.ok || typeof body.offset === 'number')) break;
+            if (body && body.message && !body.ok) throw new Error(body.message);
+            if (attempt >= 5) throw new Error('the connection keeps failing');
+            entry.status(`Connection lost, retrying in ${3 * (attempt + 1)}s...`);
+            await sleep(3000 * (attempt + 1));
+          }
+          offset = body.offset;
+          const rate = (offset - from) / Math.max(1, (Date.now() - t0) / 1000);
+          entry.status(`${Math.floor(100 * offset / file.size)}% (${fmtSize(offset)} of ${fmtSize(file.size)}) at ${(rate / 1e6).toFixed(0)} MB/s`);
+          entry.progress(offset / file.size);
+        }
+      } catch (err) {
+        entry.finish(false, `Upload stopped: ${err.message || err}. Choose the same file again to resume.`);
+        return;
+      } finally {
+        delete iso.uploads[i.slot];
+        loadIso();
+      }
+      const done = await isoCall('upload-finish', { slot: i.slot });
+      if (!done.ok) { entry.finish(false, done.message || 'The upload could not be checked.'); return; }
+      entry.status(done.message);
+      iso.entries[i.slot] = entry;
+      loadIso();
+    }
+    document.getElementById('isoCheckBtn').addEventListener('click', async () => {
+      const r = await runAction('Checking the ISOs for updates...', '/api/iso/check-updates', null,
+        (res, payload) => payload.message || 'The check returned an error.');
+      if (r && r.payload && r.payload.ok) renderIso(r.payload); else loadIso();
+    });
+    loadIso();
+
     function makeFoldable(box, head) {
       if (!box || !head) return;
       const key = 'goeuc.fold.' + box.id;

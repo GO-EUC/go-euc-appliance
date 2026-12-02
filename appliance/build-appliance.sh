@@ -129,19 +129,25 @@ EOF" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-research-claude.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-runner.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/runner:/opt/go-euc-installer" \
+  --copy-in "${ROOT_DIR}/appliance/iso:/opt/go-euc-installer" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.service:/etc/systemd/system" \
   --run-command "ln -sf /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-change-ip" \
   --run-command "ln -sf /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-set-ports" \
   --run-command "ln -sf /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-set-hostname" \
   --run-command "ln -sf /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-benchmarkle" \
   --run-command "ln -sf /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-status" \
   --run-command "ln -sf /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-migrate" \
+  --run-command "ln -sf /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso" \
   --copy-in "${ROOT_DIR}/appliance/collectors:/opt/go-euc-installer" \
   --run-command "chmod 644 /opt/go-euc-installer/collectors/*.conf" \
-  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-console-wizard.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /opt/go-euc-installer/scripts/step1_install_base.sh /etc/profile.d/go-euc-login-hook.sh" \
+  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-console-wizard.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso-server.py /opt/go-euc-installer/scripts/step1_install_base.sh /etc/profile.d/go-euc-login-hook.sh" \
   --run-command "ln -sf /etc/systemd/system/go-euc-firstboot.service /etc/systemd/system/multi-user.target.wants/go-euc-firstboot.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-autogrow.service /etc/systemd/system/multi-user.target.wants/go-euc-autogrow.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-ensure-ssh.service /etc/systemd/system/multi-user.target.wants/go-euc-ensure-ssh.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-postsetup-cleanup.service /etc/systemd/system/multi-user.target.wants/go-euc-postsetup-cleanup.service" \
+  --run-command "ln -sf /etc/systemd/system/go-euc-iso-server.service /etc/systemd/system/multi-user.target.wants/go-euc-iso-server.service" \
   --run-command "cat >/etc/cloud/cloud.cfg.d/99-go-euc-growpart.cfg <<'EOF'
 growpart:
   mode: auto
