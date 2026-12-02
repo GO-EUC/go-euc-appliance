@@ -2522,7 +2522,10 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       iso.status = s;
       // Keep an open link box (and what's typed in it) when the list is redrawn during a download.
       const typed = {};
+      const helpOpen = {};
       document.querySelectorAll('#isoList .iso').forEach((r) => {
+        const help = r.querySelector('details');
+        if (help) helpOpen[r.dataset.slot] = help.open;
         const box = r.querySelector('.iso__link');
         if (box && !box.hidden) typed[r.dataset.slot] = { value: box.querySelector('input').value, focus: box.contains(document.activeElement) };
       });
@@ -2554,11 +2557,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           else if (i.updates && i.update && i.update.error) row.append(isoHint(`Couldn't check for updates: ${i.update.error}`, true));
         } else if (!busy) {
           row.append(isoHint(i.evaluation ? `Not added yet. Microsoft's evaluation: ${i.evaluation.release}.` : 'Not added yet.'));
-          if (i.hint) {
-            const h = isoHint(i.hint + ' ');
-            if (i.hint_link) h.append(link(i.hint_link, 'Nutanix portal: VirtIO downloads'));
-            row.append(h);
-          }
+          if (i.hint) row.append(isoHint(i.hint));
         }
         if (busy) {
           const bar = document.createElement('progress'); bar.max = 100;
@@ -2585,6 +2584,20 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           if (i.present) actions.append(isoBtn('Delete', () => isoDelete(i)));
         }
         row.append(actions, linkBox, file);
+        // Step-by-step help (the Nutanix VirtIO ISO): a small fold-out under the buttons
+        if (i.help) {
+          const help = document.createElement('details'); help.className = 'billing-help';
+          const sum = document.createElement('summary'); sum.textContent = i.help.summary;
+          const ol = document.createElement('ol'); ol.className = 'hint';
+          i.help.steps.forEach((text, n) => {
+            const li = document.createElement('li'); li.textContent = text;
+            if (n === 0 && i.help.link) li.append(' ', link(i.help.link, i.help.link_text || i.help.link));
+            ol.append(li);
+          });
+          help.append(sum, ol);
+          help.open = Boolean(helpOpen[i.slot]);
+          row.append(help);
+        }
         if (typed[i.slot]) {
           linkBox.hidden = false; linkInput.value = typed[i.slot].value;
           if (typed[i.slot].focus) setTimeout(() => linkInput.focus(), 0);

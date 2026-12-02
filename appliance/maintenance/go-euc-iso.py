@@ -66,11 +66,19 @@ SLOTS = {
     # ("Windows Server 2025\x64") and Nutanix-VirtIO*.msi, so the public Fedora virtio-win ISO is no substitute.
     "nutanix_virtio": {"label": "Nutanix VirtIO drivers", "variable": "NUTANIX_VIRTIO_ISO", "updates": False,
                        "size": (10 * MIB, 4 * GIB, "the Nutanix VirtIO ISO is well under 4 GB"),
-                       "hint": "Needs a free My Nutanix login, so the appliance can't fetch it by itself. Sign in to the "
-                               "Nutanix portal, open Downloads > AHV > VirtIO, copy the download link of the VirtIO ISO "
-                               "(1.2.x) and paste it here: the link is temporary, the appliance downloads it at once. "
-                               "Or download it and upload it here.",
-                       "hint_link": VIRTIO_PORTAL},
+                       "hint": "Needs a free My Nutanix login, so the appliance can't download it by itself.",
+                       "help": {"summary": "How to get the VirtIO ISO",
+                                "steps": ["Sign in to the Nutanix portal with your My Nutanix account (free; create one "
+                                          "at my.nutanix.com if you have none):",
+                                          "Open Downloads > AHV > VirtIO and find the latest VirtIO ISO (1.2.x), not "
+                                          "the MSI.",
+                                          "Right-click its Download button and copy the link. The link is temporary: "
+                                          "use it within a few minutes.",
+                                          "Come back here, click Paste a link, paste it and click Download. The "
+                                          "appliance downloads the ISO straight away.",
+                                          "Or download the ISO to this computer and use Upload instead. For a new "
+                                          "VirtIO version, do the same again: it replaces the old one."],
+                                "link": VIRTIO_PORTAL, "link_text": "Nutanix portal: VirtIO downloads"}},
 }
 DISK_MARGIN = 2 * GIB                   # left free after a download or upload
 CHUNK = 16 * 1024 * 1024                # browser upload chunk (nginx allows 20 MB on /api/iso/upload)
@@ -302,7 +310,7 @@ def cmd_status(_):
         meta = read_json(meta_path(slot)) if os.path.exists(iso_path(slot)) else None
         entry = {"slot": slot, "label": info["label"], "variable": info["variable"], "file": f"{slot}.iso",
                  "present": bool(meta), "job": job_status(slot), "evaluation": cat.get(slot),
-                 "updates": info["updates"], "hint": info.get("hint"), "hint_link": info.get("hint_link")}
+                 "updates": info["updates"], "hint": info.get("hint"), "help": info.get("help")}
         if meta:
             entry.update({k: meta.get(k) for k in ("size", "sha256", "version", "source", "source_url", "release",
                                                     "original_name", "updated")})
