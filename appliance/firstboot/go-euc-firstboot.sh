@@ -1926,7 +1926,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     }
 
     function setBusyState(disabled) {
-      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs')) button.disabled = disabled; });
+      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard')) button.disabled = disabled; });
     }
 
     // Run an API call as an Activity entry and return { res, payload, entry }. keepOpen: on success the
@@ -2402,7 +2402,10 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         : env.slug ? `Environment ${env.slug} set up ${env.set_up}.` + (pub.tls_verify ? '' : ' Make sure the public address has a trusted certificate (step 3).')
         : '';
 
-      const running = [renderAzure(s), renderAws(s), renderGcp(s), renderNutanix(s), renderRunner(s)].some(Boolean);
+      // Each card on its own: an error in one must not stop the others or the refresh below
+      const running = [renderAzure, renderAws, renderGcp, renderNutanix, renderRunner].map((render) => {
+        try { return render(s); } catch (err) { console.error(`${render.name}:`, err); return false; }
+      }).some(Boolean);
       bm.firstLoad = false;
 
       clearTimeout(bm.pollTimer);
@@ -2414,7 +2417,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     }
 
     // On-Prem Providers > Hypervisor connections > Nutanix CE: card and wizard (go-euc-benchmarkle nutanix-*).
-    const ntx = { ctx: null, step: 1, conn: null, polling: false };
+    const ntx = { ctx: null, step: 1, conn: null, polling: false, timer: null, session: 0 };
     const NTX_STEP_OF = { Endpoint: 1, Port: 1, Insecure: 1, Username: 1, Password: 1, Cluster: 2, Subnet: 2, StorageContainer: 2,
                           IsoWs2022: 3, IsoWs2025: 3, IsoWin11: 3, VirtioIso: 3 };
     const NTX_ISOS = [['ws2022', 'Windows Server 2022', 'windows_server_2022'], ['ws2025', 'Windows Server 2025', 'windows_server_2025'],
@@ -2586,11 +2589,26 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         li.append(st, body);
         return li;
       }));
-      if (job.state === 'running') return;
+      if (job.state === 'running') { ntxEl('ntxNext').disabled = true; ntxEl('ntxBack').disabled = true; return; }
       ntx.polling = false;
+      clearTimeout(ntx.timer);
       ntxEl('ntxBack').disabled = false;
-      if (job.state === 'succeeded') { ntxEl('ntxNext').hidden = true; ntxEl('ntxBack').hidden = true; ntxEl('ntxClose').textContent = 'Done'; }
-      else { ntxEl('ntxNext').disabled = false; ntxEl('ntxNext').textContent = 'Run checks again'; }
+      if (job.state === 'succeeded') {
+        ntxEl('ntxNext').hidden = true; ntxEl('ntxBack').hidden = true; ntxEl('ntxClose').textContent = 'Done';
+        // Close by itself: the card shows the result and Activity the full output
+        const session = ntx.session;
+        setTimeout(() => { if (ntx.session === session && ntxEl('ntxWizard').open && !ntx.polling) ntxCloseWizard(); }, 4000);
+      } else { ntxEl('ntxNext').disabled = false; ntxEl('ntxNext').textContent = 'Run checks again'; }
+    }
+    // While the wizard follows its setup job it asks for the status itself (every 3 seconds), independent of the page's refresh
+    async function ntxWatch() {
+      clearTimeout(ntx.timer);
+      if (!ntx.polling || !ntxEl('ntxWizard').open) return;
+      try {
+        const s = await bm.get('status');
+        if (s && s.nutanix) { bm.status = s; ntxShowResult(s.nutanix); }
+      } catch (err) { /* try again on the next round */ }
+      if (ntx.polling) ntx.timer = setTimeout(ntxWatch, 3000);
     }
     async function ntxNext() {
       ntxError('');
@@ -2619,6 +2637,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         if (!['ws2022', 'ws2025', 'win11'].some((k) => p[k].kind !== 'none')) { ntxError('Pick at least one Windows version.'); return; }
         ntxGo(4);
       } else {
+        if (ntx.polling) return;  // already following a setup
         next.disabled = true; ntxEl('ntxBack').disabled = true;
         const r = await runAction('Setting up Nutanix CE...', '/api/benchmarkle/nutanix-setup', {
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ntxPayload())
@@ -2628,13 +2647,15 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         ntx.polling = true;
         ntxEl('ntxChecks').hidden = true;
         ntxEl('ntxProgress').hidden = false; ntxEl('ntxProgress').textContent = 'Working: starting...';
+        next.disabled = true; ntxEl('ntxBack').disabled = true;
         loadTesting();
+        ntx.timer = setTimeout(ntxWatch, 3000);
       }
     }
     function ntxOpen() {
       const n = (bm.status && bm.status.nutanix) || {};
       const saved = n.saved || {};
-      ntx.ctx = null; ntx.conn = null; ntx.polling = false;
+      ntx.ctx = null; ntx.conn = null; ntx.polling = false; ntx.session += 1; clearTimeout(ntx.timer);
       ntxEl('ntxEndpoint').value = saved.endpoint ? `${saved.endpoint}${saved.port && saved.port !== '9440' ? ':' + saved.port : ''}` : '';
       ntxEl('ntxUser').value = saved.username || '';
       ntxEl('ntxPass').value = '';
@@ -2644,7 +2665,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       ntxEl('ntxWizard').showModal();
       (ntxEl('ntxEndpoint').value && ntxEl('ntxUser').value ? ntxEl('ntxPass') : ntxEl('ntxEndpoint')).focus();
     }
-    function ntxCloseWizard() { ntx.polling = false; ntxEl('ntxPass').value = ''; if (ntx.conn) ntx.conn.password = ''; ntxEl('ntxWizard').close(); }
+    function ntxCloseWizard() { ntx.polling = false; clearTimeout(ntx.timer); ntxEl('ntxPass').value = ''; if (ntx.conn) ntx.conn.password = ''; ntxEl('ntxWizard').close(); }
     ntxEl('ntxWizardBtn').addEventListener('click', ntxOpen);
     ntxEl('ntxClose').addEventListener('click', ntxCloseWizard);
     ntxEl('ntxWizard').addEventListener('cancel', () => { ntx.polling = false; ntxEl('ntxPass').value = ''; });
