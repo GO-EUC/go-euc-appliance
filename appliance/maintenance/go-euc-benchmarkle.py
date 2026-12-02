@@ -552,7 +552,12 @@ def job_status(job):
     except (OSError, ValueError):
         code = None
     state = "running" if active in ("active", "activating") else ("none" if text is None else ("succeeded" if code == 0 else "failed"))
-    return {"state": state, "exit_code": code, "log": "\n".join((text or "").splitlines()[-80:])}
+    # When it finished (the exit-code file's time): the page leaves out finished jobs older than its last Clear
+    try:
+        finished = datetime.fromtimestamp(os.path.getmtime(rc), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if state != "running" else None
+    except OSError:
+        finished = None
+    return {"state": state, "exit_code": code, "finished": finished, "log": "\n".join((text or "").splitlines()[-80:])}
 
 
 def environment_missing(s, token, slug):

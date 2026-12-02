@@ -1528,7 +1528,7 @@ EOF
       <p class="lead">A research can also run on your own hypervisor. On Nutanix CE (with Prism Central), <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> builds the Windows images itself, from installation ISOs and the Nutanix VirtIO drivers that Prism Central downloads from this appliance. Click a heading to fold a card.</p>
       <div class="card step" id="isoCard">
         <h3>Installation ISOs <span id="isoBadge" class="badge">checking...</span></h3>
-        <p>Use English (en-US) Windows media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key; or paste a link to an ISO, or upload one from this computer. They are stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code>, <code>windows_11.iso</code> and <code>nutanix_virtio.iso</code>, and the appliance checks the Windows ISOs' sources for newer files.</p>
+        <p>Use English (en-US) Windows media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key, and <strong>Download from Nutanix</strong> the Nutanix VirtIO drivers; or paste a link to an ISO, or upload one from this computer. They are stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code>, <code>windows_11.iso</code> and <code>nutanix_virtio.iso</code>, and the appliance checks their sources for newer files.</p>
         <p class="hint">Served by the appliance's own ISO server at <a id="isoBase" href="#" target="_blank" rel="noopener">port 8090</a>: plain HTTP outside the web login (Prism Central can't log in), read-only, and only to local-network (private) addresses. Give Prism Central the versioned URL shown for each ISO: it changes with every update, so Prism downloads the new file instead of reusing the old one.</p>
         <div class="hint warn" id="isoServerWarn" hidden></div>
         <div id="isoList"></div>
@@ -1778,7 +1778,10 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     });
     activity.expand = () => setActivityFolded(false, true);
     try { setActivityFolded(localStorage.getItem('goeuc.fold.activity') === '1', false); } catch (err) { setActivityFolded(false, false); }
+    // Clear is remembered per browser: after a reload, finished jobs from before it don't come back.
+    function activityClearedAt() { try { return Number(localStorage.getItem('goeuc.activity.cleared')) || 0; } catch (err) { return 0; } }
     document.getElementById('activityClear').addEventListener('click', () => {
+      try { localStorage.setItem('goeuc.activity.cleared', String(Date.now())); } catch (err) { /* private mode */ }
       act.entries = act.entries.filter((e) => { if (!e.running) e.el.remove(); return e.running; });
       document.getElementById('activityEmpty').hidden = act.entries.length > 0;
     });
@@ -1997,7 +2000,9 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       let e = bm.jobs[key];
       const finished = job.state === 'succeeded' || job.state === 'failed';
       if ((!e || !e.running) && job.state === 'running') e = bm.jobs[key] = act.add(title, true);
-      if (!e && finished && showFinished) e = bm.jobs[key] = act.add(title, true);
+      const cleared = activityClearedAt();
+      const clearedAway = cleared && (!job.finished || Date.parse(job.finished) <= cleared);
+      if (!e && finished && showFinished && !clearedAway) e = bm.jobs[key] = act.add(title, true);
       if (!e || !e.running) return;
       if (showLog) e.output(job.log);
       if (prompt && job.state === 'running') {
@@ -2516,7 +2521,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       return b;
     }
     function isoHint(text, warn) { const p = document.createElement('p'); p.className = 'hint' + (warn ? ' warn' : ''); p.textContent = text; return p; }
-    const ISO_SOURCE = { microsoft: 'from Microsoft', url: 'from a link', upload: 'uploaded' };
+    const ISO_SOURCE = { microsoft: 'from Microsoft', nutanix: 'from Nutanix', url: 'from a link', upload: 'uploaded' };
     function renderIso(s) {
       iso.status = s;
       // Keep an open link box (and what's typed in it) when the list is redrawn during a download.
@@ -2555,8 +2560,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           if (upd) row.append(isoHint(`Update available: ${i.update.detail}${i.update.size ? ` (${fmtSize(i.update.size)})` : ''}. The current file stays in use until the new one is downloaded and checked.`, true));
           else if (i.updates && i.update && i.update.error) row.append(isoHint(`Couldn't check for updates: ${i.update.error}`, true));
         } else if (!busy) {
-          row.append(isoHint(i.evaluation ? `Not added yet. Microsoft's evaluation: ${i.evaluation.release}.` : 'Not added yet.'));
-          if (i.hint) row.append(isoHint(i.hint));
+          row.append(isoHint(i.evaluation ? `Not added yet. ${i.download_label} fetches ${i.evaluation.release} from ${i.vendor_name}.` : 'Not added yet.'));
         }
         if (busy) {
           const bar = document.createElement('progress'); bar.max = 100;
@@ -2574,8 +2578,8 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           actions.append(isoBtn('Cancel', () => isoCancel(i)));
         } else {
           if (upd) actions.append(isoBtn('Update', () => isoDownload(i, i.source === 'url' ? i.source_url : ''), 'primary'));
-          if (i.evaluation && !(i.present && i.source === 'microsoft')) {
-            actions.append(isoBtn('Download evaluation', () => isoDownload(i, ''), upd || i.present ? '' : 'primary', `${i.evaluation.release}, from Microsoft`));
+          if (i.evaluation && !(i.present && i.source === i.vendor)) {
+            actions.append(isoBtn(i.download_label, () => isoDownload(i, ''), upd || i.present ? '' : 'primary', `${i.evaluation.release}, from ${i.vendor_name}`));
           }
           actions.append(isoBtn('Paste a link', () => { linkBox.hidden = !linkBox.hidden; if (!linkBox.hidden) linkInput.focus(); }));
           actions.append(isoBtn(i.job.state === 'uploading' ? 'Resume upload' : 'Upload', () => file.click()));
@@ -2632,7 +2636,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       }
     }
     async function isoDownload(i, url) {
-      if (i.present && !confirm(`Replace ${i.file} with ${url ? 'the file at that link' : 'the latest Microsoft evaluation ISO'}? The current file stays in use until the new one is downloaded and checked.`)) return;
+      if (i.present && !confirm(`Replace ${i.file} with ${url ? 'the file at that link' : `the latest from ${i.vendor_name}`}? The current file stays in use until the new one is downloaded and checked.`)) return;
       const r = await runAction(`Downloading the ${i.label} ISO...`, '/api/iso/download', {
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: i.slot, url })
       }, (res, payload) => payload.message || 'Download returned an error.', true);

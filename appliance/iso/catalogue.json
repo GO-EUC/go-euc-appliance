@@ -1,5 +1,5 @@
 {
-  "comment": "Microsoft evaluation ISOs (en-US) the appliance downloads with 'Download evaluation'. Appliances read this file from the main branch, so a new release only needs its link changed here. Only https links on microsoft.com hosts are accepted.",
+  "comment": "The ISOs the appliance downloads with 'Download evaluation' (Microsoft's en-US evaluation ISOs) and 'Download from Nutanix' (the Nutanix VirtIO ISO). Appliances read this file from the main branch, so a new release only needs its link (and release name) changed here. Only https links are accepted, on microsoft.com hosts for Windows and download.nutanix.com for VirtIO.",
   "isos": {
     "windows_server_2022": {
       "release": "Windows Server 2022 evaluation (180 days)",
@@ -12,6 +12,10 @@
     "windows_11": {
       "release": "Windows 11 Enterprise 25H2 evaluation (90 days)",
       "url": "https://go.microsoft.com/fwlink/?linkid=2334167&clcid=0x409&culture=en-us&country=us"
+    },
+    "nutanix_virtio": {
+      "release": "Nutanix VirtIO 1.2.5",
+      "url": "https://download.nutanix.com/virtIO/1.2.5/Nutanix-VirtIO-1.2.5.iso"
     }
   }
 }

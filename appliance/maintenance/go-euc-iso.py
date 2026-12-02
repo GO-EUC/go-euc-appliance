@@ -5,8 +5,9 @@
 
 Commands:
     status                        every ISO (size, SHA-256, source, its LAN URL), running jobs, updates, disk space
-    download      {"slot", "url"} download an ISO into the appliance in the background; without "url" the Microsoft
-                                  evaluation ISO of that slot (catalogue.json), else that http(s) link
+    download      {"slot", "url"} download an ISO into the appliance in the background; without "url" the slot's ISO
+                                  from catalogue.json (Microsoft's evaluation ISOs, Nutanix's VirtIO ISO), else that
+                                  http(s) link
     upload-start  {"slot", "name", "size"}
                                   begin (or resume) a browser upload: returns the offset to continue from; the chunks
                                   go to /api/iso/upload (go-euc-webfiles.py appends them to the slot's .part file)
@@ -17,7 +18,7 @@ Commands:
     worker <slot>                 internal: the background job of download / upload-finish
 
 Slots, and the file each ISO is published as: windows_server_2022.iso, windows_server_2025.iso, windows_11.iso and
-nutanix_virtio.iso (the Nutanix VirtIO drivers: paste a link or upload only, the Nutanix portal needs a login).
+nutanix_virtio.iso (the Nutanix VirtIO drivers).
 go-euc-iso-server.py serves them read-only over plain HTTP on port 8090 to private (LAN) addresses, outside nginx and
 its login, because Prism Central downloads them itself. Every ISO also has a versioned URL,
 http://<appliance>:8090/<version>/<slot>.iso (version = the first 12 characters of its SHA-256): Prism Central names
@@ -55,30 +56,31 @@ SELF = os.path.realpath(__file__)
 USER_AGENT = "go-euc-appliance"
 GIB = 1024 ** 3
 MIB = 1024 ** 2
-WINDOWS = {"size": (1 * GIB, 16 * GIB, "a Windows installation ISO is 4 to 8 GB"), "updates": True}
-VIRTIO_PORTAL = "https://portal.nutanix.com/page/downloads?product=ahv&bit=VirtIO"
+# vendor: where "Download" fetches the slot's ISO from (catalogue.json), and the only hosts its links may use
+WINDOWS = {"size": (1 * GIB, 16 * GIB, "a Windows installation ISO is 4 to 8 GB"), "updates": True,
+           "vendor": "microsoft", "vendor_name": "Microsoft", "download_label": "Download evaluation"}
+VENDOR_HOSTS = {"microsoft": lambda host: host == "microsoft.com" or host.endswith(".microsoft.com"),
+                "nutanix": lambda host: host == "download.nutanix.com"}
 SLOTS = {
     "windows_server_2022": {"label": "Windows Server 2022", "variable": "NUTANIX_ISO_WS2022", **WINDOWS},
     "windows_server_2025": {"label": "Windows Server 2025", "variable": "NUTANIX_ISO_WS2025", **WINDOWS},
     "windows_11": {"label": "Windows 11", "variable": "NUTANIX_ISO_WIN11", **WINDOWS},
-    # Nutanix publishes its VirtIO ISO only behind a My Nutanix login: paste the temporary download link the portal
-    # gives, or upload the file. No update check (the link expires); benchmarkle needs Nutanix's own folder layout
-    # ("Windows Server 2025\x64") and Nutanix-VirtIO*.msi, so the public Fedora virtio-win ISO is no substitute.
-    "nutanix_virtio": {"label": "Nutanix VirtIO drivers", "variable": "NUTANIX_VIRTIO_ISO", "updates": False,
+    # The Nutanix VirtIO ISO is public on download.nutanix.com (the link is listed in the Community Edition download
+    # thread, behind a My Nutanix login). benchmarkle needs Nutanix's own layout ("Windows Server 2025\x64",
+    # "Windows 11\x64") and Nutanix-VirtIO*.msi, both on 1.2.5; the Fedora virtio-win ISO is no substitute.
+    "nutanix_virtio": {"label": "Nutanix VirtIO drivers", "variable": "NUTANIX_VIRTIO_ISO", "updates": True,
+                       "vendor": "nutanix", "vendor_name": "Nutanix", "download_label": "Download from Nutanix",
                        "size": (10 * MIB, 4 * GIB, "the Nutanix VirtIO ISO is well under 4 GB"),
-                       "hint": "Needs a free My Nutanix login, so the appliance can't download it by itself.",
-                       "help": {"summary": "How to get the VirtIO ISO",
-                                "steps": ["Sign in to the Nutanix portal with your My Nutanix account (free; create one "
-                                          "at my.nutanix.com if you have none):",
-                                          "Open Downloads > AHV > VirtIO and find the latest VirtIO ISO (1.2.x), not "
-                                          "the MSI.",
-                                          "Right-click its Download button and copy the link. The link is temporary: "
-                                          "use it within a few minutes.",
-                                          "Come back here, click Paste a link, paste it and click Download. The "
-                                          "appliance downloads the ISO straight away.",
-                                          "Or download the ISO to this computer and use Upload instead. For a new "
-                                          "VirtIO version, do the same again: it replaces the old one."],
-                                "link": VIRTIO_PORTAL, "link_text": "Nutanix portal: VirtIO downloads"}},
+                       "help": {"summary": "Newer VirtIO version? Where to find its link",
+                                "steps": ["Sign in to My Nutanix with your (free) account:",
+                                          "Select Community Edition.",
+                                          "The Community Edition download thread lists the Nutanix VirtIO links: copy "
+                                          "the VirtIO ISO link (it ends in .iso; the x64 and x86 .msi installers "
+                                          "listed there are no use here).",
+                                          "Come back here, click Paste a link, paste it and click Download. Or "
+                                          "download the ISO to this computer and use Upload instead. Either replaces "
+                                          "the current version once the new file is complete."],
+                                "link": "https://my.nutanix.com/", "link_text": "my.nutanix.com"}},
 }
 DISK_MARGIN = 2 * GIB                   # left free after a download or upload
 CHUNK = 16 * 1024 * 1024                # browser upload chunk (nginx allows 20 MB on /api/iso/upload)
@@ -216,7 +218,7 @@ def valid_catalogue(data):
         entry = isos.get(slot) or {}
         url = str(entry.get("url", ""))
         host = urllib.parse.urlsplit(url).hostname or ""
-        if url.startswith("https://") and (host == "microsoft.com" or host.endswith(".microsoft.com")):
+        if url.startswith("https://") and VENDOR_HOSTS[SLOTS[slot]["vendor"]](host):
             out[slot] = {"url": url, "release": str(entry.get("release", ""))[:120]}
     return out or None
 
@@ -310,7 +312,8 @@ def cmd_status(_):
         meta = read_json(meta_path(slot)) if os.path.exists(iso_path(slot)) else None
         entry = {"slot": slot, "label": info["label"], "variable": info["variable"], "file": f"{slot}.iso",
                  "present": bool(meta), "job": job_status(slot), "evaluation": cat.get(slot),
-                 "updates": info["updates"], "hint": info.get("hint"), "help": info.get("help")}
+                 "updates": info["updates"], "vendor": info["vendor"], "vendor_name": info["vendor_name"],
+                 "download_label": info["download_label"], "help": info.get("help")}
         if meta:
             entry.update({k: meta.get(k) for k in ("size", "sha256", "version", "source", "source_url", "release",
                                                     "original_name", "updated")})
@@ -339,8 +342,9 @@ def cmd_download(data):
     else:
         entry = catalogue()[0].get(slot)
         if not entry:
-            raise Fail(f"No Microsoft evaluation link is known for {SLOTS[slot]['label']}: paste a link instead.")
-        url, source, release = entry["url"], "microsoft", entry["release"]
+            raise Fail(f"No {SLOTS[slot]['vendor_name']} download link is known for {SLOTS[slot]['label']}: "
+                       "paste a link instead.")
+        url, source, release = entry["url"], SLOTS[slot]["vendor"], entry["release"]
     found = resolve(url)
     check_size(found["size"], slot)
     old = read_json(work(slot, "job")) or {}
@@ -422,9 +426,9 @@ def cmd_check_updates(_):
     results = {}
     for slot in SLOTS:
         meta = read_json(meta_path(slot)) if os.path.exists(iso_path(slot)) else None
-        if not meta or not SLOTS[slot]["updates"] or meta.get("source") not in ("microsoft", "url"):
+        if not meta or not SLOTS[slot]["updates"] or meta.get("source") not in (SLOTS[slot]["vendor"], "url"):
             continue
-        entry = cat.get(slot) if meta["source"] == "microsoft" else {"url": meta.get("source_url"), "release": ""}
+        entry = cat.get(slot) if meta["source"] == SLOTS[slot]["vendor"] else {"url": meta.get("source_url"), "release": ""}
         if not entry or not entry.get("url"):
             continue
         try:
