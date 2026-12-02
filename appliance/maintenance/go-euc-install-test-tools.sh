@@ -88,7 +88,7 @@ if [[ -n "${aws_zip}" ]]; then
       && "${aws_tmp}/aws/install" --update --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli >/dev/null; then
     :
   else
-    echo "[test-tools] WARN: could not install or update the AWS CLI (Setup > AWS is unavailable until the next full update)"
+    echo "[test-tools] WARN: could not install or update the AWS CLI (Cloud Providers > AWS is unavailable until the next full update)"
   fi
   rm -rf "${aws_tmp}"
 else

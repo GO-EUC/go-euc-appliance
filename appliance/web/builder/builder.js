@@ -122,7 +122,7 @@ const GCP = {
 const CLOUDS = { azure: AZURE, aws: AWS, gcp: GCP };
 const CLOUD_IDS = Object.keys(CLOUDS);
 const CLOUD_BLURB = { azure: 'Windows 11 and marketplace images', aws: 'EC2, Windows Server AMIs', gcp: 'Compute Engine, Windows Server images' };
-const SETUP_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' }; // the cards under Setup > Cloud providers
+const SETUP_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' }; // the cards under Cloud Providers on the appliance page
 const an = (label) => (/^[AEIOU]/.test(label) ? 'an' : 'a'); // an Azure / an AWS / a GCP research
 // GCP machine series (the part before the first dash) and the boot disk types they take (docs/gcp/framework-limits.md).
 const GCP_HYPERDISK_ONLY = ['c4', 'n4'];
@@ -660,8 +660,8 @@ function cloudPicker() {
   const setupName = SETUP_NAME[startCloud];
   const notes = [];
   if (offered(startCloud)) {
-    if (!cc.account) notes.push(`Sign in under Setup > ${setupName} on the appliance page for the Check step.`);
-    if (cc.ready === false) notes.push(`A run needs ${(cc.missing || []).join(', ') || `the ${label} variables`} in your GitHub environment (Setup > ${setupName}); you can still design and submit.`);
+    if (!cc.account) notes.push(`Sign in under Cloud Providers > ${setupName} on the appliance page for the Check step.`);
+    if (cc.ready === false) notes.push(`A run needs ${(cc.missing || []).join(', ') || `the ${label} variables`} in your GitHub environment (Cloud Providers > ${setupName}); you can still design and submit.`);
   }
   return h('div', { class: 'cloud-pick' },
     h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Cloud' }, CLOUD_IDS.map((c) => h('button', {
@@ -1199,7 +1199,7 @@ function stepCheck() {
         d.checkKey = checkKey();
         changed(true);
       } }, busy ? `Checking ${c.label}...` : (ch ? 'Check again' : `Check ${c.label}`)),
-      !signedIn && offered(cloudOf(d)) ? h('p', { class: 'hint' }, `Sign in under Setup > ${SETUP_NAME[cloudOf(d)]} on the appliance page first.`) : null);
+      !signedIn && offered(cloudOf(d)) ? h('p', { class: 'hint' }, `Sign in under Cloud Providers > ${SETUP_NAME[cloudOf(d)]} on the appliance page first.`) : null);
   };
   drawCheck(false);
   const json = JSON.stringify(toFile(d), null, 2);

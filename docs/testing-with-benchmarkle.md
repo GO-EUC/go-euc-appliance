@@ -2,9 +2,10 @@
 
 The landing page connects the appliance to [GO-EUC/benchmarkle](https://github.com/GO-EUC/benchmarkle), the GO-EUC research framework. benchmarkle deploys short-lived Windows VMs in **Azure**, on **AWS EC2** or on **Google Cloud** (Compute Engine), runs the OBUX benchmark on them, writes the results to InfluxDB and destroys the VMs again, all from GitHub Actions. One research runs in one cloud (`research.cloud` in the research file: `"aws"`, `"gcp"`, or left out for Azure).
 
-Three sections of the landing page do this:
+Four sections of the landing page do this:
 
-- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5), **Cloud providers** (6): sign in to Azure, AWS and/or Google Cloud and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you.
+- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5).
+- **Cloud Providers**: Azure, AWS and Google Cloud, side by side. Sign in and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you.
 - **On-Prem Providers**: research on your own hypervisor. For now the installation ISOs (Windows and the Nutanix VirtIO drivers) that benchmarkle builds its Nutanix CE images from.
 - **Testing**: *Run a research* starts research runs, lists them and opens the Research Builder.
 
@@ -59,11 +60,11 @@ These are shared by both clouds. Run it again whenever you change the Anthropic 
 
 > benchmarkle reads `INFLUX_URL`, `INFLUX_ORG` and `OBUX_EMAIL` from the environment (the *Your own InfluxDB* section of its README). If you point the appliance at an older branch with `BENCHMARKLE_REF`, its runs write to the InfluxDB named in the research file instead.
 
-### 6 Cloud providers
+## Cloud Providers
 
-Azure, AWS and Google Cloud sit side by side; set up the ones you test in. Each writes its own variables into your environment from step 5, and each has a badge (*not signed in*, *signed in: Run Setup.ps1 next*, *set up*). The sign-ins and the `Setup.ps1` output appear in Activity.
+A section of its own, after Setup. Azure, AWS and Google Cloud sit side by side as cards (each folds by its heading); set up the ones you test in. Each writes its own variables into your environment from Setup step 5, and each has a badge (*not signed in*, *signed in: Run Setup.ps1 next*, *set up*). The sign-ins and the `Setup.ps1` output appear in Activity.
 
-#### Azure
+### Azure
 
 1. Optionally enter your tenant (ID or domain), then *Sign in to Azure*.
 2. A code appears: open the link, enter the code and sign in with your Azure account. The page continues by itself.
@@ -73,7 +74,7 @@ Azure, AWS and Google Cloud sit side by side; set up the ones you test in. Each 
 
 The Azure sign-in is stored on the appliance (`/var/lib/go-euc/azure`, root-only). It isn't needed for the research runs themselves: those use the managed identity.
 
-#### AWS
+### AWS
 
 1. Pick the **region** for the sign-in (default `eu-central-1`), then *Sign in to AWS*. The appliance runs `aws login --remote`.
 2. A link to the AWS sign-in page appears (in the card and in Activity). Open it on any device, sign in with your AWS console account, and the browser shows an **authorization code**. Paste it into *Authorization code from the browser* and click *Send code*; the appliance passes it to the waiting `aws login`. The link and the code work for this one sign-in only; *Cancel* stops a pending sign-in.
@@ -83,7 +84,7 @@ The Azure sign-in is stored on the appliance (`/var/lib/go-euc/azure`, root-only
 
 The AWS sign-in (config, credentials and the `aws login` session cache) is stored on the appliance in `/var/lib/go-euc/aws`, root-only. It refreshes itself while the console session allows; when it has expired, the badge says *not signed in* again. It isn't needed for the research runs themselves: those assume the IAM role.
 
-#### Google Cloud
+### Google Cloud
 
 The Google Cloud card is active once benchmarkle's configured branch (`main` by default) has Google Cloud support (`research/config.gcp.schema.json`). Until then it says *not in benchmarkle yet* and its buttons are off; it switches on by itself when the support is merged, without an appliance update.
 
@@ -140,7 +141,7 @@ Pick a research file (read live from the repository), then:
 - **Validate only** (ticked by default): checks the research file in GitHub Actions without creating anything. Use it first.
 - **Analyse afterwards**: statistics, plus a conclusion and charts with the Anthropic key.
 
-A real run needs the shared settings from step 5 (`INFLUXDB_TOKEN`, `INFLUX_URL`, `INFLUX_ORG`) **and the variables of the research's cloud** from step 6 (the six Azure variables; `AWS_ROLE_ARN`, `AWS_REGION` and `TF_STATE_BUCKET`; or the four `GCP_*` variables). Under the list, the card says what the selected research's cloud still needs; the appliance checks this on GitHub and refuses a real run until it's there. Untick *Validate only* for a real run. The page asks for confirmation: a real run deploys the research's VMs in your subscription or account, which costs money until they are destroyed (always, also on failure). *Recent runs* lists your environment's runs with links to GitHub.
+A real run needs the shared settings from step 5 (`INFLUXDB_TOKEN`, `INFLUX_URL`, `INFLUX_ORG`) **and the variables of the research's cloud** from Cloud Providers (the six Azure variables; `AWS_ROLE_ARN`, `AWS_REGION` and `TF_STATE_BUCKET`; or the four `GCP_*` variables). Under the list, the card says what the selected research's cloud still needs; the appliance checks this on GitHub and refuses a real run until it's there. Untick *Validate only* for a real run. The page asks for confirmation: a real run deploys the research's VMs in your subscription or account, which costs money until they are destroyed (always, also on failure). *Recent runs* lists your environment's runs with links to GitHub.
 
 ## Research Builder
 
@@ -206,8 +207,8 @@ sudo go-euc-iso check-updates </dev/null
 |---|---|
 | "The appliance has no public address yet" | Do *Setup → 1 Public host name*, or get a Let's Encrypt certificate (*Setup → 3 Certificates*). |
 | Token rejected / "can't read environments" | The token's repository access and permissions (above); organisation approval of the token. |
-| A run fails at `azure/login`: "Ensure 'client-id' and 'tenant-id' are supplied" | `scripts/azure/Setup.ps1` hasn't run for your environment, so it has no Azure variables. Finish *Setup → Azure* (*Run Setup.ps1* after signing in). The appliance refuses a real Azure run until they exist; the Azure badge says *set up* when they do. |
-| A run fails at `configure-aws-credentials` ("Could not assume role with OIDC") | `scripts/aws/Setup.ps1` hasn't run for your environment (no `AWS_ROLE_ARN`), or the role belongs to another environment. Finish *Setup → AWS*. |
+| A run fails at `azure/login`: "Ensure 'client-id' and 'tenant-id' are supplied" | `scripts/azure/Setup.ps1` hasn't run for your environment, so it has no Azure variables. Finish *Cloud Providers → Azure* (*Run Setup.ps1* after signing in). The appliance refuses a real Azure run until they exist; the Azure badge says *set up* when they do. |
+| A run fails at `configure-aws-credentials` ("Could not assume role with OIDC") | `scripts/aws/Setup.ps1` hasn't run for your environment (no `AWS_ROLE_ARN`), or the role belongs to another environment. Finish *Cloud Providers → AWS*. |
 | `Setup.ps1` fails on role assignments (Azure) | Your Azure account needs Owner or User Access Administrator on the subscription. |
 | `Setup.ps1` fails with AccessDenied (AWS) | Your AWS account needs rights to create IAM roles and policies, an S3 bucket and an OIDC identity provider. |
 | AWS sign-in: "Failed to decode the verification code" | The code was pasted incompletely or belongs to another sign-in. Start the sign-in again and paste the code of the new link. |

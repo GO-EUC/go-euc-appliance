@@ -848,7 +848,7 @@ def cmd_setup_environment(data):
                   BENCHMARKLE_SETUP_UTC=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     if not pub.get("PUBLIC_TLS_VERIFY") == "true":
         steps.append(f"note: make sure {pub['PUBLIC_BASE']} has a trusted certificate (Let's Encrypt here or on your reverse proxy): runners and test VMs verify it")
-    return {"ok": True, "slug": slug, "message": f"Environment '{slug}' is ready in {repo}. Next: Setup > Cloud providers (Azure and/or AWS).",
+    return {"ok": True, "slug": slug, "message": f"Environment '{slug}' is ready in {repo}. Next: Cloud Providers (Azure, AWS or Google Cloud).",
             "output": "\n".join(f"- {line}" for line in steps)}
 
 
@@ -1009,7 +1009,7 @@ def cmd_aws_setup(data):
     need_tools("pwsh", "aws", "gh")
     account = aws_account()
     if not account:
-        raise Fail("Not signed in to AWS (or the sign-in expired): sign in under Setup > AWS first.")
+        raise Fail("Not signed in to AWS (or the sign-in expired): sign in under Cloud Providers > AWS first.")
     clone = fresh_clone(s, "aws")
     argv = ["pwsh", "-NoProfile", "-NonInteractive", "-File", os.path.join(clone, "scripts", "aws", "Setup.ps1"),
             "-Name", name, "-Repo", repo, "-Region", region]
@@ -1118,7 +1118,7 @@ def cmd_gcp_setup(data):
     need_tools("pwsh", "gcloud", "gh")
     account = gcp_account()
     if not account:
-        raise Fail("Not signed in to Google Cloud (or the sign-in expired): sign in under Setup > Google Cloud first.")
+        raise Fail("Not signed in to Google Cloud (or the sign-in expired): sign in under Cloud Providers > Google Cloud first.")
     clone = fresh_clone(s, "gcp")
     script = os.path.join(clone, "scripts", "gcp", "Setup.ps1")
     if not os.path.exists(script):
@@ -1234,7 +1234,7 @@ def cmd_run_research(data):
             how = ("sign in, pick the subscription, Run Setup.ps1" if cloud == "azure"
                    else "sign in, Run Setup.ps1")
             raise Fail(f"{config} is an {CLOUD_LABELS[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "
-                       f"settings yet ({', '.join(missing[cloud])}): finish Setup > {CLOUD_LABELS[cloud]} ({how}) first. "
+                       f"settings yet ({', '.join(missing[cloud])}): finish Cloud Providers > {CLOUD_NAMES[cloud]} ({how}) first. "
                        "Validate only works without them.")
     run = dispatch_research(s, token, s["BENCHMARKLE_REF"], slug, config, validate_only, analyse)
     what = "Validation" if validate_only else "Research"
@@ -1828,7 +1828,7 @@ def azure_check(cfg):
         raise Fail("The Azure CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
     r = az("account", "show", "-o", "json", timeout=30)
     if r.returncode != 0:
-        raise Fail("Not signed in to Azure: sign in under Setup > Azure first.")
+        raise Fail("Not signed in to Azure: sign in under Cloud Providers > Azure first.")
     sub_args = ["--subscription", s["AZURE_SUBSCRIPTION"]] if UUID_RE.match(s.get("AZURE_SUBSCRIPTION", "")) else []
     account = json.loads(r.stdout)
     if sub_args:
@@ -1974,7 +1974,7 @@ def aws_check(cfg):
         raise Fail("The AWS CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
     account = aws_account()
     if not account:
-        raise Fail("Not signed in to AWS (or the sign-in expired): sign in under Setup > AWS first.")
+        raise Fail("Not signed in to AWS (or the sign-in expired): sign in under Cloud Providers > AWS first.")
     acct = account["account_id"]
     scenarios = effective_scenarios(cfg)
     regions = sorted({str(sc.get("location", "")) for sc in scenarios})
@@ -2138,7 +2138,7 @@ def gcp_check(cfg):
         raise Fail("The Google Cloud CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
     account = gcp_account()
     if not account:
-        raise Fail("Not signed in to Google Cloud (or the sign-in expired): sign in under Setup > Google Cloud first.")
+        raise Fail("Not signed in to Google Cloud (or the sign-in expired): sign in under Cloud Providers > Google Cloud first.")
     s = settings()
     project = gcp_project(s, account)
     scenarios = effective_scenarios(cfg)
@@ -2149,7 +2149,7 @@ def gcp_check(cfg):
     results, jobs, user = [], {}, account["account"]
     if not project:
         results.append({"level": "warn", "text": "machine types, zones and quota not checked: no GCP project yet "
-                                                 "(Setup > Google Cloud creates it, or set one with gcloud)"})
+                                                 "(Cloud Providers > Google Cloud creates it, or set one with gcloud)"})
 
     def image(img_project, family, name):
         args = (["compute", "images", "describe", name] if name else ["compute", "images", "describe-from-family", family])

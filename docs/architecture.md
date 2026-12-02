@@ -203,11 +203,11 @@ Things to know before forwarding:
 | `packages.cloud.google.com` | 443 | Google Cloud CLI packages and their signing key (first boot, full update) |
 | `pypi.org`, `files.pythonhosted.org` | 443 | The Anthropic Python SDK for the Research Builder's *Ask Claude* (first boot, full update) |
 | `api.github.com`, `github.com` | 443 | Setup and Testing: your benchmarkle environment, research runs |
-| `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Setup → Azure: sign-in, `scripts/azure/Setup.ps1`; the Research Builder's Azure check |
-| `<region>.signin.aws.amazon.com`, `signin.aws.amazon.com`, `sts.<region>.amazonaws.com` | 443 | Setup → AWS: `aws login` and the account shown on the page |
-| `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Setup → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
-| `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Setup → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
-| `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Setup → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
+| `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Cloud Providers → Azure: sign-in, `scripts/azure/Setup.ps1`; the Research Builder's Azure check |
+| `<region>.signin.aws.amazon.com`, `signin.aws.amazon.com`, `sts.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `aws login` and the account shown on the page |
+| `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
+| `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Cloud Providers → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
+| `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
 | `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
 | Old appliance | 8086 (+ its web port for `config.txt` and Grafana) | `go-euc-migrate` |

@@ -1151,13 +1151,13 @@ EOF
     table.kv td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; word-break: break-all; }
     table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 1%; }
 
-    /* Setup: numbered steps under small sub-headings; Azure and AWS side by side in step 6. */
+    /* Setup: numbered steps under small sub-headings. Cloud Providers: Azure, AWS and Google Cloud cards side by side. */
     h3.subhead { margin: 36px 0 14px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
     section > p.lead + h3.subhead { margin-top: 8px; }
     .step__no { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; flex: none;
                 background: var(--accent); color: var(--bg-deep); font-size: 15px; font-weight: 900; letter-spacing: 0; }
     .card h4 { margin: 22px 0 6px; font-size: 16px; line-height: 1.2; font-weight: 900; color: #fff; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-    .clouds { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-top: 16px; }
+    .clouds { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-top: 16px; align-items: start; }
     .panel { background: var(--bg-deep); border-radius: 12px; padding: 20px; min-width: 0; }
     .panel h4 { margin-top: 0; }
     .panel input[type=text], .panel select { background: var(--panel); }
@@ -1282,6 +1282,7 @@ EOF
       <nav>
         <a href="#services">Services</a>
         <a href="#setup">Setup</a>
+        <a href="#clouds">Cloud Providers</a>
         <a href="#onprem">On-Prem Providers</a>
         <a href="#testing">Testing</a>
         <a href="#collectors">Collectors</a>
@@ -1331,7 +1332,7 @@ EOF
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 to 6 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Research on your own hypervisor is set up under <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
+      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 and 5 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Then set up where research runs: <a href="#clouds">Cloud Providers</a> and/or <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
       <h3 class="subhead">Access</h3>
       <div class="grid wide">
       <div class="card step" id="hostnameCard">
@@ -1416,13 +1417,14 @@ EOF
         </div>
       </div>
 
-      <h3 class="subhead">Cloud providers</h3>
-      <div class="card step" id="cloudCard">
-        <h3><span class="step__no">6</span> Cloud providers <span id="cloudBadge" class="badge">checking...</span></h3>
-        <p>A research runs in one cloud: Azure, AWS EC2 (<code>"cloud": "aws"</code> in the research file) or Google Cloud (<code>"cloud": "gcp"</code>). Set up the ones you test in: each writes its own variables into your environment from step 5.</p>
-        <div class="clouds">
-        <div class="panel" id="azurePanel">
-          <h4>Azure <span id="azureBadge" class="badge">checking...</span></h4>
+    </section>
+
+    <section id="clouds">
+      <h2>Cloud Providers</h2>
+      <p class="lead">A research runs in one cloud: Azure, AWS EC2 (<code>"cloud": "aws"</code> in the research file) or Google Cloud (<code>"cloud": "gcp"</code>). Set up the ones you test in: each signs in here, runs benchmarkle's <code>Setup.ps1</code> and writes its own variables into your environment from <a href="#setup">Setup</a> step 5. Click a heading to fold a card.</p>
+      <div class="clouds">
+        <div class="card step" id="azureCard">
+          <h3>Azure <span id="azureBadge" class="badge">checking...</span></h3>
           <p>Signs in to Azure here, then runs benchmarkle's <code>scripts/azure/Setup.ps1</code>: Terraform state storage, a managed identity that GitHub uses for your runs, its roles, and the Azure variables of your environment. Needs Owner (or User Access Administrator) on the subscription.</p>
           <p class="hint doc-links">Documentation: <a data-doc="docs/azure/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md" target="_blank" rel="noopener">benchmarkle on Azure</a> &middot; <a data-doc="docs/azure/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/azure/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/azure/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/azure/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
           <div class="hint warn" id="azureNeeds" hidden></div>
@@ -1442,8 +1444,8 @@ EOF
           </div>
           <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity.</p>
         </div>
-        <div class="panel" id="awsPanel">
-          <h4>AWS <span id="awsBadge" class="badge">checking...</span></h4>
+        <div class="card step" id="awsCard">
+          <h3>AWS <span id="awsBadge" class="badge">checking...</span></h3>
           <p>Signs in to AWS here (<code>aws login</code>: you finish the sign-in in a browser on any device), then runs benchmarkle's <code>scripts/aws/Setup.ps1</code>: an S3 bucket for the Terraform state, GitHub's OIDC identity provider, an IAM role that only your environment can assume, and the AWS variables of your environment. Needs rights to create IAM roles, an S3 bucket and an OIDC provider in the account.</p>
           <p class="hint doc-links">Documentation: <a data-doc="docs/aws/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md" target="_blank" rel="noopener">benchmarkle on AWS</a> &middot; <a data-doc="docs/aws/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/aws/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/aws/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/aws/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
           <div class="hint warn" id="awsNeeds" hidden></div>
@@ -1471,8 +1473,8 @@ EOF
           </div>
           <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity. The AWS sign-in stays root-only on the appliance.</p>
         </div>
-        <div class="panel" id="gcpPanel">
-          <h4>Google Cloud <span id="gcpBadge" class="badge">checking...</span></h4>
+        <div class="card step" id="gcpCard">
+          <h3>Google Cloud <span id="gcpBadge" class="badge">checking...</span></h3>
           <p>Signs in to Google Cloud here (<code>gcloud auth login</code>: you finish the sign-in in a browser on any device), then runs benchmarkle's <code>scripts/gcp/Setup.ps1</code>: a dedicated project for the research (created when it doesn't exist, with billing linked), a bucket for the Terraform state, a workload identity pool for GitHub, a service account for your environment, and the GCP variables of your environment. Needs the right to create a project (or Owner on the existing one) and a billing account you may link.</p>
           <p class="hint doc-links" id="gcpDocLinks">Documentation: <a data-doc="docs/gcp/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md" target="_blank" rel="noopener">benchmarkle on Google Cloud</a> &middot; <a data-doc="docs/gcp/README.md#setup" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#setup" target="_blank" rel="noopener">Setup</a> &middot; <a data-doc="docs/gcp/README.md#settings-reference" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#settings-reference" target="_blank" rel="noopener">Settings</a> &middot; <a data-doc="docs/gcp/README.md#troubleshooting" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/gcp/README.md#troubleshooting" target="_blank" rel="noopener">Troubleshooting</a></p>
           <div class="hint warn" id="gcpNeeds" hidden></div>
@@ -1518,9 +1520,7 @@ EOF
           </fieldset>
           <p class="hint">The sign-in and the <code>Setup.ps1</code> output appear in Activity. The Google Cloud sign-in stays root-only on the appliance.</p>
         </div>
-        </div>
       </div>
-
     </section>
 
     <section id="onprem">
@@ -2052,8 +2052,8 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
 
     // What a cloud card still needs from the steps before it ('' when nothing).
     function cloudNeeds(s) {
-      if (!s.github.configured) return 'Do step 5 GitHub access first (token, then Set up environment).';
-      if (!s.environment.slug) return 'Do step 5 first: Set up environment (Setup.ps1 writes into that environment).';
+      if (!s.github.configured) return 'Do Setup step 5 GitHub access first (token, then Set up environment).';
+      if (!s.environment.slug) return 'Do Setup step 5 first: Set up environment (Setup.ps1 writes into that environment).';
       return '';
     }
 
@@ -2066,7 +2066,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       const c = s[cloud];
       if (!c) return [`This research's cloud (${cloud}) isn't supported here. Validate only works.`, false];
       if (c.available === false) return [`${c.unavailable_reason || 'This cloud is not in benchmarkle yet'}. Validate only works.`, false];
-      if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need Setup > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
+      if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need Cloud Providers > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
       return [`Your environment has everything a real ${CLOUD_LABEL[cloud]} run needs.`, true];
     }
     function showReadiness() {
@@ -2141,7 +2141,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         bm.awsSetupSet = true;
       }
       if (aws.account && !bm.awsRegionsLoaded) { bm.awsRegionsLoaded = true; loadAwsRegions(); }
-      const prompt = aws.sign_in ? ['Open ', link(aws.sign_in.url, 'the AWS sign-in page'), ', sign in, and paste the code under Setup > AWS.'] : null;
+      const prompt = aws.sign_in ? ['Open ', link(aws.sign_in.url, 'the AWS sign-in page'), ', sign in, and paste the code under Cloud Providers > AWS.'] : null;
       followJob('awsLogin', 'AWS sign-in', aws.login, prompt, false, false);
       followJob('awsSetup', 'AWS Setup.ps1', aws.setup, null, bm.firstLoad, true);
       return login === 'running' || setup === 'running';
@@ -2193,7 +2193,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         loadGcpBilling();
       }
       if (available && !bm.gcpRegionsLoaded) { bm.gcpRegionsLoaded = true; loadGcpRegions(); }
-      const prompt = g.sign_in ? ['Open ', link(g.sign_in.url, 'the Google sign-in page'), ', sign in, and paste the code under Setup > Google Cloud.'] : null;
+      const prompt = g.sign_in ? ['Open ', link(g.sign_in.url, 'the Google sign-in page'), ', sign in, and paste the code under Cloud Providers > Google Cloud.'] : null;
       followJob('gcpLogin', 'Google Cloud sign-in', g.login, prompt, false, false);
       followJob('gcpSetup', 'Google Cloud Setup.ps1', g.setup, null, bm.firstLoad, true);
       return login === 'running' || setup === 'running';
@@ -2259,8 +2259,6 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
 
       const running = [renderAzure(s), renderAws(s), renderGcp(s)].some(Boolean);
       bm.firstLoad = false;
-      const ready = ['azure', 'aws', 'gcp'].filter((c) => s[c] && s[c].available !== false && s[c].ready).map((c) => CLOUD_NAME[c]);
-      setBadge(document.getElementById('cloudBadge'), ready.length ? `${ready.join(ready.length > 2 ? ', ' : ' and ')} set up` : 'none set up', ready.length ? 'ok' : '');
 
       clearTimeout(bm.pollTimer);
       if (running) bm.pollTimer = setTimeout(loadTesting, 3000);
