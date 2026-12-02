@@ -2,7 +2,7 @@
 """GO-EUC appliance: serves the Windows installation ISOs to Prism Central over plain HTTP (port 8090).
 
 Separate from nginx and its login on purpose: Prism Central downloads an ISO by URL and cannot log in. To keep that
-safe it is read-only (GET and HEAD), serves only the three published ISOs, and answers only private, loopback and
+safe it is read-only (GET and HEAD), serves only the four published ISOs, and answers only private, loopback and
 link-local addresses (the LAN); anything else gets 403. Runs as an unprivileged dynamic user (go-euc-iso-server.service).
 
     /                                 a plain list of the ISOs and their URLs
@@ -23,7 +23,7 @@ import sys
 
 ISO_DIR = "/var/lib/go-euc/iso"
 META_DIR = os.path.join(ISO_DIR, "meta")
-SLOTS = ("windows_server_2022", "windows_server_2025", "windows_11")
+SLOTS = ("windows_server_2022", "windows_server_2025", "windows_11", "nutanix_virtio")
 PATH_RE = re.compile(r"^/(?:([0-9a-f]{12})/)?(" + "|".join(SLOTS) + r")\.iso$")
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 

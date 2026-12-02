@@ -4,7 +4,7 @@ The landing page connects the appliance to [GO-EUC/benchmarkle](https://github.c
 
 Two sections of the landing page do this:
 
-- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5), **Cloud providers** (6): sign in to Azure, AWS and/or Google Cloud and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you, and **On-prem providers** (7): the Windows installation ISOs that benchmarkle builds its Nutanix CE images from.
+- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5), **Cloud providers** (6): sign in to Azure, AWS and/or Google Cloud and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you, and **On-prem providers** (7): the Windows installation ISOs and Nutanix VirtIO drivers that benchmarkle builds its Nutanix CE images from.
 - **Testing**: *Run a research* starts research runs, lists them and opens the Research Builder.
 
 The results show up in the appliance's Grafana dashboards (Analyzing, Comparing New, Windows Process Test Runs).
@@ -100,15 +100,16 @@ The Google sign-in (gcloud's configuration and credentials) is stored on the app
 
 benchmarkle can also run a research on your own Nutanix CE cluster (with Prism Central). There it builds the Windows images itself with Packer, from installation ISOs that **Prism Central downloads from this appliance**. The Nutanix setup itself follows in a later release; the ISOs can be prepared now.
 
-#### Windows installation ISOs
+#### Installation ISOs
 
-Three ISOs, each stored under a fixed name:
+Four ISOs, each stored under a fixed name:
 
 | ISO | File | benchmarkle setting |
 |---|---|---|
 | Windows Server 2022 | `windows_server_2022.iso` | `NUTANIX_ISO_WS2022` |
 | Windows Server 2025 | `windows_server_2025.iso` | `NUTANIX_ISO_WS2025` |
 | Windows 11 | `windows_11.iso` | `NUTANIX_ISO_WIN11` |
+| Nutanix VirtIO drivers | `nutanix_virtio.iso` | `NUTANIX_VIRTIO_ISO` |
 
 For each one, choose how it gets onto the appliance:
 
@@ -116,9 +117,11 @@ For each one, choose how it gets onto the appliance:
 - **Paste a link**: any http(s) link to an ISO; the appliance downloads it.
 - **Upload**: an ISO from your computer. It is sent in 16 MB pieces; if the upload stops (connection lost, page closed), choose the same file again and it carries on where it stopped.
 
+**The Nutanix VirtIO ISO** (Windows setup loads its storage and network drivers from it) can't be downloaded automatically: Nutanix publishes it only behind a free My Nutanix login. Sign in to the [Nutanix portal](https://portal.nutanix.com/page/downloads?product=ahv&bit=VirtIO) (*Downloads > AHV > VirtIO*), copy the download link of the VirtIO ISO (1.2.x) and use *Paste a link*: the link is temporary, so the appliance downloads it straight away. Or download it and use *Upload*. It isn't checked for updates; paste a new link when Nutanix releases a new version. The public Fedora `virtio-win` ISO is no substitute: benchmarkle needs the Nutanix folder layout (`Windows Server 2025\x64`) and its `Nutanix-VirtIO*.msi`.
+
 A download or upload runs in the background and shows in Activity. The appliance checks that the file is an ISO image, computes its SHA-256 (shown under the ISO, to compare with the publisher's), and only then replaces the previous file: the old one stays in use until the new one is complete. An interrupted download resumes when you press the button again. Each ISO is 5 to 8 GB; the page shows the free disk space, and the appliance's disk grows by itself when you enlarge the virtual disk.
 
-**Updates.** Once a day, when the page is opened, the appliance asks the source of every downloaded ISO whether a newer file exists (a HEAD request; nothing is downloaded). *Check for updates* does the same on demand. An ISO from Microsoft gets an update when Microsoft refreshes the file behind its link or when `catalogue.json` points at a newer release; one from a pasted link when the file at that link changes. *Update* (or *Update all*) downloads the new file. Uploaded ISOs can't be checked: upload the newer one.
+**Updates.** Once a day, when the page is opened, the appliance asks the source of every downloaded Windows ISO whether a newer file exists (a HEAD request; nothing is downloaded). *Check for updates* does the same on demand. An ISO from Microsoft gets an update when Microsoft refreshes the file behind its link or when `catalogue.json` points at a newer release; one from a pasted link when the file at that link changes. *Update* (or *Update all*) downloads the new file. Uploaded ISOs can't be checked: upload the newer one.
 
 **The ISO server.** Prism Central can't log in to the appliance, so the ISOs are served by a separate, read-only web server (`go-euc-iso-server`), **not through nginx and its login**: plain HTTP on **port 8090**, and only to private (local-network) addresses; anything else gets *403*. Each ISO has two URLs:
 

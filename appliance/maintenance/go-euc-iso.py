@@ -16,7 +16,8 @@ Commands:
     check-updates                 ask the source of every ISO whether a newer file exists (HEAD requests only)
     worker <slot>                 internal: the background job of download / upload-finish
 
-Slots, and the file each ISO is published as: windows_server_2022.iso, windows_server_2025.iso, windows_11.iso.
+Slots, and the file each ISO is published as: windows_server_2022.iso, windows_server_2025.iso, windows_11.iso and
+nutanix_virtio.iso (the Nutanix VirtIO drivers: paste a link or upload only, the Nutanix portal needs a login).
 go-euc-iso-server.py serves them read-only over plain HTTP on port 8090 to private (LAN) addresses, outside nginx and
 its login, because Prism Central downloads them itself. Every ISO also has a versioned URL,
 http://<appliance>:8090/<version>/<slot>.iso (version = the first 12 characters of its SHA-256): Prism Central names
@@ -52,13 +53,25 @@ SERVER_UNIT = "go-euc-iso-server.service"
 PORT = 8090
 SELF = os.path.realpath(__file__)
 USER_AGENT = "go-euc-appliance"
-SLOTS = {
-    "windows_server_2022": {"label": "Windows Server 2022", "variable": "NUTANIX_ISO_WS2022"},
-    "windows_server_2025": {"label": "Windows Server 2025", "variable": "NUTANIX_ISO_WS2025"},
-    "windows_11": {"label": "Windows 11", "variable": "NUTANIX_ISO_WIN11"},
-}
 GIB = 1024 ** 3
-MIN_SIZE, MAX_SIZE = 1 * GIB, 16 * GIB  # a Windows ISO is 4-8 GB
+MIB = 1024 ** 2
+WINDOWS = {"size": (1 * GIB, 16 * GIB, "a Windows installation ISO is 4 to 8 GB"), "updates": True}
+VIRTIO_PORTAL = "https://portal.nutanix.com/page/downloads?product=ahv&bit=VirtIO"
+SLOTS = {
+    "windows_server_2022": {"label": "Windows Server 2022", "variable": "NUTANIX_ISO_WS2022", **WINDOWS},
+    "windows_server_2025": {"label": "Windows Server 2025", "variable": "NUTANIX_ISO_WS2025", **WINDOWS},
+    "windows_11": {"label": "Windows 11", "variable": "NUTANIX_ISO_WIN11", **WINDOWS},
+    # Nutanix publishes its VirtIO ISO only behind a My Nutanix login: paste the temporary download link the portal
+    # gives, or upload the file. No update check (the link expires); benchmarkle needs Nutanix's own folder layout
+    # ("Windows Server 2025\x64") and Nutanix-VirtIO*.msi, so the public Fedora virtio-win ISO is no substitute.
+    "nutanix_virtio": {"label": "Nutanix VirtIO drivers", "variable": "NUTANIX_VIRTIO_ISO", "updates": False,
+                       "size": (10 * MIB, 4 * GIB, "the Nutanix VirtIO ISO is well under 4 GB"),
+                       "hint": "Needs a free My Nutanix login, so the appliance can't fetch it by itself. Sign in to the "
+                               "Nutanix portal, open Downloads > AHV > VirtIO, copy the download link of the VirtIO ISO "
+                               "(1.2.x) and paste it here: the link is temporary, the appliance downloads it at once. "
+                               "Or download it and upload it here.",
+                       "hint_link": VIRTIO_PORTAL},
+}
 DISK_MARGIN = 2 * GIB                   # left free after a download or upload
 CHUNK = 16 * 1024 * 1024                # browser upload chunk (nginx allows 20 MB on /api/iso/upload)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,199}$")
@@ -106,7 +119,7 @@ def ensure_dirs():
 def need_slot(data):
     slot = str(data.get("slot", ""))
     if slot not in SLOTS:
-        raise Fail("Pick Windows Server 2022, Windows Server 2025 or Windows 11.")
+        raise Fail("Pick Windows Server 2022, Windows Server 2025, Windows 11 or the Nutanix VirtIO drivers.")
     return slot
 
 
@@ -203,21 +216,28 @@ def valid_catalogue(data):
 def catalogue():
     """The Microsoft evaluation links: GO-EUC/go-euc-appliance main (cached 6 h), else the cache, else the built-in
     copy. Returns ({slot: {url, release}}, source)."""
-    cached = read_json(CATALOGUE_CACHE)
-    if cached and time.time() - cached.get("fetched", 0) < CATALOGUE_MAX_AGE and valid_catalogue(cached.get("data")):
-        return valid_catalogue(cached["data"]), "GitHub"
+    cached = read_json(CATALOGUE_CACHE) or {}
+    previous = valid_catalogue(cached.get("data"))
+    if time.time() - cached.get("fetched", 0) < CATALOGUE_MAX_AGE:
+        # A failed fetch is remembered too, so an appliance without internet doesn't wait on every status call
+        if previous:
+            return previous, "GitHub" if not cached.get("failed") else "GitHub (cached)"
+        return valid_catalogue(read_json(BUILTIN_CATALOGUE)) or {}, "built in"
+    data = None
     try:
         req = urllib.request.Request(REMOTE_CATALOGUE, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=10) as res:
-            data = json.loads(res.read(65536).decode("utf-8"))
-        if valid_catalogue(data):
-            ensure_dirs()
-            write_json(CATALOGUE_CACHE, {"fetched": time.time(), "data": data})
-            return valid_catalogue(data), "GitHub"
+            raw = json.loads(res.read(65536).decode("utf-8"))
+        data = raw if valid_catalogue(raw) else None
     except (OSError, ValueError, urllib.error.URLError):
-        pass
-    if cached and valid_catalogue(cached.get("data")):
-        return valid_catalogue(cached["data"]), "GitHub (cached)"
+        data = None
+    ensure_dirs()
+    if data:
+        write_json(CATALOGUE_CACHE, {"fetched": time.time(), "data": data})
+        return valid_catalogue(data), "GitHub"
+    write_json(CATALOGUE_CACHE, {"fetched": time.time(), "data": cached.get("data"), "failed": True})
+    if previous:
+        return previous, "GitHub (cached)"
     return valid_catalogue(read_json(BUILTIN_CATALOGUE)) or {}, "built in"
 
 
@@ -246,9 +266,10 @@ def resolve(url):
             "etag": headers.get("ETag") or None, "last_modified": headers.get("Last-Modified") or None, "file": name}
 
 
-def check_size(size):
-    if size is not None and not MIN_SIZE <= size <= MAX_SIZE:
-        raise Fail(f"That file is {fmt_gb(size)}: a Windows installation ISO is 4 to 8 GB.")
+def check_size(size, slot):
+    low, high, expect = SLOTS[slot]["size"]
+    if size is not None and not low <= size <= high:
+        raise Fail(f"That file is {fmt_gb(size)}: {expect}.")
 
 
 def check_disk(needed):
@@ -280,7 +301,8 @@ def cmd_status(_):
     for slot, info in SLOTS.items():
         meta = read_json(meta_path(slot)) if os.path.exists(iso_path(slot)) else None
         entry = {"slot": slot, "label": info["label"], "variable": info["variable"], "file": f"{slot}.iso",
-                 "present": bool(meta), "job": job_status(slot), "evaluation": cat.get(slot)}
+                 "present": bool(meta), "job": job_status(slot), "evaluation": cat.get(slot),
+                 "updates": info["updates"], "hint": info.get("hint"), "hint_link": info.get("hint_link")}
         if meta:
             entry.update({k: meta.get(k) for k in ("size", "sha256", "version", "source", "source_url", "release",
                                                     "original_name", "updated")})
@@ -312,7 +334,7 @@ def cmd_download(data):
             raise Fail(f"No Microsoft evaluation link is known for {SLOTS[slot]['label']}: paste a link instead.")
         url, source, release = entry["url"], "microsoft", entry["release"]
     found = resolve(url)
-    check_size(found["size"])
+    check_size(found["size"], slot)
     old = read_json(work(slot, "job")) or {}
     resume = (old.get("kind") == "download" and (old.get("resolved") or {}).get("url") == found["url"]
               and (old.get("resolved") or {}).get("size") == found["size"] and found["size"] is not None)
@@ -339,7 +361,7 @@ def cmd_upload_start(data):
         size = int(data.get("size"))
     except (TypeError, ValueError):
         raise Fail("The file size is missing.")
-    check_size(size)
+    check_size(size, slot)
     old = read_json(work(slot, "job")) or {}
     offset = part_size(slot) if (old.get("kind") == "upload" and old.get("name") == name and old.get("size") == size) else 0
     if offset == 0 or offset > size:
@@ -392,7 +414,7 @@ def cmd_check_updates(_):
     results = {}
     for slot in SLOTS:
         meta = read_json(meta_path(slot)) if os.path.exists(iso_path(slot)) else None
-        if not meta or meta.get("source") not in ("microsoft", "url"):
+        if not meta or not SLOTS[slot]["updates"] or meta.get("source") not in ("microsoft", "url"):
             continue
         entry = cat.get(slot) if meta["source"] == "microsoft" else {"url": meta.get("source_url"), "release": ""}
         if not entry or not entry.get("url"):
@@ -467,7 +489,7 @@ def worker(slot):
         remove(part, work(slot, "job"))
         raise Fail("this is not an ISO image (no ISO 9660 volume descriptor); the file was removed")
     total = os.path.getsize(part)
-    check_size(total)
+    check_size(total, slot)
     digest = hashlib.sha256()
     done, last = 0, 0.0
     print("[iso] computing SHA-256", flush=True)

@@ -60,7 +60,7 @@ flowchart LR
 - **One way in:** nginx is the only container published on ports 80, 443 and 8086 (8080, 4443 and 8086 with the alternative ports). It terminates TLS (self-signed or Let's Encrypt) and routes requests to the containers on the internal Docker network.
 - **Not reachable from outside:** InfluxDB and GO-EUC Web aren't published on the host. Grafana listens on `127.0.0.1:3000` only. The landing page's API backend runs on the host, and nginx reaches it through a Unix socket (`/opt/influx-grafana/run/api.sock`), so it never listens on the network.
 - **Portainer** is the exception: it's also published directly on 9443, its own HTTPS port.
-- **The ISO server** (`go-euc-iso-server`, a host service) serves the Windows installation ISOs on 8090 outside nginx, because Prism Central downloads them and can't log in. It is read-only, serves only the three ISOs, answers only private (local-network) addresses and runs as an unprivileged, sandboxed systemd user. See [Testing with benchmarkle](testing-with-benchmarkle.md#7-on-prem-providers).
+- **The ISO server** (`go-euc-iso-server`, a host service) serves the Windows installation ISOs on 8090 outside nginx, because Prism Central downloads them and can't log in. It is read-only, serves only those ISOs (Windows and the Nutanix VirtIO drivers), answers only private (local-network) addresses and runs as an unprivileged, sandboxed systemd user. See [Testing with benchmarkle](testing-with-benchmarkle.md#7-on-prem-providers).
 
 ## Ports
 

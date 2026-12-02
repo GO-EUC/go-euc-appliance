@@ -290,7 +290,7 @@ def _benchmarkle(command, payload=b""):
 
 ISO_CMD = "/usr/local/bin/go-euc-iso.py"
 ISO_WORK_DIR = "/var/lib/go-euc/iso-work"  # go-euc-iso.py: <slot>.job (the upload) and <slot>.part (its data)
-ISO_SLOTS = ("windows_server_2022", "windows_server_2025", "windows_11")
+ISO_SLOTS = ("windows_server_2022", "windows_server_2025", "windows_11", "nutanix_virtio")
 ISO_POST = ("download", "upload-start", "upload-finish", "cancel", "delete", "check-updates")
 ISO_CHUNK_MAX = 20 * 1024 * 1024  # nginx allows 20 MB on /api/iso/upload; the page sends 16 MB chunks
 

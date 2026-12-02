@@ -1523,10 +1523,10 @@ EOF
       <h3 class="subhead">On-prem providers</h3>
       <div class="card step" id="onpremCard">
         <h3><span class="step__no">7</span> On-prem providers <span id="onpremBadge" class="badge">checking...</span></h3>
-        <p>A research can also run on your own Nutanix CE cluster. benchmarkle builds the Windows images there itself, from installation ISOs that Prism Central downloads from this appliance.</p>
+        <p>A research can also run on your own Nutanix CE cluster. benchmarkle builds the Windows images there itself, from installation ISOs and the Nutanix VirtIO drivers that Prism Central downloads from this appliance.</p>
         <div class="panel" id="isoPanel">
-          <h4>Windows installation ISOs <span id="isoBadge" class="badge">checking...</span></h4>
-          <p>Use English (en-US) media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key; or paste a link to an ISO, or upload one from this computer. Each is stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code> or <code>windows_11.iso</code>, and the appliance checks its source for newer files.</p>
+          <h4>Installation ISOs <span id="isoBadge" class="badge">checking...</span></h4>
+          <p>Use English (en-US) Windows media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key; or paste a link to an ISO, or upload one from this computer. They are stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code>, <code>windows_11.iso</code> and <code>nutanix_virtio.iso</code>, and the appliance checks the Windows ISOs' sources for newer files.</p>
           <p class="hint">Served by the appliance's own ISO server at <a id="isoBase" href="#" target="_blank" rel="noopener">port 8090</a>: plain HTTP outside the web login (Prism Central can't log in), read-only, and only to local-network (private) addresses. Give Prism Central the versioned URL shown for each ISO: it changes with every update, so Prism downloads the new file instead of reusing the old one.</p>
           <div class="hint warn" id="isoServerWarn" hidden></div>
           <div id="isoList"></div>
@@ -2551,9 +2551,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           const sha = isoHint(`SHA-256 ${i.sha256}`); sha.classList.add('iso__sha');
           row.append(sha);
           if (upd) row.append(isoHint(`Update available: ${i.update.detail}${i.update.size ? ` (${fmtSize(i.update.size)})` : ''}. The current file stays in use until the new one is downloaded and checked.`, true));
-          else if (i.update && i.update.error) row.append(isoHint(`Couldn't check for updates: ${i.update.error}`, true));
+          else if (i.updates && i.update && i.update.error) row.append(isoHint(`Couldn't check for updates: ${i.update.error}`, true));
         } else if (!busy) {
           row.append(isoHint(i.evaluation ? `Not added yet. Microsoft's evaluation: ${i.evaluation.release}.` : 'Not added yet.'));
+          if (i.hint) {
+            const h = isoHint(i.hint + ' ');
+            if (i.hint_link) h.append(link(i.hint_link, 'Nutanix portal: VirtIO downloads'));
+            row.append(h);
+          }
         }
         if (busy) {
           const bar = document.createElement('progress'); bar.max = 100;
@@ -2562,9 +2567,9 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           row.append(bar, isoHint(isoJobText(i) + (i.job.state === 'uploading' && !iso.uploads[i.slot] ? '. Choose the same file with Upload to resume.' : '')));
         }
         const actions = document.createElement('div'); actions.className = 'iso__actions';
-        const link = document.createElement('div'); link.className = 'iso__link'; link.hidden = true;
+        const linkBox = document.createElement('div'); linkBox.className = 'iso__link'; linkBox.hidden = true;
         const linkInput = document.createElement('input'); linkInput.type = 'text'; linkInput.placeholder = 'https://.../file.iso';
-        link.append(linkInput, isoBtn('Download', () => isoDownload(i, linkInput.value.trim()), 'primary'));
+        linkBox.append(linkInput, isoBtn('Download', () => isoDownload(i, linkInput.value.trim()), 'primary'));
         const file = document.createElement('input'); file.type = 'file'; file.accept = '.iso'; file.hidden = true;
         file.addEventListener('change', () => { if (file.files[0]) isoUpload(i, file.files[0]); });
         if (busy && !(i.job.state === 'uploading' && !iso.uploads[i.slot])) {
@@ -2574,14 +2579,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
           if (i.evaluation && !(i.present && i.source === 'microsoft')) {
             actions.append(isoBtn('Download evaluation', () => isoDownload(i, ''), upd || i.present ? '' : 'primary', `${i.evaluation.release}, from Microsoft`));
           }
-          actions.append(isoBtn('Paste a link', () => { link.hidden = !link.hidden; if (!link.hidden) linkInput.focus(); }));
+          actions.append(isoBtn('Paste a link', () => { linkBox.hidden = !linkBox.hidden; if (!linkBox.hidden) linkInput.focus(); }));
           actions.append(isoBtn(i.job.state === 'uploading' ? 'Resume upload' : 'Upload', () => file.click()));
           if (i.job.state === 'uploading') actions.append(isoBtn('Cancel upload', () => isoCancel(i)));
           if (i.present) actions.append(isoBtn('Delete', () => isoDelete(i)));
         }
-        row.append(actions, link, file);
-        if (typed[i.slot] && !link.querySelector('input').disabled) {
-          link.hidden = false; linkInput.value = typed[i.slot].value;
+        row.append(actions, linkBox, file);
+        if (typed[i.slot]) {
+          linkBox.hidden = false; linkInput.value = typed[i.slot].value;
           if (typed[i.slot].focus) setTimeout(() => linkInput.focus(), 0);
         }
         isoFollow(i);
@@ -2590,12 +2595,12 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       document.getElementById('isoList').replaceChildren(...rows);
       const ready = s.isos.filter((i) => i.present).length;
       const updates = s.isos.filter((i) => i.present && i.update && i.update.available);
-      setBadge(document.getElementById('isoBadge'), updates.length ? `${updates.length} update${updates.length > 1 ? 's' : ''}` : `${ready} of 3 added`, ready && !updates.length ? 'ok' : '');
-      setBadge(document.getElementById('onpremBadge'), `${ready} of 3 ISOs`, ready ? 'ok' : '');
+      setBadge(document.getElementById('isoBadge'), updates.length ? `${updates.length} update${updates.length > 1 ? 's' : ''}` : `${ready} of ${s.isos.length} added`, ready && !updates.length ? 'ok' : '');
+      setBadge(document.getElementById('onpremBadge'), `${ready} of ${s.isos.length} ISOs`, ready ? 'ok' : '');
       const base = document.getElementById('isoBase');
       base.href = s.server.base_url + '/'; base.textContent = s.server.base_url + '/';
       needsHint('isoServerWarn', s.server.running ? '' : 'The ISO server (go-euc-iso-server) is not running, so Prism Central cannot download the ISOs: run Maintenance > Run Full Appliance Update, or restart the appliance.');
-      document.getElementById('isoInfo').textContent = `Free disk: ${fmtSize(s.disk.free)} of ${fmtSize(s.disk.total)} (each ISO needs 5 to 8 GB). `
+      document.getElementById('isoInfo').textContent = `Free disk: ${fmtSize(s.disk.free)} of ${fmtSize(s.disk.total)} (each Windows ISO needs 5 to 8 GB). `
         + (s.updates_checked ? `Updates checked ${new Date(s.updates_checked).toLocaleString()}.` : '');
       const upAll = document.getElementById('isoUpdateAllBtn');
       upAll.hidden = updates.length < 2;
@@ -2610,7 +2615,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       if (s.isos.some((i) => i.job.state === 'running')) iso.timer = setTimeout(loadIso, 3000);
       // Once a day, ask the sources of the downloaded ISOs whether a newer file exists (HEAD requests only).
       const stale = !s.updates_checked || Date.now() - new Date(s.updates_checked).getTime() > 86400000;
-      if (!iso.autoChecked && stale && s.isos.some((i) => i.present && i.source !== 'upload')) {
+      if (!iso.autoChecked && stale && s.isos.some((i) => i.present && i.updates && i.source !== 'upload')) {
         iso.autoChecked = true;
         isoCall('check-updates').then((r) => { if (r.ok) renderIso(r); }).catch(() => {});
       }
