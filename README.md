@@ -17,6 +17,7 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 - **New to the appliance?** Follow [docs/getting-started.md](docs/getting-started.md): requirements, download, import on VMware, Hyper-V, Nutanix or Proxmox, setup, first login, next steps and troubleshooting.
 - **Download:** [Releases](https://github.com/GO-EUC/Influx_grafana_deploy/releases), with OVA (VMware) and VHD (Hyper-V, Nutanix AHV, Proxmox VE/KVM) links and checksums in each release.
 - **How it fits together:** [docs/architecture.md](docs/architecture.md): ports, request routing, data flow, and what to forward on a router.
+- **Windows and VirtIO ISOs for on-prem research:** [docs/iso-downloads.md](docs/iso-downloads.md): where the downloads come from, what the appliance does with them, and how to update a link for a new release.
 - **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
 - **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): DNS, port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).

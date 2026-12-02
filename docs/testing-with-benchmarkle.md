@@ -104,6 +104,8 @@ benchmarkle can also run a research on your own Nutanix CE cluster (with Prism C
 
 ### Installation ISOs
 
+How the downloads work, why they need no sign-in, and how to update a link for a new release: [ISO downloads](iso-downloads.md).
+
 Four ISOs, each stored under a fixed name:
 
 | ISO | File | benchmarkle setting |
