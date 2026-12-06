@@ -2,7 +2,7 @@
 
 Use this guide when a new release of the GO-EUC appliance comes out and you want to move to it with your data.
 
-**Why a new appliance?** *Run Full Appliance Update* updates Ubuntu, the containers, the dashboards and Telegraf, but not the appliance's own setup scripts. A new release (security fixes, collectors, the landing page) therefore means deploying a new appliance and moving your data across. It takes about 30 minutes plus copy time, and your old appliance stays untouched until you decide to switch it off.
+**Do you need a new appliance?** Usually not: *Maintenance → Update appliance* installs a newer release in place ([Updating the appliance](updates.md)). Move to a fresh appliance after a long gap, between major releases, or when you want a clean start; an appliance from before in-place updates (v4.0 and older) has no *Update appliance* and needs this guide once. It takes about 30 minutes plus copy time, and your old appliance stays untouched until you decide to switch it off.
 
 ## How it works
 
@@ -16,7 +16,7 @@ Use this guide when a new release of the GO-EUC appliance comes out and you want
 | Copied by `go-euc-migrate` | You redo on the new appliance |
 |---|---|
 | All InfluxDB data: every bucket, every point | **Telegraf on the Windows machines**: install the new appliance's config (new address and token) |
-| Dashboards you created yourself in Grafana (into a *Migrated from &lt;old&gt;* folder) | **Infrastructure collectors** (vSphere, Nutanix, Proxmox): re-enter them on the landing page, since their passwords never leave the old appliance |
+| Dashboards you created yourself in Grafana (into a *Migrated from &lt;old&gt;* folder) | **Monitoring** (the vSphere, Nutanix and Proxmox collectors): run the hypervisor setup again or re-enter *Monitoring settings* on the landing page, since their passwords never leave the old appliance |
 | | **Proxmox Metric Server**, if you use it: point it at the new appliance |
 | | **Let's Encrypt**, if you use it: move the DNS name, then request the certificate again |
 
@@ -76,7 +76,7 @@ If it asks for a token, it couldn't read the old `config.txt` (for example, a cu
   Copy-Item .\telegraf.conf C:\Telegraf\telegraf.conf -Force
   Restart-Service telegraf
   ```
-- **Infrastructure collectors.** Fill in their cards on the new landing page and click *Save and Start*.
+- **Monitoring (collectors).** Under *On-Prem Providers* on the new landing page: run the hypervisor's setup again, or fill in its *Monitoring settings* and click *Save and Start*.
 - **Proxmox Metric Server.** In Proxmox, edit the metric server (Datacenter → Metric Server), or remove it and re-add it with the values from the new appliance's Proxmox card.
 - **Let's Encrypt.** Point the DNS name at the new appliance, then use *Setup → 3 Certificates* on the new landing page.
 - Update any bookmarks or documentation that use the old address.

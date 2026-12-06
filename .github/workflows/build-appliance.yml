@@ -100,6 +100,9 @@ jobs:
           VIRT_CUSTOMIZE_DEBUG: "true"
           VIRT_CUSTOMIZE_NO_NETWORK: "true"
           USE_SUDO_FOR_VIRT_CUSTOMIZE: "true"
+          # The release stamp (/etc/go-euc/release): the release tag, or "dev" for a build that isn't a release.
+          APPLIANCE_RELEASE: ${{ steps.version.outputs.release_tag || 'dev' }}
+          APPLIANCE_COMMIT: ${{ github.sha }}
           # Bake the dashboard bundle location (published below on main) into the image.
           DASHBOARDS_ZIP_URL: ${{ vars.AZURE_STORAGE_ACCOUNT && format('https://{0}.blob.core.windows.net/files/Dashboards.zip', vars.AZURE_STORAGE_ACCOUNT) || '' }}
         run: bash appliance/build-appliance.sh

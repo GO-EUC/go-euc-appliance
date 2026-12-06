@@ -38,6 +38,8 @@ The images are too large for GitHub Release assets, so each GitHub Release body 
 
 Releases are created only when you decide, never automatically.
 
+**Appliances update themselves from releases** ([updates.md](updates.md)): *Update appliance* installs exactly the files in `appliance/build-appliance.sh`'s `--copy-in` list (keep that format: `--copy-in "${ROOT_DIR}/<path>:<directory>"`, and links as `--run-command "ln -sf <target> <link>"`), writes the landing page from the `cat > "${PUBLIC_INDEX_FILE}" <<'EOF'` block of `go-euc-firstboot.sh`, and runs `go-euc-local-access.sh` and `go-euc-sso.py apply`. So a change to an appliance's configuration (nginx, compose, systemd) must be idempotent and reachable from those steps, or older appliances won't get it. The build stamps the release (`APPLIANCE_RELEASE`, from the workflow's version, else `dev`) into `/etc/go-euc/release`.
+
 ### Versions
 
 | Release type | When | Example |

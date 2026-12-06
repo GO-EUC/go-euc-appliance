@@ -1,8 +1,9 @@
 // GO-EUC appliance: Research Builder.
 // A guided editor for GO-EUC/benchmarkle research files, based on its guides (docs/designing-a-research.md and, per
 // cloud, docs/<cloud>/README.md, test-scenario-catalogue.md and framework-limits.md). A research runs on one cloud:
-// Azure (research.cloud missing or "azure"), AWS EC2 (research.cloud "aws") or Google Compute Engine (research.cloud
-// "gcp"). A cloud is offered when the appliance says benchmarkle has it (builder-context clouds.<cloud>.available).
+// Azure (research.cloud missing or "azure"), AWS EC2 (research.cloud "aws"), Google Compute Engine (research.cloud
+// "gcp") or on-prem Nutanix CE ("nutanix"), VMware vSphere ("vsphere") or Proxmox VE ("proxmox"). A platform is offered when the appliance says benchmarkle
+// has it (builder-context clouds.<cloud>.available).
 // It talks to /api/benchmarkle/* on the appliance, which holds the GitHub token and the cloud sign-ins. The draft
 // lives in this browser (localStorage).
 'use strict';
@@ -22,7 +23,7 @@ const OBUX_SETTINGS = {
 const AZURE = {
   label: 'Azure',
   settings: Object.assign({
-    location: { label: 'Location', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. The analysis shows CPU metrics only when only the region differs.' },
+    location: { label: 'Location', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. When only the region differs, the summary has no focus.' },
     vm_size: { label: 'VM size', kind: 'text', rec: 'tag sku', note: 'The analysis adds CPU and memory metrics when the size differs. Sizes have different disk caps, which changes storage results too.' },
     image_publisher: { label: 'Image publisher', kind: 'text', rec: null, note: 'Not recorded: only image_sku is. Server images (MicrosoftWindowsServer) are untested as a desktop.' },
     image_offer: { label: 'Image offer', kind: 'text', rec: null, note: 'Not recorded, but a different image_sku is enough for the analysis.' },
@@ -30,18 +31,19 @@ const AZURE = {
     image_version: { label: 'Image version', kind: 'text', rec: null, note: 'Not recorded, and every scenario installs the current updates, so patch-level differences mostly disappear (catalogue 1.6).' },
     os_disk_type: { label: 'OS disk type', kind: 'enum', rec: 'tag disk_sku', note: '' },
     os_disk_size_gb: { label: 'OS disk size (GB)', kind: 'int', min: 128, max: 4095, rec: 'tag disk_size', note: 'Disks come in size tiers (P10 128, P15 256, P20 512, P30 1024, P40 2048, P50 4096 GiB). Test on tier boundaries.' },
-    os_disk_caching: { label: 'Disk caching', kind: 'enum', rec: null, note: 'Not recorded and not detected as a storage change: the report gets CPU metrics only. The scenario name is the only label.' },
+    os_disk_caching: { label: 'Disk caching', kind: 'enum', rec: null, note: 'Not recorded: the analysis compares every metric, but the summary has no focus and the scenario name is the only label.' },
     os_disk_placement: { label: 'Ephemeral placement', kind: 'enum', rec: 'disk_sku = Ephemeral_<placement>', note: 'Ephemeral needs Standard_LRS, ReadOnly caching, a VM size with a local disk and a size that fits it.' },
-    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the analysis shows CPU metrics only.' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the summary then has no focus.' },
   }, OBUX_SETTINGS),
   fixed: ['location', 'vm_size', 'image_publisher', 'image_offer', 'image_sku', 'image_version', 'os_disk_type',
     'os_disk_size_gb', 'os_disk_caching', 'os_disk_placement', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
   vary: ['image_sku', 'image_offer', 'image_publisher', 'image_version', 'vm_size', 'os_disk_type', 'os_disk_size_gb',
     'os_disk_caching', 'os_disk_placement', 'location', 'vm_count'],
   unrecorded: new Set(['location', 'image_publisher', 'image_offer', 'image_version', 'os_disk_caching', 'obux.timeout_minutes']),
-  // The analysis adds disk metrics only when one of these differs (framework-limits.md, Analysis).
-  diskProfile: new Set(['os_disk_type', 'os_disk_size_gb', 'vm_size', 'image_sku', 'os_disk_placement']),
-  cpuOnly: 'caching, location or vm_count',
+  // Recorded settings that give the analysis summary a focus (framework-limits.md, Analysis): every research compares
+  // disk, CPU and memory, but when only other settings differ the summary has no focus.
+  focus: new Set(['os_disk_type', 'os_disk_size_gb', 'vm_size', 'image_sku', 'os_disk_placement']),
+  noFocus: 'caching, location or vm_count',
   enums: {
     os_disk_type: ['Standard_LRS', 'StandardSSD_LRS', 'Premium_LRS', 'PremiumV2_LRS', 'StandardSSD_ZRS', 'Premium_ZRS'],
     os_disk_caching: ['None', 'ReadOnly', 'ReadWrite'],
@@ -60,7 +62,7 @@ const AZURE = {
 const AWS = {
   label: 'AWS',
   settings: Object.assign({
-    location: { label: 'Region', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. The analysis shows CPU metrics only when only the region differs. vCPU and VPC quotas are per region.' },
+    location: { label: 'Region', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. When only the region differs, the summary has no focus. vCPU and VPC quotas are per region.' },
     vm_size: { label: 'Instance type', kind: 'text', rec: 'tag sku', note: 'The analysis adds CPU and memory metrics when the type differs. The size also sets the EBS and network bandwidth, so storage results change too. Windows needs x86_64: no Graviton (m7g, c8g).' },
     'aws.ami_owner': { label: 'AMI owner', kind: 'text', rec: null, note: 'Not recorded. amazon, self or an account id; a custom AMI must run EC2Launch and generate the Administrator password (catalogue 1.3).' },
     'aws.ami_name': { label: 'AMI name filter', kind: 'text', rec: 'tag image_sku (the resolved AMI name)', note: 'The newest match is used, so two scenarios can get different monthly AMIs; the resolved name is recorded. Pin a full, dated name to fix one AMI. Windows Server Full only: Core has no desktop for OBUX.' },
@@ -68,15 +70,15 @@ const AWS = {
     'aws.root_volume_type': { label: 'Root volume type', kind: 'enum', rec: 'tag disk_sku', note: 'gp3 vs gp2 vs io1/io2. io1/io2 need IOPS; gp2 takes no IOPS; throughput is gp3 only.' },
     'aws.root_volume_iops': { label: 'Volume IOPS', kind: 'int', min: 100, max: 256000, optional: 'AWS default (gp3: 3000)', rec: 'part of disk_sku', note: 'Required for io1/io2, not allowed with gp2. EBS allows at most 500 (gp3), 50 (io1) or 1000 (io2) IOPS per GiB. A small instance can cap a fast volume.' },
     'aws.root_volume_throughput': { label: 'Volume throughput (MB/s)', kind: 'int', min: 125, max: 2000, optional: 'AWS default (gp3: 125)', rec: 'part of disk_sku', note: 'gp3 only, at most 0.25 MB/s per IOPS.' },
-    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the analysis shows CPU metrics only.' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the summary then has no focus.' },
   }, OBUX_SETTINGS),
   fixed: ['location', 'vm_size', 'aws.ami_owner', 'aws.ami_name', 'os_disk_size_gb', 'aws.root_volume_type', 'aws.root_volume_iops',
     'aws.root_volume_throughput', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
   vary: ['vm_size', 'aws.ami_name', 'aws.ami_owner', 'aws.root_volume_type', 'aws.root_volume_iops', 'aws.root_volume_throughput',
     'os_disk_size_gb', 'location', 'vm_count'],
   unrecorded: new Set(['location', 'aws.ami_owner', 'obux.timeout_minutes']),
-  diskProfile: new Set(['vm_size', 'aws.ami_name', 'aws.root_volume_type', 'aws.root_volume_iops', 'aws.root_volume_throughput', 'os_disk_size_gb']),
-  cpuOnly: 'the region, the AMI owner or vm_count',
+  focus: new Set(['vm_size', 'aws.ami_name', 'aws.root_volume_type', 'aws.root_volume_iops', 'aws.root_volume_throughput', 'os_disk_size_gb']),
+  noFocus: 'the region, the AMI owner or vm_count',
   enums: { 'aws.root_volume_type': ['gp3', 'gp2', 'io1', 'io2'] },
   // Used when the appliance doesn't know the regions (the list then comes from the AWS sign-in).
   regions: [
@@ -90,7 +92,7 @@ const AWS = {
 const GCP = {
   label: 'GCP',
   settings: Object.assign({
-    location: { label: 'Region', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. The analysis shows CPU metrics only when only the region differs. The CPU, external IP and disk quotas are per region.' },
+    location: { label: 'Region', kind: 'location', rec: null, note: 'Not recorded in InfluxDB: put it in the scenario name. When only the region differs, the summary has no focus. The CPU, external IP and disk quotas are per region.' },
     'gcp.zone': { label: 'Zone', kind: 'text', optional: 'first zone that offers the type', rec: null, note: 'Not recorded. A zone of the region (europe-west4-a). Without it each machine type gets the first UP zone of the region that offers it, which can differ between types. A scenario in another region needs its own zone.' },
     vm_size: { label: 'Machine type', kind: 'text', rec: 'tag sku', note: 'The analysis adds CPU and memory metrics when the type differs. The vCPU count also sets the network bandwidth and the disk caps. Windows needs x86_64: no Arm (t2a, c4a). Custom types read n2-custom-4-16384.' },
     'gcp.image_project': { label: 'Image project', kind: 'text', rec: null, note: 'Not recorded. windows-cloud has the license-included Windows Server images; your own project for a golden image (catalogue 1.3).' },
@@ -100,15 +102,15 @@ const GCP = {
     'gcp.boot_disk_type': { label: 'Boot disk type', kind: 'enum', rec: 'tag disk_sku', note: 'The machine series must support the type: C4 and N4 only Hyperdisk, N2, N2D, E2 and T2D only pd-*, C3 both. pd-extreme needs IOPS and a large machine type.' },
     'gcp.boot_disk_iops': { label: 'Boot disk IOPS', kind: 'int', min: 100, max: 160000, optional: 'GCE default', rec: 'part of disk_sku', note: 'Required for pd-extreme, optional for hyperdisk-balanced, not allowed with pd-balanced, pd-ssd and pd-standard.' },
     'gcp.boot_disk_throughput': { label: 'Boot disk throughput (MB/s)', kind: 'int', min: 140, max: 2400, optional: 'GCE default', rec: 'part of disk_sku', note: 'hyperdisk-balanced only. Set IOPS and throughput explicitly: GCE\'s defaults depend on the disk size.' },
-    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the analysis shows CPU metrics only. Every VM needs an external IP (IN_USE_ADDRESSES quota).' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: 'number of VMs', note: 'Varying vm_count is a sample-size pilot (catalogue 6.4); the summary then has no focus. Every VM needs an external IP (IN_USE_ADDRESSES quota).' },
   }, OBUX_SETTINGS),
   fixed: ['location', 'gcp.zone', 'vm_size', 'gcp.image_project', 'gcp.image_family', 'gcp.image', 'os_disk_size_gb', 'gcp.boot_disk_type',
     'gcp.boot_disk_iops', 'gcp.boot_disk_throughput', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
   vary: ['vm_size', 'gcp.image_family', 'gcp.image', 'gcp.image_project', 'gcp.boot_disk_type', 'gcp.boot_disk_iops', 'gcp.boot_disk_throughput',
     'os_disk_size_gb', 'location', 'gcp.zone', 'vm_count'],
   unrecorded: new Set(['location', 'gcp.zone', 'gcp.image_project', 'obux.timeout_minutes']),
-  diskProfile: new Set(['vm_size', 'gcp.image_family', 'gcp.image', 'gcp.boot_disk_type', 'gcp.boot_disk_iops', 'gcp.boot_disk_throughput', 'os_disk_size_gb']),
-  cpuOnly: 'the region, the zone, the image project or vm_count',
+  focus: new Set(['vm_size', 'gcp.image_family', 'gcp.image', 'gcp.boot_disk_type', 'gcp.boot_disk_iops', 'gcp.boot_disk_throughput', 'os_disk_size_gb']),
+  noFocus: 'the region, the zone, the image project or vm_count',
   enums: { 'gcp.boot_disk_type': ['pd-balanced', 'pd-ssd', 'pd-standard', 'pd-extreme', 'hyperdisk-balanced'] },
   // Used when the appliance doesn't know the regions (the list then comes from the Google Cloud sign-in).
   regions: [
@@ -119,10 +121,173 @@ const GCP = {
   ].map(([geo, list]) => [geo, list.map(([name, city]) => [name, `${name} · ${city}`])]),
   check: 'machine types, image and CPU quota',
 };
-const CLOUDS = { azure: AZURE, aws: AWS, gcp: GCP };
+// Nutanix CE (on-prem, docs/nutanix/): the VMs are clones of a Packer-built Prism image on your own cluster. The subnet
+// and the storage container are environment settings, not research settings; a research without location runs on the
+// environment's cluster (NUTANIX_CLUSTER).
+const NTX_SIZE = /^([1-9][0-9]?)vcpu-([1-9][0-9]{0,2})gb$/;
+const NTX_OS = ['windows-server-2025', 'windows-server-2022', 'windows-desktop-11'];
+const NUTANIX = {
+  label: 'Nutanix',
+  onprem: true, // runs on this appliance's self-hosted runner, on your own hardware
+  coresKey: 'nutanix.cores_per_socket',
+  checkAccount: 'user name (a Prism Viewer account is enough)',
+  settings: Object.assign({
+    location: { label: 'Cluster', kind: 'text', optional: "the environment's NUTANIX_CLUSTER", rec: null, note: 'Not recorded. A Prism Element cluster registered to your Prism Central. Leave it empty to use your environment\'s cluster: the file then runs in anyone\'s lab. Every cluster used needs the environment\'s subnet.' },
+    vm_size: { label: 'VM shape', kind: 'text', rec: 'tag sku', note: '<vCPUs>vcpu-<memory>gb, for example 4vcpu-16gb or 8vcpu-32gb. All VMs of a scenario run at once on your hosts: vm_count × memory must fit the free memory of the cluster, and more vCPUs than host threads measures contention.' },
+    image_sku: { label: 'Image', kind: 'text', rec: 'tag image_sku', note: 'The Prism image the VMs are cloned from. The prefix is the OS (windows-server-2025, windows-server-2022 or windows-desktop-11); a suffix names your own build (windows-server-2025-2026-01). A missing image is built by Packer before the first scenario (1-3 hours).' },
+    os_disk_size_gb: { label: 'OS disk size (GB)', kind: 'int', min: 40, max: 4096, rec: 'tag disk_size', note: 'At least the disk of the image: 40 GB for Windows Server, 64 GB for Windows 11. The storage container is your environment\'s, the same for every scenario.' },
+    'nutanix.cores_per_socket': { label: 'Cores per socket', kind: 'int', min: 1, max: 16, rec: null, note: 'Not recorded. Sockets = vCPUs ÷ cores per socket, so the vCPUs must be divisible by it (catalogue 2.3).' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: null, note: 'Not recorded. On Nutanix vm_count is the load as well as the sample size: keep it the same in every scenario (catalogue 6.4 varies it on purpose).' },
+  }, OBUX_SETTINGS),
+  fixed: ['location', 'vm_size', 'image_sku', 'os_disk_size_gb', 'nutanix.cores_per_socket', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
+  vary: ['vm_size', 'image_sku', 'os_disk_size_gb', 'nutanix.cores_per_socket', 'location', 'vm_count'],
+  unrecorded: new Set(['location', 'nutanix.cores_per_socket', 'vm_count', 'obux.timeout_minutes']),
+  focus: new Set(['vm_size', 'image_sku', 'os_disk_size_gb']),
+  noFocus: 'the cluster, the cores per socket or vm_count',
+  enums: {},
+  regions: [],
+  check: 'cluster, subnet, memory and images',
+  account: 'Prism Central', // what the Check step signs in to
+};
+// VMware vSphere (on-prem, docs/vsphere/): the VMs are linked or full clones of a Packer-built template on one ESXi host
+// (location, default VSPHERE_HOST). Every non-default vsphere setting becomes part of the sku or disk_sku label.
+const VS_TEMPLATE_GB = (image) => (/^windows-desktop-11/.test(image || '') ? 64 : 128); // the templates' disks (thin)
+const VSPHERE = {
+  label: 'vSphere',
+  onprem: true,
+  coresKey: 'vsphere.cores_per_socket',
+  checkAccount: 'user name (a read-only vCenter account is enough)',
+  settings: Object.assign({
+    location: { label: 'ESXi host', kind: 'text', optional: "the environment's VSPHERE_HOST", rec: null, note: 'Not recorded. The host, by its name in vCenter, that runs every VM of the scenario (no DRS). Leave it empty to use your environment\'s host: the file then runs in anyone\'s lab. A host that doesn\'t mount the template\'s datastore needs a full clone.' },
+    vm_size: { label: 'VM shape', kind: 'text', rec: 'tag sku', note: '<vCPUs>vcpu-<memory>gb, for example 4vcpu-16gb. All VMs of a scenario run at once on one host: vm_count × memory must fit it, and more vCPUs than its logical CPUs measures contention.' },
+    image_sku: { label: 'Template', kind: 'text', rec: 'tag image_sku', note: 'The vSphere template the VMs are cloned from (in VSPHERE_FOLDER). The prefix is the OS (windows-server-2025, windows-server-2022 or windows-desktop-11); a suffix names your own build. A missing template is built by Packer first (1-3 hours).' },
+    os_disk_size_gb: { label: 'OS disk size (GB)', kind: 'int', min: 40, max: 4096, rec: 'tag disk_size', note: 'A linked clone keeps the template\'s disk: 128 GB for Windows Server, 64 GB for Windows 11 (vSphere can\'t grow a delta disk). Other sizes need a full clone.' },
+    'vsphere.datastore': { label: 'Datastore', kind: 'text', optional: "the environment's VSPHERE_DATASTORE", rec: 'disk_sku', note: 'Of the OS disk. A linked clone stays on the template\'s datastore, so another datastore needs a full clone.' },
+    'vsphere.clone': { label: 'Clone', kind: 'enum', rec: 'disk_sku (_full)', note: 'linked: a delta disk on the template\'s snapshot (fast, little space, the template\'s disk size and datastore). full: a copy of the template disk.' },
+    'vsphere.disk_provisioning': { label: 'Disk provisioning', kind: 'enum', rec: 'disk_sku', note: 'thin, thick (lazy zeroed) or eager_zeroed. Not thin needs a full clone.' },
+    'vsphere.disk_iops_limit': { label: 'Disk IOPS limit', kind: 'int', min: 0, max: 1000000, rec: 'disk_sku (_iops<n>)', note: '0 = unlimited.' },
+    'vsphere.cores_per_socket': { label: 'Cores per socket', kind: 'int', min: 1, max: 64, optional: 'one socket with all vCPUs', rec: 'sku (_<sockets>x<cores>)', note: 'Must divide the vCPUs (catalogue 2.3).' },
+    'vsphere.cpu_reservation_mhz': { label: 'CPU reservation (MHz)', kind: 'int', min: 0, max: 1000000, rec: 'sku (_cpures<mhz>)', note: '0 = none. A VM the host can\'t admit with its reservation doesn\'t power on.' },
+    'vsphere.cpu_limit_mhz': { label: 'CPU limit (MHz)', kind: 'int', min: -1, max: 1000000, rec: 'sku (_cpulimit<mhz>)', note: '-1 = unlimited (0 isn\'t allowed); not below the reservation.' },
+    'vsphere.cpu_shares': { label: 'CPU shares', kind: 'enum', rec: 'sku (_shares<level>)', note: 'Matters only when VMs compete for the host\'s CPU.' },
+    'vsphere.memory_reservation': { label: 'Reserve all memory', kind: 'enum', rec: 'sku (_memres)', note: 'No swap or ballooning by the host. Needed for high latency sensitivity.' },
+    'vsphere.latency_sensitivity': { label: 'Latency sensitivity', kind: 'enum', rec: 'sku (_lathigh)', note: 'high needs the memory reservation.' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: null, note: 'Not recorded. On your own host vm_count is the load as well as the sample size: keep it the same in every scenario.' },
+  }, OBUX_SETTINGS),
+  fixed: ['location', 'vm_size', 'image_sku', 'os_disk_size_gb', 'vsphere.datastore', 'vsphere.clone', 'vsphere.disk_provisioning',
+    'vsphere.disk_iops_limit', 'vsphere.cores_per_socket', 'vsphere.cpu_reservation_mhz', 'vsphere.cpu_limit_mhz', 'vsphere.cpu_shares',
+    'vsphere.memory_reservation', 'vsphere.latency_sensitivity', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
+  vary: ['vm_size', 'image_sku', 'vsphere.clone', 'vsphere.disk_provisioning', 'vsphere.disk_iops_limit', 'vsphere.datastore',
+    'vsphere.cores_per_socket', 'vsphere.cpu_reservation_mhz', 'vsphere.cpu_limit_mhz', 'vsphere.cpu_shares', 'vsphere.memory_reservation',
+    'vsphere.latency_sensitivity', 'os_disk_size_gb', 'location', 'vm_count'],
+  unrecorded: new Set(['location', 'vm_count', 'obux.timeout_minutes']),
+  focus: new Set(['vm_size', 'image_sku', 'os_disk_size_gb', 'vsphere.datastore', 'vsphere.clone', 'vsphere.disk_provisioning', 'vsphere.disk_iops_limit',
+    'vsphere.cores_per_socket', 'vsphere.cpu_reservation_mhz', 'vsphere.cpu_limit_mhz', 'vsphere.cpu_shares', 'vsphere.memory_reservation', 'vsphere.latency_sensitivity']),
+  noFocus: 'the host or vm_count',
+  enums: { 'vsphere.clone': ['linked', 'full'], 'vsphere.disk_provisioning': ['thin', 'thick', 'eager_zeroed'], 'vsphere.cpu_shares': ['low', 'normal', 'high'],
+    'vsphere.memory_reservation': [false, true], 'vsphere.latency_sensitivity': ['normal', 'high'] },
+  regions: [],
+  check: 'hosts, datastores, templates and capacity',
+  account: 'vCenter',
+};
+// benchmarkle's Get-VsphereLabel: the sku and disk_sku InfluxDB records for a merged vSphere scenario
+function vsphereLabels(sc) {
+  const m = NTX_SIZE.exec(String(sc.vm_size || ''));
+  const vcpus = m ? Number(m[1]) : 0;
+  const sku = [String(sc.vm_size || '')];
+  const cores = Number(sc['vsphere.cores_per_socket']);
+  if (cores && vcpus && cores < vcpus) sku.push(`${vcpus / cores}x${cores}`);
+  if (Number(sc['vsphere.cpu_reservation_mhz']) > 0) sku.push(`cpures${Number(sc['vsphere.cpu_reservation_mhz'])}`);
+  if (isSet(sc['vsphere.cpu_limit_mhz']) && Number(sc['vsphere.cpu_limit_mhz']) >= 0) sku.push(`cpulimit${Number(sc['vsphere.cpu_limit_mhz'])}`);
+  if ((sc['vsphere.cpu_shares'] || 'normal') !== 'normal') sku.push(`shares${sc['vsphere.cpu_shares']}`);
+  if (sc['vsphere.memory_reservation'] === true) sku.push('memres');
+  if (sc['vsphere.latency_sensitivity'] === 'high') sku.push('lathigh');
+  const acc = (ctx && ctx.clouds && ctx.clouds.vsphere && ctx.clouds.vsphere.account) || {};
+  const ds = sc['vsphere.datastore'] || acc.datastore || 'datastore';
+  const disk = [`vsphere-${String(ds).replace(/[^A-Za-z0-9._-]/g, '-')}`];
+  if (sc['vsphere.clone'] === 'full') disk.push('full');
+  if (sc['vsphere.disk_provisioning'] === 'thick') disk.push('thick');
+  if (sc['vsphere.disk_provisioning'] === 'eager_zeroed') disk.push('eagerzeroed');
+  if (Number(sc['vsphere.disk_iops_limit']) > 0) disk.push(`iops${Number(sc['vsphere.disk_iops_limit'])}`);
+  return { sku: sku.join('_'), disk: disk.join('_') };
+}
+// Proxmox VE (on-prem, docs/proxmox/): the VMs are linked or full clones of a Packer-built template on one node (location,
+// default PROXMOX_NODE). Every non-default proxmox setting becomes part of the sku or disk_sku label (Get-ProxmoxLabel).
+const PVE_DEFAULTS = { 'proxmox.clone': 'linked', 'proxmox.disk_cache': 'none', 'proxmox.disk_aio': 'io_uring', 'proxmox.disk_iothread': true,
+  'proxmox.disk_discard': true, 'proxmox.disk_ssd': true, 'proxmox.cpu_type': 'x86-64-v2-AES', 'proxmox.numa': false, 'proxmox.cpu_limit': 0, 'proxmox.cpu_units': 100 };
+const PVE_BLOCK_STORAGE = ['lvmthin', 'zfspool', 'rbd']; // storage types that make a linked clone of a raw template disk
+const PROXMOX = {
+  label: 'Proxmox VE',
+  onprem: true,
+  coresKey: 'proxmox.cores_per_socket',
+  settings: Object.assign({
+    location: { label: 'Node', kind: 'text', optional: "the environment's PROXMOX_NODE", rec: null, note: 'Not recorded. The node that runs every VM of the scenario. Leave it empty to use your environment\'s node: the file then runs in anyone\'s lab. The template is copied to every node a research uses.' },
+    vm_size: { label: 'VM shape', kind: 'text', rec: 'tag sku', note: '<vCPUs>vcpu-<memory>gb, for example 4vcpu-16gb. All VMs of a scenario run at once on one node: vm_count × memory must fit it (no overcommit without ballooning), and more vCPUs than its threads measures contention.' },
+    image_sku: { label: 'Template', kind: 'text', rec: 'tag image_sku', note: 'The Proxmox VE template the VMs are cloned from. The prefix is the OS (windows-server-2025, windows-server-2022 or windows-desktop-11); a suffix names your own build. A missing template is built by Packer first (1-3 hours).' },
+    os_disk_size_gb: { label: 'OS disk size (GB)', kind: 'int', min: 40, max: 4096, rec: 'tag disk_size', note: 'At least the template\'s disk: 40 GB for Windows Server, 64 GB for Windows 11. Proxmox VE grows a clone\'s disk, linked or full.' },
+    'proxmox.storage': { label: 'Storage', kind: 'text', optional: "the environment's PROXMOX_STORAGE", rec: 'disk_sku', note: 'Of the OS disk (a storage ID). A linked clone stays on the template\'s storage (PROXMOX_STORAGE), so another storage needs a full clone.' },
+    'proxmox.clone': { label: 'Clone', kind: 'enum', rec: 'disk_sku (_full)', note: 'linked: shares the template\'s blocks (seconds, little space; block storage only: LVM-thin, ZFS, Ceph RBD). full: a copy of the template disk per VM (minutes each).' },
+    'proxmox.disk_cache': { label: 'Disk cache', kind: 'enum', rec: 'disk_sku (_<mode>)', note: 'none is the Proxmox default. writeback uses node memory: watch it with many VMs.' },
+    'proxmox.disk_aio': { label: 'Disk async IO', kind: 'enum', rec: 'disk_sku (_<mode>)', note: 'io_uring is the Proxmox default.' },
+    'proxmox.disk_iothread': { label: 'IO thread', kind: 'enum', rec: 'disk_sku (_noiothread)', note: 'A dedicated IO thread for the OS disk (virtio-scsi-single).' },
+    'proxmox.disk_discard': { label: 'Discard (TRIM)', kind: 'enum', rec: 'disk_sku (_nodiscard)', note: '' },
+    'proxmox.disk_ssd': { label: 'Shown as SSD', kind: 'enum', rec: 'disk_sku (_nossd)', note: 'Windows treats the disk as an SSD (no defragmentation, TRIM).' },
+    'proxmox.cpu_type': { label: 'CPU type', kind: 'text', rec: 'sku (_<type>)', note: 'x86-64-v2-AES is the Proxmox default; host passes every feature of the node\'s CPU (no live migration, results tied to that CPU).' },
+    'proxmox.cores_per_socket': { label: 'Cores per socket', kind: 'int', min: 1, max: 64, optional: 'one socket with all vCPUs', rec: 'sku (_<sockets>x<cores>)', note: 'Must divide the vCPUs (catalogue 2.3).' },
+    'proxmox.numa': { label: 'NUMA', kind: 'enum', rec: 'sku (_numa)', note: 'Expose a NUMA topology to the guest.' },
+    'proxmox.balloon_min_gb': { label: 'Ballooning minimum (GB)', kind: 'int', min: 1, max: 998, optional: 'ballooning off', rec: 'sku (_balloon<n>gb)', note: 'Below the memory of the shape. With ballooning the node can take memory back when it runs short.' },
+    'proxmox.cpu_limit': { label: 'CPU limit (CPUs)', kind: 'num', min: 0, max: 128, step: 0.5, rec: 'sku (_limit<n>)', note: '0 = unlimited; at most the vCPUs. 1.5 = one and a half CPUs of time.' },
+    'proxmox.cpu_units': { label: 'CPU units (weight)', kind: 'int', min: 1, max: 10000, rec: 'sku (_units<n>)', note: '100 is the Proxmox default. Matters only when VMs compete for the node\'s CPU.' },
+    vm_count: { label: 'VMs per scenario', kind: 'int', min: 1, max: 100, rec: null, note: 'Not recorded. On your own node vm_count is the load as well as the sample size: keep it the same in every scenario.' },
+  }, OBUX_SETTINGS),
+  fixed: ['location', 'vm_size', 'image_sku', 'os_disk_size_gb', 'proxmox.storage', 'proxmox.clone', 'proxmox.disk_cache', 'proxmox.disk_aio',
+    'proxmox.disk_iothread', 'proxmox.disk_discard', 'proxmox.disk_ssd', 'proxmox.cpu_type', 'proxmox.cores_per_socket', 'proxmox.numa',
+    'proxmox.balloon_min_gb', 'proxmox.cpu_limit', 'proxmox.cpu_units', 'vm_count', 'obux.timeout_minutes', 'obux.email'],
+  vary: ['vm_size', 'image_sku', 'proxmox.cpu_type', 'proxmox.clone', 'proxmox.disk_cache', 'proxmox.disk_aio', 'proxmox.disk_iothread',
+    'proxmox.disk_discard', 'proxmox.disk_ssd', 'proxmox.storage', 'proxmox.cores_per_socket', 'proxmox.numa', 'proxmox.balloon_min_gb',
+    'proxmox.cpu_limit', 'proxmox.cpu_units', 'os_disk_size_gb', 'location', 'vm_count'],
+  unrecorded: new Set(['location', 'vm_count', 'obux.timeout_minutes']),
+  focus: new Set(['vm_size', 'image_sku', 'os_disk_size_gb', 'proxmox.storage', 'proxmox.clone', 'proxmox.disk_cache', 'proxmox.disk_aio',
+    'proxmox.disk_iothread', 'proxmox.disk_discard', 'proxmox.disk_ssd', 'proxmox.cpu_type', 'proxmox.cores_per_socket', 'proxmox.numa',
+    'proxmox.balloon_min_gb', 'proxmox.cpu_limit', 'proxmox.cpu_units']),
+  noFocus: 'the node or vm_count',
+  enums: { 'proxmox.disk_iothread': [true, false], 'proxmox.disk_discard': [true, false], 'proxmox.disk_ssd': [true, false], 'proxmox.numa': [false, true] },
+  regions: [],
+  check: 'node, storages, templates and capacity',
+  account: 'Proxmox VE',
+};
+// benchmarkle's Get-ProxmoxLabel: the sku and disk_sku InfluxDB records for a merged Proxmox VE scenario
+function proxmoxLabels(sc) {
+  const v = (k) => (isSet(sc[k]) ? sc[k] : PVE_DEFAULTS[k]);
+  const m = NTX_SIZE.exec(String(sc.vm_size || ''));
+  const vcpus = m ? Number(m[1]) : 0;
+  const sku = [String(sc.vm_size || '')];
+  if (String(v('proxmox.cpu_type')) !== PVE_DEFAULTS['proxmox.cpu_type']) sku.push(String(v('proxmox.cpu_type')));
+  const cores = Number(sc['proxmox.cores_per_socket']);
+  if (cores && vcpus && cores < vcpus) sku.push(`${Math.round(vcpus / cores)}x${cores}`);
+  if (v('proxmox.numa') === true) sku.push('numa');
+  if (isSet(sc['proxmox.balloon_min_gb'])) sku.push(`balloon${Number(sc['proxmox.balloon_min_gb'])}gb`);
+  if (Number(v('proxmox.cpu_limit')) > 0) sku.push(`limit${Number(v('proxmox.cpu_limit'))}`);
+  if (Number(v('proxmox.cpu_units')) !== 100) sku.push(`units${Number(v('proxmox.cpu_units'))}`);
+  const acc = (ctx && ctx.clouds && ctx.clouds.proxmox && ctx.clouds.proxmox.account) || {};
+  const disk = [`proxmox-${sc['proxmox.storage'] || acc.storage || 'storage'}`];
+  if (v('proxmox.clone') === 'full') disk.push('full');
+  if (v('proxmox.disk_cache') !== 'none') disk.push(String(v('proxmox.disk_cache')));
+  if (v('proxmox.disk_aio') !== 'io_uring') disk.push(String(v('proxmox.disk_aio')));
+  if (v('proxmox.disk_iothread') === false) disk.push('noiothread');
+  if (v('proxmox.disk_discard') === false) disk.push('nodiscard');
+  if (v('proxmox.disk_ssd') === false) disk.push('nossd');
+  return { sku: sku.join('_'), disk: disk.join('_') };
+}
+const recordedLabels = (c, sc) => (c === 'vsphere' ? vsphereLabels(sc) : c === 'proxmox' ? proxmoxLabels(sc) : null);
+const CLOUDS = { azure: AZURE, aws: AWS, gcp: GCP, nutanix: NUTANIX, vsphere: VSPHERE, proxmox: PROXMOX };
 const CLOUD_IDS = Object.keys(CLOUDS);
-const CLOUD_BLURB = { azure: 'Windows 11 and marketplace images', aws: 'EC2, Windows Server AMIs', gcp: 'Compute Engine, Windows Server images' };
-const SETUP_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' }; // the cards under Cloud Providers on the appliance page
+// The platforms as the appliance page groups them: Cloud Providers and On-Prem Providers
+const PLATFORM_GROUPS = [['Cloud', CLOUD_IDS.filter((c) => !CLOUDS[c].onprem)], ['On-prem', CLOUD_IDS.filter((c) => CLOUDS[c].onprem)]];
+const kindOf = (c) => (CLOUDS[c].onprem ? 'On-prem' : 'Cloud');
+const CLOUD_BLURB = { azure: 'Windows 11 and marketplace images', aws: 'EC2, Windows Server AMIs', gcp: 'Compute Engine, Windows Server images', nutanix: 'On-prem AHV, Packer-built images', vsphere: 'On-prem ESXi with vCenter, Packer-built templates', proxmox: 'On-prem KVM nodes, Packer-built templates' };
+// Where each platform is set up on the appliance page
+const SETUP_PATH = { azure: 'Cloud Providers > Azure', aws: 'Cloud Providers > AWS', gcp: 'Cloud Providers > Google Cloud', nutanix: 'On-Prem Providers > Nutanix CE', vsphere: 'On-Prem Providers > VMware vSphere', proxmox: 'On-Prem Providers > Proxmox VE' };
 const an = (label) => (/^[AEIOU]/.test(label) ? 'an' : 'a'); // an Azure / an AWS / a GCP research
 // GCP machine series (the part before the first dash) and the boot disk types they take (docs/gcp/framework-limits.md).
 const GCP_HYPERDISK_ONLY = ['c4', 'n4'];
@@ -137,7 +302,7 @@ let startCloud = 'azure'; // the cloud the Start step creates a research for
 const tracking = { run: null, pr: null, timers: [] };
 
 // The cloud of a draft (old drafts without one are Azure), its settings and its part of builder-context.
-const cloudOf = (d) => (d && ['aws', 'gcp'].includes(d.cloud) ? d.cloud : 'azure');
+const cloudOf = (d) => (d && ['aws', 'gcp', 'nutanix', 'vsphere', 'proxmox'].includes(d.cloud) ? d.cloud : 'azure');
 const cloud = () => CLOUDS[cloudOf(draft)];
 const cloudCtx = (c) => (ctx.clouds && ctx.clouds[c || cloudOf(draft)]) || {};
 // A cloud is offered when the appliance has it and benchmarkle's ref supports it (a missing "available" is an older
@@ -151,7 +316,7 @@ function setting(key) {
 function locationGroups() {
   const regions = cloudCtx().regions;
   if (regions && regions.length) {
-    const byName = cloudOf(draft) !== 'azure'; // AWS and GCP files hold the region name, Azure files its display name
+    const byName = cloudOf(draft) !== 'azure'; // AWS, GCP and Nutanix files hold the name, Azure files its display name
     const groups = {};
     for (const l of regions) (groups[l.geo || 'Other'] = groups[l.geo || 'Other'] || []).push(byName ? [l.name, l.display && l.display !== l.name ? `${l.name} · ${l.display}` : l.name] : [l.display, l.display]);
     const order = ['Europe', 'UK', 'US', 'Canada', 'Mexico', 'South America', 'Asia Pacific', 'Middle East', 'Africa'];
@@ -211,6 +376,7 @@ function vcpusOf(size, location) {
     const m = /\.(?:(medium)|(large)|(\d*)xlarge)$/.exec(s);
     return !m ? 0 : m[1] ? 1 : m[2] ? 2 : 4 * (Number(m[3]) || 1);
   }
+  if (cloud().onprem) { const m = NTX_SIZE.exec(s); return m ? Number(m[1]) : 0; }
   if (cloudOf(draft) === 'gcp') {
     // <series>-<type>-<vCPUs>, custom <series>-custom-<vCPUs>-<MB>; the shared-core E2 types have 2 vCPUs
     if (/^e2-(micro|small|medium)$/.test(s)) return 2;
@@ -220,6 +386,7 @@ function vcpusOf(size, location) {
   const m = /^Standard_[A-Za-z]+?(\d+)/.exec(size || '');
   return m ? Number(m[1]) : 0;
 }
+function memoryOf(size) { const m = NTX_SIZE.exec(String(size || '')); return m ? Number(m[2]) : 0; }
 async function api(path, body) {
   const opts = body === undefined ? { cache: 'no-store' } :
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
@@ -231,7 +398,7 @@ async function api(path, body) {
 
 // ----------------------------------------------------------------------------- draft model
 
-const NESTED = ['aws', 'gcp', 'obux']; // blocks merged per key; the draft keeps their keys flat as "block.key"
+const NESTED = ['aws', 'gcp', 'nutanix', 'vsphere', 'proxmox', 'obux']; // blocks merged per key; the draft keeps their keys flat as "block.key"
 const isSet = (v) => v !== undefined && v !== null && v !== '';
 function flatten(obj) {
   const out = {};
@@ -374,17 +541,18 @@ function schemaErrors(schema, value, node, path, root) {
 function estimate() {
   const scs = draft.scenarios.map(effective);
   const attempts = draft.execution.max_attempts || 1;
-  let deployments = 0, peak = 0, worstScenario = 0, total = 0, totalRetries = 0;
+  let deployments = 0, peak = 0, peakMem = 0, worstScenario = 0, total = 0, totalRetries = 0;
   for (const sc of scs) {
     const n = Number(sc.vm_count) || 1;
     const t = Number(sc['obux.timeout_minutes']) || 60;
     deployments += n;
     peak = Math.max(peak, n * vcpusOf(sc.vm_size, sc.location));
+    peakMem = Math.max(peakMem, n * memoryOf(sc.vm_size));
     worstScenario = Math.max(worstScenario, attempts * (SETUP_MIN + t));
     total += SETUP_MIN + t;
     totalRetries += attempts * (SETUP_MIN + t);
   }
-  return { scenarios: scs.length, deployments, peak, worstScenario, total, totalRetries, maxVms: Math.max(0, ...scs.map((s) => Number(s.vm_count) || 1)) };
+  return { scenarios: scs.length, deployments, peak, peakMem, worstScenario, total, totalRetries, maxVms: Math.max(0, ...scs.map((s) => Number(s.vm_count) || 1)) };
 }
 
 function checks() {
@@ -395,7 +563,7 @@ function checks() {
   const scs = d.scenarios.map(effective);
   const ids = new Set((ctx.research || []).map((r) => r.id).filter(Boolean));
   const c = cloud();
-  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp', azure = cloudOf(d) === 'azure';
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp', azure = cloudOf(d) === 'azure', ntx = cloudOf(d) === 'nutanix', vsp = cloudOf(d) === 'vsphere', pve = cloudOf(d) === 'proxmox';
   // 0 the cloud itself (a draft from before benchmarkle's ref lost the cloud, or an older appliance)
   if (!offered(cloudOf(d))) add('fail', 1, `${c.label} research can't run: ${unavailableReason(cloudOf(d))}. Switch the cloud, or wait until benchmarkle has it.`);
   // 1 question
@@ -475,6 +643,85 @@ function checks() {
       if (sc['gcp.image_project'] && sc['gcp.image_project'] !== 'windows-cloud') add('warn', 2, `${sc.name}: a custom image must keep the windows-server license, be x86_64 and run the GCE Windows guest environment; start with a small pilot (catalogue 1.3)`);
     });
   }
+  if (pve) add('warn', 2, 'Proxmox VE support in benchmarkle is new (docs/proxmox/README.md): run proxmox-environment-test first, then a small pilot (vm_count 2, max_attempts 1)');
+  if (ntx) add('warn', 2, 'Nutanix support in benchmarkle is new (docs/nutanix/README.md): run nutanix-environment-test first, then a small pilot (vm_count 2, max_attempts 1)');
+  if (c.coresKey) {
+    scs.forEach((sc, i) => {
+      // The VM shape rules of Benchmarkle.psm1 (Test-ScenarioSetting), after merging defaults and the scenario; the
+      // schema reports a shape or image that doesn't match its pattern.
+      const own = d.scenarios[i].s;
+      const step = (k) => (i || k in own ? 4 : 2);
+      const m = NTX_SIZE.exec(String(sc.vm_size || ''));
+      if (!m) return;
+      const vcpus = Number(m[1]), mem = Number(m[2]), cps = Number(sc[c.coresKey]) || 1;
+      if (vcpus % cps) add('fail', step(c.coresKey), `${sc.name}: ${vcpus} vCPUs aren't divisible by ${cps} cores per socket`, true);
+      if (/^windows-desktop-11/.test(sc.image_sku || '') && (vcpus < 2 || mem < 4 || Number(sc.os_disk_size_gb) < 64)) {
+        add('fail', step('image_sku'), `${sc.name}: Windows 11 needs at least 2 vCPUs, 4 GB memory and a 64 GB OS disk`, true);
+      }
+    });
+    if (scs.some((s) => /^windows-desktop-11/.test(s.image_sku || ''))) add('info', 2, 'Windows 11 clones have no vTPM: TPM-based features are missing, so it isn\'t like-for-like with a Windows 11 VM that has one');
+  }
+  if (vsp) {
+    const acc = cloudCtx().account || {};
+    const hostsKnown = cloudCtx().regions || [];
+    scs.forEach((sc, i) => {
+      // benchmarkle's vSphere rules (Test-ScenarioSetting, New-ScenarioInput) after merging defaults and the scenario
+      const own = d.scenarios[i].s;
+      const step = (k) => (i || k in own ? 4 : 2);
+      const full = sc['vsphere.clone'] === 'full';
+      if ((sc['vsphere.disk_provisioning'] || 'thin') !== 'thin' && !full) add('fail', step('vsphere.disk_provisioning'), `${sc.name}: ${sc['vsphere.disk_provisioning']} provisioning needs a full clone (a linked clone is a thin delta disk)`, true);
+      if (sc['vsphere.latency_sensitivity'] === 'high' && sc['vsphere.memory_reservation'] !== true) add('fail', step('vsphere.latency_sensitivity'), `${sc.name}: high latency sensitivity needs the memory reservation`, true);
+      const lim = Number(sc['vsphere.cpu_limit_mhz']), res = Number(sc['vsphere.cpu_reservation_mhz']) || 0;
+      if (isSet(sc['vsphere.cpu_limit_mhz']) && lim >= 0 && res > lim) add('fail', step('vsphere.cpu_limit_mhz'), `${sc.name}: the CPU reservation (${res} MHz) is above the CPU limit (${lim} MHz)`, true);
+      if (!full) {
+        const want = VS_TEMPLATE_GB(sc.image_sku);
+        if (Number(sc.os_disk_size_gb) !== want) add('fail', step('os_disk_size_gb'), `${sc.name}: a linked clone keeps the template's ${want} GB disk (vSphere can't grow a delta disk): set os_disk_size_gb ${want}, or a full clone`, true);
+        const ds = sc['vsphere.datastore'];
+        if (isSet(ds) && acc.datastore && ds !== acc.datastore) add('fail', step('vsphere.datastore'), `${sc.name}: a linked clone stays on the template's datastore ${acc.datastore}: ${ds} needs a full clone`, true);
+        const host = hostsKnown.find((x) => x.name === sc.location);
+        if (host && acc.datastore && host.datastores && !host.datastores.includes(acc.datastore)) add('fail', step('location'), `${sc.name}: host ${sc.location} doesn't mount the template's datastore ${acc.datastore}: a linked clone needs it, so use a full clone`, true);
+      }
+    });
+  }
+  if (pve) {
+    const acc = cloudCtx().account || {};
+    const nodesKnown = cloudCtx().regions || [];
+    scs.forEach((sc, i) => {
+      // benchmarkle's Proxmox VE rules (Test-ScenarioSetting, New-ScenarioInput, framework-limits.md) after merging
+      const own = d.scenarios[i].s;
+      const step = (k) => (i || k in own ? 4 : 2);
+      const m = NTX_SIZE.exec(String(sc.vm_size || ''));
+      const vcpus = m ? Number(m[1]) : 0, mem = m ? Number(m[2]) : 0;
+      const balloon = sc['proxmox.balloon_min_gb'];
+      if (m && isSet(balloon) && Number(balloon) >= mem) add('fail', step('proxmox.balloon_min_gb'), `${sc.name}: the ballooning minimum (${balloon} GB) must be below the ${mem} GB of ${sc.vm_size}`, true);
+      if (m && Number(sc['proxmox.cpu_limit']) > vcpus) add('fail', step('proxmox.cpu_limit'), `${sc.name}: the CPU limit (${sc['proxmox.cpu_limit']}) is above the ${vcpus} vCPUs of ${sc.vm_size}`, true);
+      const full = sc['proxmox.clone'] === 'full';
+      const storage = sc['proxmox.storage'] || acc.storage;
+      const moved = !full && isSet(sc['proxmox.storage']) && acc.storage && sc['proxmox.storage'] !== acc.storage;
+      if (moved) add('fail', step('proxmox.storage'), `${sc.name}: a linked clone stays on the template's storage ${acc.storage} (PROXMOX_STORAGE): ${sc['proxmox.storage']} needs a full clone`, true);
+      const node = nodesKnown.find((x) => x.name === (sc.location || acc.node));
+      const st = node && storage && (node.storages || []).map((x) => (typeof x === 'string' ? { name: x } : x)).find((x) => x.name === storage);
+      if (node && storage && node.storages && node.storages.length && !st) add('warn', step(isSet(sc['proxmox.storage']) ? 'proxmox.storage' : 'location'), `${sc.name}: node ${node.name} has no storage ${storage} for VM disks (as the appliance last saw it)`);
+      if (!full && !moved && st && st.type && !PVE_BLOCK_STORAGE.includes(st.type)) add('fail', step('proxmox.clone'), `${sc.name}: ${storage} is ${st.type} storage, which can't make a linked clone of the raw template disk (fails at terraform apply): use a full clone, or LVM-thin, ZFS or Ceph RBD`, true);
+      const cpus = (nodesKnown[0] && nodesKnown[0].cpu_types) || [];
+      if (cpus.length && isSet(sc['proxmox.cpu_type']) && !cpus.includes(sc['proxmox.cpu_type'])) add('warn', step('proxmox.cpu_type'), `${sc.name}: CPU type ${sc['proxmox.cpu_type']} isn't one the node offers`);
+      if (String(sc['proxmox.cpu_type']) === 'host') add('info', step('proxmox.cpu_type'), `${sc.name}: CPU type host ties the results to that node's CPU model: note it in the description`);
+      if (sc['proxmox.disk_cache'] === 'unsafe') add('warn', step('proxmox.disk_cache'), `${sc.name}: unsafe caching ignores flushes: fast, but not how anyone runs production`);
+    });
+  }
+  if (vsp || pve) {
+    const labels = scs.map((sc) => recordedLabels(cloudOf(d), sc));
+    const seen = {};
+    labels.forEach((l, i) => {
+      const key = `${l.sku}|${l.disk}|${scs[i].image_sku}|${scs[i].os_disk_size_gb}`;
+      if (seen[key] !== undefined && !d.aa) add('warn', 4, `${scs[seen[key]].name} and ${scs[i].name} get the same labels (${l.sku}, ${l.disk}): the analysis can't tell them apart, only their names`);
+      else seen[key] = i;
+    });
+  }
+  if (c.onprem) {
+    add('info', 1, 'Results depend on your hardware and compare only within one environment: write the CPU, memory, disks and hypervisor version into the description, as nothing records them');
+    if (new Set(scs.map((s) => Number(s.vm_count) || 1)).size > 1) add('warn', 4, 'vm_count differs between scenarios: on your own hosts it is the load as well as the sample size, so the scenarios measure different contention (catalogue 6.4 does this on purpose)');
+  }
   if (d.influx.url === ctx.influx_placeholder.url) add('info', 2, 'influx.url is the placeholder: your environment\'s INFLUX_URL replaces it at run time');
   if (!d.defaults['obux.email']) add('info', 2, 'No OBUX email: the environment\'s OBUX_EMAIL is used when set');
   // 3-4 scenarios
@@ -489,7 +736,7 @@ function checks() {
   const varied = c.vary.filter((k) => new Set(scs.map((s) => JSON.stringify(s[k]))).size > 1);
   const unrecorded = varied.filter((k) => c.unrecorded.has(k));
   if (unrecorded.length) add('warn', 4, `${unrecorded.map((k) => setting(k).label).join(', ')} isn't recorded in InfluxDB: the scenario name is the only label`);
-  if (varied.length && !varied.some((k) => c.diskProfile.has(k))) add('warn', 4, `Only ${c.cpuOnly} differ: the analysis shows CPU metrics only, no disk metrics`);
+  if (varied.length && !varied.some((k) => c.focus.has(k))) add('warn', 4, `Only ${c.noFocus} differ: the analysis still compares disk, CPU and memory, but its summary has no focus and only the scenario names tell what was varied`);
   if (aws && varied.includes('os_disk_size_gb') && scs.every((s) => s['aws.root_volume_type'] === 'gp3') && !varied.some((k) => /iops|throughput/.test(k))) {
     add('warn', 4, 'gp3 performance does not depend on the volume size: a gp3 size test measures nothing (use gp2, catalogue 3.3)');
   }
@@ -534,6 +781,9 @@ function checks() {
 function checkKey() {
   return JSON.stringify([cloudOf(draft), draft.scenarios.map((sc) => {
     const e = effective(sc);
+    if (cloudOf(draft) === 'nutanix') return [e.location, e.vm_size, e.vm_count, e.image_sku, e.os_disk_size_gb, e['nutanix.cores_per_socket']];
+    if (cloudOf(draft) === 'vsphere') return [e.location, e.vm_size, e.vm_count, e.image_sku, e.os_disk_size_gb, ...VSPHERE.fixed.filter((k) => k.startsWith('vsphere.')).map((k) => e[k])];
+    if (cloudOf(draft) === 'proxmox') return [e.location, e.vm_size, e.vm_count, e.image_sku, e.os_disk_size_gb, ...PROXMOX.fixed.filter((k) => k.startsWith('proxmox.')).map((k) => e[k])];
     if (cloudOf(draft) === 'gcp') return [e.location, e['gcp.zone'], e.vm_size, e.vm_count, e['gcp.image_project'], e['gcp.image_family'], e['gcp.image'], e['gcp.boot_disk_type'], e['gcp.boot_disk_iops'], e['gcp.boot_disk_throughput'], e.os_disk_size_gb];
     return cloudOf(draft) === 'aws'
       ? [e.location, e.vm_size, e.vm_count, e['aws.ami_owner'], e['aws.ami_name'], e['aws.root_volume_type'], e['aws.root_volume_iops'], e['aws.root_volume_throughput'], e.os_disk_size_gb]
@@ -594,10 +844,11 @@ function renderSummary() {
       : h('li', { class: 'ok' }, 'Nothing to fix.')),
     h('h3', {}, 'Estimate'),
     h('table', { class: 'kv' },
-      h('tr', {}, h('td', {}, 'Cloud'), h('td', {}, cloud().label)),
+      h('tr', {}, h('td', {}, kindOf(cloudOf(draft))), h('td', {}, cloud().label)),
       h('tr', {}, h('td', {}, 'Scenarios'), h('td', {}, est.scenarios)),
       h('tr', {}, h('td', {}, 'VM deployments'), h('td', {}, est.deployments)),
       h('tr', {}, h('td', {}, 'Peak vCPUs'), h('td', {}, est.peak ? `${est.peak} (largest scenario)` : '?')),
+      cloud().onprem ? h('tr', {}, h('td', {}, 'Peak memory'), h('td', {}, est.peakMem ? `${est.peakMem} GB (largest scenario)` : '?')) : null,
       h('tr', {}, h('td', {}, 'Duration'), h('td', {}, est.scenarios ? `≈ ${fmtMin(est.total)}, up to ${fmtMin(est.totalRetries)} with retries` : '-'))),
     h('p', { class: 'hint' }, `Estimate: ${SETUP_MIN} min per attempt for deploy, configure and destroy, plus OBUX up to its timeout.`),
     h('details', {}, h('summary', {}, 'JSON'), h('pre', { class: 'json' }, JSON.stringify(toFile(draft), null, 2))));
@@ -639,11 +890,16 @@ function cloudStatus(c) {
   const cc = cloudCtx(c), label = CLOUDS[c].label;
   const acc = cc.account;
   const who = !acc ? null : c === 'aws' ? `account ${acc.account_id || acc.arn || '?'}`
-    : c === 'gcp' ? `${acc.account || '?'}${acc.project ? ` · project ${acc.project}` : ''}` : `subscription ${acc.subscription || acc.subscription_id || '?'}`;
+    : c === 'gcp' ? `${acc.account || '?'}${acc.project ? ` · project ${acc.project}` : ''}`
+      : CLOUDS[c].onprem ? `${CLOUDS[c].account} ${acc.endpoint} · ${acc.username}` : `subscription ${acc.subscription || acc.subscription_id || '?'}`;
   if (!offered(c)) return [h('span', { class: 'badge warn' }, `${label}: ${unavailableReason(c)}`)];
+  const runner = CLOUDS[c].onprem && cc.runner;
   return [
-    h('span', { class: `badge ${acc ? 'ok' : ''}` }, acc ? `signed in: ${who}` : 'not signed in on the appliance'),
+    h('span', { class: `badge ${acc ? 'ok' : ''}` }, acc ? `${CLOUDS[c].onprem ? 'set up' : 'signed in'}: ${who}` : CLOUDS[c].onprem ? `${CLOUDS[c].account} not set up on the appliance` : 'not signed in on the appliance'),
     ' ',
+    runner ? h('span', { class: `badge ${runner.registered && runner.online ? 'ok' : 'warn'}` },
+      !runner.registered ? 'no self-hosted runner' : runner.online ? `runner ${runner.name} online` : `runner ${runner.name} offline`) : null,
+    runner ? ' ' : null,
     cc.ready === false
       ? h('span', { class: 'badge warn', title: (cc.missing || []).join(', ') }, `environment not set up for ${label}`)
       : cc.ready ? h('span', { class: 'badge ok' }, `environment ready for ${label}`) : null,
@@ -657,17 +913,20 @@ function cloudPicker() {
     changed(true);
   };
   const cc = cloudCtx(startCloud), label = CLOUDS[startCloud].label;
-  const setupName = SETUP_NAME[startCloud];
+  const where = SETUP_PATH[startCloud], onprem = CLOUDS[startCloud].onprem;
   const notes = [];
   if (offered(startCloud)) {
-    if (!cc.account) notes.push(`Sign in under Cloud Providers > ${setupName} on the appliance page for the Check step.`);
-    if (cc.ready === false) notes.push(`A run needs ${(cc.missing || []).join(', ') || `the ${label} variables`} in your GitHub environment (Cloud Providers > ${setupName}); you can still design and submit.`);
+    if (!cc.account) notes.push(`${onprem ? `Set up ${CLOUDS[startCloud].account} under` : 'Sign in under'} ${where} on the appliance page for the Check step.`);
+    if (cc.ready === false) notes.push(`A run needs ${(cc.missing || []).join(', ') || `the ${label} variables`} in your GitHub environment (${where}); you can still design and submit.`);
+    if (onprem && cc.runner && !cc.runner.registered) notes.push('A run needs this appliance\'s self-hosted runner (Setup > GitHub access > Self-hosted runner); you can still design and submit.');
+    else if (onprem && cc.runner && !cc.runner.online) notes.push('The self-hosted runner is offline: a run would wait in GitHub\'s queue. Start it under Setup > GitHub access > Self-hosted runner.');
   }
   return h('div', { class: 'cloud-pick' },
-    h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Cloud' }, CLOUD_IDS.map((c) => h('button', {
-      type: 'button', role: 'radio', 'aria-checked': String(c === startCloud), class: c === startCloud ? 'on' : '',
-      disabled: !offered(c), title: offered(c) ? null : unavailableReason(c), onclick: () => pick(c),
-    }, h('strong', {}, CLOUDS[c].label), h('span', {}, offered(c) ? CLOUD_BLURB[c] : unavailableReason(c))))),
+    PLATFORM_GROUPS.map(([group, ids]) => h('div', { class: 'seg-group' }, h('h4', {}, group),
+      h('div', { class: 'seg', role: 'radiogroup', 'aria-label': group }, ids.map((c) => h('button', {
+        type: 'button', role: 'radio', 'aria-checked': String(c === startCloud), class: c === startCloud ? 'on' : '',
+        disabled: !offered(c), title: offered(c) ? null : unavailableReason(c), onclick: () => pick(c),
+      }, h('strong', {}, CLOUDS[c].label), h('span', {}, offered(c) ? CLOUD_BLURB[c] : unavailableReason(c))))))),
     h('div', { class: 'cloud-state' }, cloudStatus(startCloud), notes.map((n) => h('p', { class: 'hint' }, n))));
 }
 
@@ -759,7 +1018,13 @@ function aiCost(usage) {
 function askClaudeCard(ai) {
   const hasDraft = draft && (draft.title || draft.scenarios.length);
   const label = CLOUDS[startCloud].label;
-  const prompt = h('textarea', { rows: 5, placeholder: startCloud === 'aws'
+  const prompt = h('textarea', { rows: 5, placeholder: startCloud === 'proxmox'
+    ? 'For example: "Does CPU type host make Windows Server 2025 faster than x86-64-v2-AES at 4vcpu-16gb?" or "Does writeback disk caching help Windows 11 on local-lvm?"'
+    : startCloud === 'vsphere'
+    ? 'For example: "Does a full clone make Windows Server 2025 faster than a linked clone at 4vcpu-16gb?" or "Does a 4000 MHz CPU reservation help Windows 11 when the host is busy?"'
+    : startCloud === 'nutanix'
+    ? 'For example: "Does 8 vCPUs beat 4 vCPUs on Windows Server 2025 with 16 GB, 5 VMs each?" or "Compare Windows 11 and Windows Server 2025 at 4vcpu-16gb on my cluster."'
+    : startCloud === 'aws'
     ? 'For example: "Does gp3 at 6000 IOPS make Windows Server 2025 faster than the 3000 IOPS default on m7i.xlarge?" or "Compare m7i.xlarge and m7a.xlarge with 10 VMs each in eu-west-1."'
     : startCloud === 'gcp'
       ? 'For example: "Does pd-ssd beat pd-balanced at 128 GB on n2-standard-4, Windows Server 2025?" or "Compare n2-standard-4 and n2d-standard-4 with 10 VMs each in europe-west4."'
@@ -828,9 +1093,15 @@ function switchCloud(c) {
 function stepQuestion() {
   const d = draft;
   const idInput = h('input', { type: 'text', value: d.id, maxlength: 40, oninput: (e) => { d.id = e.target.value.trim(); d.idTouched = true; changed(); } });
-  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp';
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp', ntx = cloudOf(d) === 'nutanix', vsp = cloudOf(d) === 'vsphere', pve = cloudOf(d) === 'proxmox';
   return [
-    ...stepHead(1, aws
+    ...stepHead(1, pve
+      ? 'Write the question down, with one variable. Good: "Does CPU type host beat x86-64-v2-AES on Windows Server 2025 with 4vcpu-16gb?" Too broad: "Which CPU, cache and disk settings are best?"'
+      : vsp
+      ? 'Write the question down, with one variable. Good: "Does a full clone beat a linked clone on Windows Server 2025 with 4vcpu-16gb?" Too broad: "Which clone, disk and CPU settings are best?"'
+      : ntx
+      ? 'Write the question down, with one variable. Good: "Does 8 vCPUs instead of 4 improve the user experience on Windows Server 2025 with 16 GB?" Too broad: "Which VM shape and OS is best?"'
+      : aws
       ? 'Write the question down, with one variable. Good: "Does gp3 at 6,000 IOPS beat the 3,000 IOPS default on m7i.xlarge, Windows Server 2025?" Too broad: "Which instance and volume is best?"'
       : gcp ? 'Write the question down, with one variable. Good: "Does pd-ssd beat pd-balanced at 128 GB on n2-standard-4, Windows Server 2025?" Too broad: "Which machine type and disk is best?"'
         : 'Write the question down, with one variable. Good: "Does ReadOnly caching beat ReadWrite on a 512 GB Premium SSD?" Too broad: "Which disk and VM size is best?"'),
@@ -843,9 +1114,15 @@ function stepQuestion() {
       changed();
     } }), h('p', { class: 'hint' }, '3-120 characters, stored with every data point.')),
     field('Research id', idInput, h('p', { class: 'hint' }, `Lowercase a-z, 0-9 and -, max 40. Becomes research/${d.mode === 'new' ? '<id>' : ''}.json and the research tag in InfluxDB; the analysis finds runs by it.`)),
-    field('Cloud', h('select', { class: 'narrow', onchange: (e) => switchCloud(e.target.value) },
-      CLOUD_IDS.map((c) => h('option', { value: c, selected: c === cloudOf(d), disabled: !offered(c) }, offered(c) ? CLOUDS[c].label : `${CLOUDS[c].label} (${unavailableReason(c)})`))),
-    h('p', { class: 'hint' }, aws
+    field('Platform', h('select', { class: 'narrow', onchange: (e) => switchCloud(e.target.value) },
+      PLATFORM_GROUPS.map(([group, ids]) => h('optgroup', { label: group }, ids.map((c) => h('option', { value: c, selected: c === cloudOf(d), disabled: !offered(c) }, offered(c) ? CLOUDS[c].label : `${CLOUDS[c].label} (${unavailableReason(c)})`))))),
+    h('p', { class: 'hint' }, pve
+      ? 'Written as research.cloud "proxmox". The VMs run on a node of your Proxmox VE cluster, through this appliance\'s self-hosted runner, so the results describe your hardware: compare scenarios within one environment, not with the clouds.'
+      : vsp
+      ? 'Written as research.cloud "vsphere". The VMs run on an ESXi host of your vCenter, through this appliance\'s self-hosted runner, so the results describe your hardware: compare scenarios within one environment, not with the clouds.'
+      : ntx
+      ? 'Written as research.cloud "nutanix". The VMs run on your own Nutanix CE cluster, through this appliance\'s self-hosted runner, so the results describe your hardware: compare scenarios within one environment, not with the clouds.'
+      : aws
       ? 'Written as research.cloud "aws". AWS runs license-included Windows Server AMIs (no Windows 11), so results are not like-for-like with Azure Windows 11 runs: compare AWS instance types with each other.'
       : gcp ? 'Written as research.cloud "gcp". Google Cloud runs license-included Windows Server images (no Windows 11), so results are not like-for-like with Azure Windows 11 runs: compare machine types with each other. Nothing has run on GCP yet: start with a small pilot.'
         : 'Azure is the default cloud: the file has no research.cloud. A cross-cloud comparison is two researches, one per cloud.')),
@@ -858,11 +1135,16 @@ function settingInput(key, value, onchange, opts) {
   opts = opts || {};
   if (meta.kind === 'enum') {
     const list = enumOf(key);
-    return h('select', { onchange: (e) => onchange(e.target.value) },
+    return h('select', { onchange: (e) => { const raw = e.target.value; const hit = list.find((x) => String(x) === raw); onchange(hit === undefined ? raw : hit); } },
       !list.includes(value) ? h('option', { value: value === undefined ? '' : value, selected: true }, isSet(value) ? `${value} (not allowed)` : '') : null,
-      list.map((v) => h('option', { value: v, selected: v === value }, v + (BAD_DISK_TYPES[v] ? ' (fails or untested)' : ''))));
+      list.map((v) => h('option', { value: String(v), selected: v === value }, String(v) + (BAD_DISK_TYPES[v] ? ' (fails or untested)' : ''))));
   }
   if (meta.kind === 'location') return locationSelect(value, onchange);
+  if (meta.kind === 'num') {
+    return h('input', { type: 'number', min: meta.min, max: meta.max, step: meta.step || 'any', value: isSet(value) ? value : '', oninput: (e) => {
+      const n = parseFloat(e.target.value); if (!Number.isNaN(n)) onchange(n);
+    } });
+  }
   if (meta.kind === 'int') {
     return h('input', { type: 'number', min: meta.min, max: meta.max, value: isSet(value) ? value : '', placeholder: meta.optional ? (opts.compact ? 'not set' : meta.optional) : null, oninput: (e) => {
       const n = parseInt(e.target.value, 10);
@@ -876,9 +1158,19 @@ function suggestions() {
   const add = (k, v) => { if (!isSet(v) || typeof v === 'object') return; (vals[k] = vals[k] || new Set()).add(String(v)); };
   const cat = cloudCtx().catalogue;
   const files = ((cat && cat.templates) || []).map((t) => t.file).filter(Boolean);
+  const ntx = cloud().onprem;
+  const take = (k, v) => { if (!(ntx && (k === 'location' || k === 'vsphere.datastore' || k === 'proxmox.storage'))) add(k, v); };
   for (const f of files) {
-    for (const [k, v] of Object.entries(flatten(f.defaults))) add(k, v);
-    for (const sc of f.scenarios || []) for (const [k, v] of Object.entries(flatten(sc))) add(k, v);
+    for (const [k, v] of Object.entries(flatten(f.defaults))) take(k, v);
+    for (const sc of f.scenarios || []) for (const [k, v] of Object.entries(flatten(sc))) take(k, v);
+  }
+  if (ntx) {
+    NTX_OS.forEach((v) => add('image_sku', v));
+    for (const r of cloudCtx().regions || []) {
+      add('location', r.name); (r.datastores || []).forEach((ds) => add('vsphere.datastore', ds));
+      (r.storages || []).filter((st) => st.images !== false).forEach((st) => add('proxmox.storage', st.name || st));
+      (r.cpu_types || []).forEach((x) => add('proxmox.cpu_type', x));
+    }
   }
   return vals;
 }
@@ -911,7 +1203,7 @@ function bootDiskLabel(v) {
 function stepFixed() {
   const d = draft;
   const c = cloud();
-  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp';
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp', ntx = cloudOf(d) === 'nutanix' || cloudOf(d) === 'proxmox', vsp = cloudOf(d) === 'vsphere', pve = cloudOf(d) === 'proxmox';
   const builtins = flatten(cloudCtx().builtin_defaults);
   const extra = Object.keys(d.defaults).filter((k) => !c.fixed.includes(k));
   const rows = c.fixed.concat(extra).map((key) => {
@@ -922,7 +1214,7 @@ function stepFixed() {
     const setNote = () => {
       const bits = [!known ? meta.note : meta.rec ? `recorded as ${meta.rec}` : 'not recorded in InfluxDB'];
       if (key !== 'obux.email' && isSet(builtin) && builtin !== d.defaults[key]) bits.push(`built-in default ${builtin}`);
-      if (key === 'os_disk_size_gb') bits.push(aws ? volumeLabel(d.defaults) : gcp ? bootDiskLabel(d.defaults) : tierLabel(d.defaults[key]));
+      if (key === 'os_disk_size_gb') bits.push(vsp ? (d.defaults['vsphere.clone'] === 'full' ? 'any size with a full clone' : `a linked clone keeps the template's ${VS_TEMPLATE_GB(d.defaults.image_sku)} GB`) : ntx ? `at least ${/^windows-desktop-11/.test(d.defaults.image_sku || '') ? 64 : 40} GB for this image` : aws ? volumeLabel(d.defaults) : gcp ? bootDiskLabel(d.defaults) : tierLabel(d.defaults[key]));
       if (key === 'image_version') bits.push('pin a version to compare across runs');
       if (key === 'aws.ami_name') bits.push('pin a full, dated name to compare across runs');
       if (key === 'gcp.image_family') bits.push('or pin one image below to compare across runs');
@@ -949,7 +1241,13 @@ function stepFixed() {
   return [
     ...stepHead(2, 'Pin everything that stays the same, explicitly, even when it equals the built-in default: built-in defaults can change, and an explicit file is a record of what was tested. Scenarios then contain only the setting that differs.'),
     h('table', { class: 'form' }, rows), datalists(),
-    h('p', { class: 'hint' }, aws
+    h('p', { class: 'hint' }, pve
+      ? 'Leave Node and Storage empty to use your environment\'s (PROXMOX_NODE, PROXMOX_STORAGE), so the file runs in anyone\'s lab. A linked clone (the default) stays on the template\'s storage and needs block storage (LVM-thin, ZFS, Ceph RBD); another storage needs a full clone. The bridge and VLAN are environment settings. Every non-default value becomes part of the recorded labels.'
+      : vsp
+      ? 'Leave ESXi host and Datastore empty to use your environment\'s (VSPHERE_HOST, VSPHERE_DATASTORE), so the file runs in anyone\'s lab. A linked clone (the default) keeps the template\'s datastore and disk size (128 GB Windows Server, 64 GB Windows 11); another datastore, another size, or thick provisioning needs a full clone. Every non-default value becomes part of the recorded labels.'
+      : ntx
+      ? 'Leave Cluster empty to use your environment\'s NUTANIX_CLUSTER, so the file runs in anyone\'s lab. The subnet and the storage container are environment settings (On-Prem Providers > Nutanix CE), the same for every scenario. An image that isn\'t in Prism yet is built from the environment\'s ISO before the first scenario.'
+      : aws
       ? 'Leave Volume IOPS and throughput empty when scenarios compare volume types: a scenario can\'t remove a value it inherits, gp2 takes neither and io1/io2 no throughput. Choosing gp2 or io1/io2 here clears what that type doesn\'t take.'
       : gcp ? 'Leave Boot disk IOPS and throughput empty when scenarios compare disk types: a scenario can\'t remove a value it inherits, and pd-balanced, pd-ssd and pd-standard take neither (pd-extreme needs IOPS). Leave the zone empty when scenarios compare regions. Choosing a disk type or region here clears what no longer fits.'
         : 'PremiumV2_LRS and the ZRS disk types pass the schema but fail or are untested at deploy time. Choosing an ephemeral placement sets Standard_LRS and ReadOnly, as Azure requires.'),
@@ -966,6 +1264,34 @@ function scenarioName(values) {
       case 'vm_size': return slugify(s.replace(/^Standard_/, ''), 20);
       case 'os_disk_size_gb': return `${s}gb`;
       case 'vm_count': return `${s}vms`;
+      case 'image_sku': {
+        const m = cloud().onprem && /^windows-(?:server-(\d{4})|desktop-(11))(-.+)?$/.exec(s);
+        return m ? `${m[1] ? `ws${m[1]}` : `win${m[2]}`}${m[3] || ''}` : slugify(s, 20); // ws2025-2026-01, win11
+      }
+      case 'nutanix.cores_per_socket': return `${s}-cores-per-socket`;
+      case 'vsphere.cores_per_socket': return `${s}-cores-per-socket`;
+      case 'vsphere.clone': return `${s}-clone`;
+      case 'vsphere.disk_provisioning': return s === 'eager_zeroed' ? 'eagerzeroed' : s;
+      case 'vsphere.disk_iops_limit': return Number(s) ? `${s}iops` : 'no-iops-limit';
+      case 'vsphere.cpu_reservation_mhz': return Number(s) ? `cpures${s}` : 'no-cpures';
+      case 'vsphere.cpu_limit_mhz': return Number(s) >= 0 ? `cpulimit${s}` : 'no-cpulimit';
+      case 'vsphere.cpu_shares': return `shares-${s}`;
+      case 'vsphere.memory_reservation': return s === 'true' ? 'memres' : 'no-memres';
+      case 'vsphere.latency_sensitivity': return `latency-${s}`;
+      case 'vsphere.datastore': return slugify(s, 20);
+      case 'proxmox.storage': return slugify(s, 20);
+      case 'proxmox.clone': return `${s}-clone`;
+      case 'proxmox.disk_cache': return `cache-${s}`;
+      case 'proxmox.disk_aio': return `aio-${s.replace(/_/g, '')}`;
+      case 'proxmox.disk_iothread': return s === 'true' ? 'iothread' : 'no-iothread';
+      case 'proxmox.disk_discard': return s === 'true' ? 'discard' : 'no-discard';
+      case 'proxmox.disk_ssd': return s === 'true' ? 'ssd' : 'no-ssd';
+      case 'proxmox.cpu_type': return slugify(s.toLowerCase(), 20);
+      case 'proxmox.cores_per_socket': return `${s}-cores-per-socket`;
+      case 'proxmox.numa': return s === 'true' ? 'numa' : 'no-numa';
+      case 'proxmox.balloon_min_gb': return `balloon-${s}gb`;
+      case 'proxmox.cpu_limit': return Number(s) ? `limit-${s.replace('.', 'p')}` : 'no-limit';
+      case 'proxmox.cpu_units': return `units-${s}`;
       case 'location': return slugify(s.replace(/\s+/g, ''), 20);
       case 'image_version': return `v${slugify(s, 18)}`;
       case 'aws.ami_name': {
@@ -1013,7 +1339,7 @@ function stepVary() {
             d.values[key] = enumOf(key).filter((x) => next.includes(x));
             if (d.values[key][0] !== current[0] && current.includes(d.defaults[key])) d.values[key] = [d.defaults[key], ...d.values[key].filter((x) => x !== d.defaults[key])];
             changed(); draw(); showCount();
-          } }), v)));
+          } }), String(v))));
       } else if (meta.kind === 'location') {
         editor = h('div', {},
           h('div', { class: 'chips' }, current.map((v, idx) => h('span', { class: 'chip' }, idx === 0 ? `\u2605 ${v}` : v,
@@ -1124,7 +1450,15 @@ function stepScenarios() {
         d.scenarios.forEach((sc, i) => { sc.name = names[i]; }); changed(true);
       } }, 'Suggest names'),
       addCol),
-    h('p', { class: 'hint' }, cloudOf(d) === 'aws'
+    recordedLabels(cloudOf(d), {}) && d.scenarios.length ? h('details', { class: 'card', open: true }, h('summary', {}, `Recorded labels (benchmarkle's Get-${cloudOf(d) === 'vsphere' ? 'Vsphere' : 'Proxmox'}Label)`),
+      h('table', { class: 'kv' }, d.scenarios.map((sc) => { const l = recordedLabels(cloudOf(d), effective(sc)); return h('tr', {}, h('td', {}, sc.name), h('td', {}, `sku ${l.sku} · disk_sku ${l.disk}`)); }))) : null,
+    h('p', { class: 'hint' }, cloudOf(d) === 'proxmox'
+      ? 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (cpu-host, cache-writeback, full-clone, not test2): the node, vm_count and the OBUX timeout are stored nowhere else. Keep vm_count the same in every scenario: on your node it is the load too.'
+      : cloudOf(d) === 'vsphere'
+      ? 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (full-clone, cpures4000, not test2): the host, vm_count and the OBUX timeout are stored nowhere else. Keep vm_count the same in every scenario: on your host it is the load too.'
+      : cloudOf(d) === 'nutanix'
+      ? 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (8vcpu-16gb, ws2022, not test2): the cluster, the cores per socket, vm_count and the OBUX timeout are stored nowhere else. Keep vm_count the same in every scenario: on your hosts it is the load too.'
+      : cloudOf(d) === 'aws'
       ? 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (m7a-xlarge, gp3-6000-250, not test2): the region, the AMI owner and the OBUX timeout are stored nowhere else. An empty cell inherits the fixed setting; a scenario can\'t remove an inherited IOPS or throughput.'
       : cloudOf(d) === 'gcp'
         ? 'Names: lowercase a-z, 0-9 and -, max 24, unique. Describe the difference (n2d-standard-4, hdb-6000-200, not test2): the region, the zone, the image project and the OBUX timeout are stored nowhere else. An empty cell inherits the fixed setting; a scenario can\'t remove an inherited IOPS, throughput or zone.'
@@ -1154,7 +1488,9 @@ function stepSample() {
   return [
     ...stepHead(5, 'vm_count is your sample size per scenario. The analysis needs at least 2 successful VMs per scenario; 10 is a sensible start.'),
     varyCount ? h('p', { class: 'hint' }, 'vm_count varies per scenario: set it in the Scenarios step.') :
-      num('vm_count', d.defaults, 'VMs per scenario', 1, 100, 'At least 5, preferably 10. Peak vCPUs (vm_count × vCPUs of the size) must fit your quota; only the largest scenario counts.'),
+      num('vm_count', d.defaults, 'VMs per scenario', 1, 100, cloud().onprem
+        ? 'At least 5, preferably 10. All VMs of a scenario run at once on your hosts: vm_count × memory must fit the cluster\'s free memory, and vCPUs beyond the host threads measure contention.'
+        : 'At least 5, preferably 10. Peak vCPUs (vm_count × vCPUs of the size) must fit your quota; only the largest scenario counts.'),
     num('max_failed_vms', d.execution, 'Max failed VMs per attempt', 0, 100, 'An attempt is invalid when MORE than this many VMs fail. Keep it well below the smallest vm_count: about 20-30% (3 for 10).'),
     field('Attempts per scenario', h('select', { onchange: (e) => { d.execution.max_attempts = Number(e.target.value); changed(); refresh(); } },
       [1, 2, 3].map((n) => h('option', { value: n, selected: d.execution.max_attempts === n }, n === 1 ? '1 (no retry)' : `${n} (${n - 1} retr${n > 2 ? 'ies' : 'y'})`))),
@@ -1175,15 +1511,28 @@ function stepCheck() {
     return items.length ? [h('h4', {}, `${title} (${items.length})`), h('ul', { class: 'checks inline' }, items.map((c) => h('li', { class: c.level, onclick: () => { d.step = c.step; changed(true); } }, c.text)))] : [];
   };
   const c = cloud();
-  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp';
+  const aws = cloudOf(d) === 'aws', gcp = cloudOf(d) === 'gcp', ntx = cloudOf(d) === 'nutanix', vsp = cloudOf(d) === 'vsphere', pve = cloudOf(d) === 'proxmox', own = !!c.checkAccount;
   const signedIn = !!cloudCtx().account && offered(cloudOf(d));
   const checkBox = h('div', { class: 'card' });
+  // The Nutanix check signs in with its own Prism Central account (read-only is enough), which the appliance keeps
+  // root-only; never the setup's admin password. Asked for when none is saved yet, or when Prism Central refused it.
+  const acc = cloudCtx().account || {};
+  let askAccount = own && !acc.check_user;
+  const checkUser = own ? h('input', { type: 'text', autocomplete: 'off', placeholder: c.checkAccount }) : null;
+  const password = own ? h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'password' }) : null;
+  const accountBox = own ? h('div', { class: 'row-buttons' }, checkUser, password) : null;
   const drawCheck = (busy, message) => {
     const ch = d.check;
     const fresh = checkFresh();
     put(checkBox,
       h('h3', {}, `${c.label} `, cloudStatus(cloudOf(d))),
-      h('p', {}, aws
+      h('p', {}, pve
+        ? `Runs benchmarkle's own Proxmox VE environment check (scripts/proxmox/Test-Environment.ps1, read-only) against the Proxmox VE from On-Prem Providers > Proxmox VE: each scenario's node and storage, the bridge, which templates exist or will be built first, whether a linked clone can stay on the template's storage, each node's memory and CPUs for its largest scenario, storage space, the CPU types and the ISOs. ${acc.check_user ? `Signs in with the appliance's read-only token ${acc.check_user}.` : 'It uses the appliance\'s read-only token, which the Proxmox VE setup makes: run the setup again if it is missing.'}`
+        : vsp
+        ? `Runs benchmarkle's own vSphere environment check (scripts/vsphere/Test-Environment.ps1, read-only) against the vCenter from On-Prem Providers > VMware vSphere: each scenario's host and datastore, the port group, whether a linked clone fits its template (snapshot, disk size), which templates exist or will be built first, each host's memory and CPUs for its largest scenario, datastore space, and the ISOs.${askAccount ? ' The check needs its own vCenter account, entered once: a read-only one is enough. The appliance keeps it, root-only, and never the setup\'s password.' : ` Signs in as ${acc.check_user}.`}`
+        : ntx
+        ? `Checks, read-only, with the Prism Central from On-Prem Providers > Nutanix CE: the cluster and your environment's subnet exist, the largest scenario fits the cluster's free memory and host threads and the storage container, and each image is in Prism or can be built (its ISO link is set and still current).${askAccount ? ' The check needs its own Prism Central account, entered once: create a user with the read-only Prism Viewer role for it. The appliance keeps it, root-only, and never your admin password.' : ` Signs in as ${acc.check_user}.`}`
+        : aws
         ? 'Checks, read-only, with the appliance\'s AWS sign-in: the instance types are offered in each region, the AMI filter finds a Windows AMI, and the On-Demand vCPU quota fits the largest scenario. EBS limits are only checked by AWS when it deploys.'
         : gcp ? 'Checks, read-only, with the appliance\'s Google Cloud sign-in: the machine types are offered in the region (or the zone), the image family resolves to a license-included Windows Server image, and the CPU and external IP quotas fit the largest scenario. Disk type support and Hyperdisk limits are only checked by GCE when it deploys.'
           : 'Checks, read-only, with the appliance\'s Azure sign-in: the image SKUs exist in the region, the VM sizes are offered and not restricted, the vCPU quota fits the largest scenario, and ephemeral disks fit the local disk.'),
@@ -1191,15 +1540,21 @@ function stepCheck() {
       ch && fresh ? h('p', { class: 'hint' }, `Last checked ${new Date(ch.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} in ${ch.account}: `
         + `${ch.results.filter((x) => x.level === 'ok').length} passed, ${ch.results.filter((x) => x.level !== 'ok').length} to look at (listed above).`) : null,
       ch && !fresh ? h('p', { class: 'hint' }, 'The scenarios changed since the last check.') : null,
+      accountBox && signedIn && askAccount ? accountBox : null,
       h('button', { type: 'button', class: 'primary', disabled: busy || !signedIn, onclick: async () => {
         drawCheck(true);
-        const r = await api('cloud-check', { file: toFile(d) });
-        if (!r.ok) { drawCheck(false, r.message); return; }
+        if (askAccount && (!checkUser.value.trim() || !password.value)) { drawCheck(false, 'Enter the user name and password of the check account.'); return; }
+        const r = await api('cloud-check', { file: toFile(d), username: askAccount ? checkUser.value.trim() : undefined, password: askAccount ? password.value : undefined });
+        if (!r.ok) {
+          if (own && /account|password|refused the login/i.test(r.message || '')) askAccount = true; // none saved, or refused
+          drawCheck(false, r.message); return;
+        }
+        if (askAccount) { acc.check_user = checkUser.value.trim(); askAccount = false; }
         d.check = { cloud: r.cloud || cloudOf(d), results: r.results || [], sizes: r.sizes || {}, account: r.account || r.subscription || '?', at: new Date().toISOString() };
         d.checkKey = checkKey();
         changed(true);
       } }, busy ? `Checking ${c.label}...` : (ch ? 'Check again' : `Check ${c.label}`)),
-      !signedIn && offered(cloudOf(d)) ? h('p', { class: 'hint' }, `Sign in under Cloud Providers > ${SETUP_NAME[cloudOf(d)]} on the appliance page first.`) : null);
+      !signedIn && offered(cloudOf(d)) ? h('p', { class: 'hint' }, `${c.onprem ? `Set up ${c.account} under` : 'Sign in under'} ${SETUP_PATH[cloudOf(d)]} on the appliance page first.`) : null);
   };
   drawCheck(false);
   const json = JSON.stringify(toFile(d), null, 2);
@@ -1228,7 +1583,7 @@ function prBody() {
   lines.push('## Question', '', d.question.trim() || '_(none given)_', '');
   lines.push('## Scenarios', '', `| # | Scenario | ${keys.map((k) => `\`${k}\``).join(' | ')} |`, `|---|---|${keys.map(() => '---').join('|')}|`);
   d.scenarios.forEach((sc, i) => lines.push(`| ${i === 0 ? '★ ' : ''}${i + 1} | \`${sc.name}\` | ${keys.map((k) => (k in sc.s ? `\`${sc.s[k]}\`` : '·')).join(' | ')} |`));
-  lines.push('', `★ = baseline. Cloud: ${cloud().label}. Fixed settings: ` + cloud().fixed.filter((k) => k !== 'obux.email' && isSet(d.defaults[k])).map((k) => `\`${k}\` ${d.defaults[k]}`).join(', ') + '.', '');
+  lines.push('', `★ = baseline. ${kindOf(cloudOf(d))}: ${cloud().label}. Fixed settings: ` + cloud().fixed.filter((k) => k !== 'obux.email' && isSet(d.defaults[k])).map((k) => `\`${k}\` ${d.defaults[k]}`).join(', ') + '.', '');
   lines.push('## Estimate', '', `${est.scenarios} scenarios, ${est.deployments} VM deployments, peak ${est.peak || '?'} vCPUs, about ${fmtMin(est.total)} (up to ${fmtMin(est.totalRetries)} with retries).`, '');
   lines.push('## Checklist', '');
   for (const c of list.filter((x) => x.checklist)) lines.push(`- [${c.level === 'ok' ? 'x' : ' '}] ${c.text}`);

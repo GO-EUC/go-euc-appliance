@@ -11,6 +11,9 @@
 # More networks (for example a management LAN routed to the appliance) can be added in
 # /etc/go-euc/config.env: APPLIANCE_EXTRA_LOCAL_SUBNETS='10.20.0.0/24 10.30.0.0/16'. They are kept
 # every time this script runs. Anyone on them can read every appliance password without a login.
+#
+# Requests that came through a reverse proxy (X-Forwarded-For or Forwarded header) are always refused: the proxy's
+# own address may be local, but the visitor isn't. Older appliances get that rule in their nginx config here.
 
 set -euo pipefail
 
@@ -56,8 +59,67 @@ mkdir -p "$(dirname "${ALLOW_FILE}")"
 chmod 644 "${ALLOW_FILE}.tmp"
 mv -f "${ALLOW_FILE}.tmp" "${ALLOW_FILE}"
 
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^goeuc-nginx$'; then
+# An older appliance's nginx config: refuse /config.txt to anything that came through a reverse proxy (it adds
+# X-Forwarded-For or Forwarded, and its own address may be local). Rewritten in place: the file is bind-mounted into
+# the container, so a new file (new inode) would not be seen there. Undone if nginx rejects the result.
+NGINX_CONF="/opt/influx-grafana/nginx/conf.d/default.conf"
+running=false
+docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^goeuc-nginx$' && running=true
+if [[ -f "${NGINX_CONF}" ]] && ! grep -q 'if ($http_x_forwarded_for) { return 403; }' "${NGINX_CONF}"; then
+  backup="$(mktemp)"
+  cp -p "${NGINX_CONF}" "${backup}"
+  python3 - "${NGINX_CONF}" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = "  location = /config.txt {\n    auth_basic off;\n"
+new = old + ("    # Refused when it came through a reverse proxy (go-euc-local-access.sh)\n"
+             "    if ($http_x_forwarded_for) { return 403; }\n    if ($http_forwarded) { return 403; }\n")
+if old in text:
+    with open(path, "r+", encoding="utf-8") as fh:  # same inode
+        fh.seek(0); fh.write(text.replace(old, new, 1)); fh.truncate()
+PY
+  if [[ "${running}" == true ]] && ! docker exec goeuc-nginx nginx -t >/dev/null 2>&1; then
+    cat "${backup}" > "${NGINX_CONF}"
+    echo "[local-access] WARN: nginx rejected the reverse-proxy rule for /config.txt; its config is unchanged." >&2
+  elif grep -q 'if ($http_x_forwarded_for) { return 403; }' "${NGINX_CONF}"; then
+    echo "[local-access] /config.txt is now refused to requests that came through a reverse proxy"
+  fi
+  rm -f "${backup}"
+fi
+
+# An older appliance's nginx config: give Grafana 300 s to answer (nginx's default is 60 s, and the OBUX score panels
+# take over a minute), rewritten in place like the rule above and undone if nginx rejects it.
+if [[ -f "${NGINX_CONF}" ]] && ! grep -A1 'proxy_pass http://grafana:3000/grafana/;' "${NGINX_CONF}" | grep -q 'proxy_read_timeout'; then
+  backup="$(mktemp)"
+  cp -p "${NGINX_CONF}" "${backup}"
+  python3 - "${NGINX_CONF}" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = "    proxy_pass http://grafana:3000/grafana/;\n"
+new = old + "    proxy_read_timeout 300s;\n"
+if old in text and new not in text:
+    with open(path, "r+", encoding="utf-8") as fh:  # same inode
+        fh.seek(0); fh.write(text.replace(old, new, 1)); fh.truncate()
+PY
+  if [[ "${running}" == true ]] && ! docker exec goeuc-nginx nginx -t >/dev/null 2>&1; then
+    cat "${backup}" > "${NGINX_CONF}"
+    echo "[local-access] WARN: nginx rejected the Grafana timeout; its config is unchanged." >&2
+  elif grep -q 'proxy_read_timeout 300s;' "${NGINX_CONF}"; then
+    echo "[local-access] Grafana requests may now take up to 300 s"
+  fi
+  rm -f "${backup}"
+fi
+
+if [[ "${running}" == true ]]; then
   docker exec goeuc-nginx nginx -s reload >/dev/null 2>&1 || true
+fi
+
+# Google sign-in decides who is external from the same local subnets: write its nginx files again (and add them to an
+# older appliance's nginx config).
+if [[ -x /usr/local/bin/go-euc-sso.py ]]; then
+  /usr/local/bin/go-euc-sso.py apply >/dev/null || echo "[local-access] WARN: go-euc-sso.py apply failed" >&2
 fi
 
 if [[ "${#subnets[@]}" -eq 0 || -z "${subnets[0]:-}" ]]; then

@@ -266,10 +266,13 @@ BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "c
                     "environment": "setup-environment", "azure-login": "azure-login", "azure-cancel": "azure-cancel",
                     "azure-setup": "azure-setup", "aws-login": "aws-login", "aws-login-code": "aws-login-code",
                     "aws-cancel": "aws-cancel", "aws-setup": "aws-setup", "gcp-login": "gcp-login",
-                    "gcp-login-code": "gcp-login-code", "gcp-cancel": "gcp-cancel", "gcp-setup": "gcp-setup", "run": "run-research", "run-progress": "run-progress",
+                    "gcp-login-code": "gcp-login-code", "gcp-cancel": "gcp-cancel", "gcp-setup": "gcp-setup",
+                    "cloud-signout": "cloud-signout", "run": "run-research", "run-progress": "run-progress",
                     "research-file": "research-file", "cloud-check": "cloud-check", "azure-check": "cloud-check",
                     "submit-research": "submit-research", "pr-status": "pr-status", "claude-research": "claude-research",
                     "nutanix-discover": "nutanix-discover", "nutanix-setup": "nutanix-setup", "nutanix-remove": "nutanix-remove",
+                    "vsphere-discover": "vsphere-discover", "vsphere-setup": "vsphere-setup", "vsphere-remove": "vsphere-remove",
+                    "proxmox-discover": "proxmox-discover", "proxmox-setup": "proxmox-setup", "proxmox-remove": "proxmox-remove",
                     "runner-setup": "runner-setup", "runner-remove": "runner-remove"}
 
 
@@ -295,6 +298,105 @@ ISO_WORK_DIR = "/var/lib/go-euc/iso-work"  # go-euc-iso.py: <slot>.job (the uplo
 ISO_SLOTS = ("windows_server_2022", "windows_server_2025", "windows_11", "nutanix_virtio")
 ISO_POST = ("download", "upload-start", "upload-finish", "cancel", "delete", "check-updates")
 ISO_CHUNK_MAX = 20 * 1024 * 1024  # nginx allows 20 MB on /api/iso/upload; the page sends 16 MB chunks
+
+
+LOCAL_ACCESS_CMD = "/usr/local/bin/go-euc-local-access.sh"
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")  # shared address space (Tailscale, carrier NAT): allowed as internal
+
+
+def _own_subnets():
+    """The IPv4 subnets the appliance itself is on (Docker's networks left out, as go-euc-local-access.sh does)."""
+    try:
+        out = subprocess.run(["ip", "-o", "-4", "addr", "show", "scope", "global"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    nets = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) > 3 and parts[1] != "docker0" and not parts[1].startswith(("br-", "veth")):
+            net = str(ipaddress.ip_interface(parts[3]).network)
+            if net not in nets:
+                nets.append(net)
+    return nets
+
+
+def _local_subnets_status():
+    extra = _read_env_file(CONFIG_ENV_FILE).get("APPLIANCE_EXTRA_LOCAL_SUBNETS", "")
+    return {"ok": True, "own": _own_subnets(), "extra": [x for x in re.split(r"[\s,]+", extra) if x]}
+
+
+def _set_local_subnets(raw_body):
+    """Extra internal networks (APPLIANCE_EXTRA_LOCAL_SUBNETS): private ranges and 100.64.0.0/10 only, because they can
+    read /config.txt without a login and keep the appliance login when Google sign-in is on."""
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"ok": False, "message": "Invalid JSON payload."}
+    wanted = [x for x in re.split(r"[\s,;]+", str(payload.get("extra", ""))) if x]
+    if len(wanted) > 20:
+        return 400, {"ok": False, "message": "At most 20 networks."}
+    nets = []
+    for item in wanted:
+        try:
+            net = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            return 400, {"ok": False, "message": f"{item} isn't a network: write it like 10.20.0.0/24."}
+        if net.version != 4:
+            return 400, {"ok": False, "message": f"{item}: IPv4 networks only."}
+        if net.prefixlen < 8:
+            return 400, {"ok": False, "message": f"{item} is too wide: use a network of /8 or smaller."}
+        if not (net.is_private or net.subnet_of(TAILSCALE_NET)) or net.is_loopback or net.is_link_local:
+            return 400, {"ok": False, "message": f"{item} isn't a private network: only private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and 100.64.0.0/10 can be internal."}
+        if str(net) not in nets:
+            nets.append(str(net))
+    lines = [l for l in _load_text(CONFIG_ENV_FILE).splitlines() if not re.match(r"^\s*(export\s+)?APPLIANCE_EXTRA_LOCAL_SUBNETS=", l)]
+    if nets:
+        lines.append(f"APPLIANCE_EXTRA_LOCAL_SUBNETS={shlex.quote(' '.join(nets))}")
+    os.makedirs(os.path.dirname(CONFIG_ENV_FILE), exist_ok=True)
+    with open(CONFIG_ENV_FILE + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(CONFIG_ENV_FILE + ".tmp", CONFIG_ENV_FILE)
+    try:
+        result = subprocess.run([LOCAL_ACCESS_CMD], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return 500, {"ok": False, "message": f"Saved, but applying failed: {err}"}
+    status = _local_subnets_status()
+    status["output"] = (result.stdout + result.stderr)[-2000:]
+    status["message"] = (f"Internal networks: {', '.join(status['own'] + status['extra'])}." if result.returncode == 0
+                         else "Saved, but go-euc-local-access.sh reported an error (see the output).")
+    return (200 if result.returncode == 0 else 500), status
+
+
+RELEASE_CMD = "/usr/local/bin/go-euc-release.py"
+SCHEDULE_CMD = "/usr/local/bin/go-euc-update-schedule.py"
+
+
+def _json_cmd(cmd, payload=b"", timeout=120):
+    """Runs one of the appliance's JSON commands (stdin in, JSON out). Returns (http status, json)."""
+    try:
+        result = subprocess.run(cmd, input=payload, capture_output=True, timeout=timeout)
+        body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
+    except subprocess.TimeoutExpired:
+        return 504, {"ok": False, "message": "The step took too long."}
+    except (OSError, ValueError) as err:
+        return 500, {"ok": False, "message": f"Backend unavailable: {err}"}
+    return (200 if body.get("ok") else 400), body
+
+
+SSO_CMD = "/usr/local/bin/go-euc-sso.py"
+SSO_POST = ("save", "enable", "disable", "forget")
+
+
+def _sso(command, payload=b""):
+    """Runs go-euc-sso.py (Google sign-in for external requests). Returns (http status, json)."""
+    try:
+        result = subprocess.run([SSO_CMD, command], input=payload, capture_output=True, timeout=360)
+        body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
+    except subprocess.TimeoutExpired:
+        return 504, {"ok": False, "message": "The step took too long."}
+    except (OSError, ValueError) as err:
+        return 500, {"ok": False, "message": f"Google sign-in backend unavailable: {err}"}
+    return (200 if body.get("ok") else 400), body
 
 
 def _iso(command, payload=b""):
@@ -499,6 +601,18 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         if urllib.parse.urlsplit(self.path).path == "/api/public-hostname":
             self._send_json(200, _public_hostname_status())
             return
+        if urllib.parse.urlsplit(self.path).path == "/api/sso/status":
+            self._send_json(*_sso("status"))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/appliance-release":
+            self._send_json(*_json_cmd([RELEASE_CMD, "status"], timeout=60))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/update-schedule":
+            self._send_json(*_json_cmd([SCHEDULE_CMD, "status"]))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/local-subnets":
+            self._send_json(200, _local_subnets_status())
+            return
         bm_path = urllib.parse.urlsplit(self.path).path
         if bm_path.startswith("/api/benchmarkle/") and bm_path[len("/api/benchmarkle/"):] in BENCHMARKLE_GET:
             self._send_json(*_benchmarkle(BENCHMARKLE_GET[bm_path[len("/api/benchmarkle/"):]]))
@@ -626,6 +740,21 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
 
+        if self.path == "/api/appliance-release/check":
+            self._send_json(*_json_cmd([RELEASE_CMD, "check"], timeout=60))
+            return
+        if self.path == "/api/appliance-release/install":
+            self._send_json(*_json_cmd([RELEASE_CMD, "install"], timeout=60))
+            return
+        if self.path == "/api/update-schedule":
+            self._send_json(*_json_cmd([SCHEDULE_CMD, "set"], raw_body))
+            return
+        if self.path == "/api/local-subnets":
+            self._send_json(*_set_local_subnets(raw_body))
+            return
+        if self.path.startswith("/api/sso/") and self.path[len("/api/sso/"):] in SSO_POST:
+            self._send_json(*_sso(self.path[len("/api/sso/"):], raw_body))
+            return
         if self.path.startswith("/api/iso/") and self.path[len("/api/iso/"):] in ISO_POST:
             self._send_json(*_iso(self.path[len("/api/iso/"):], raw_body))
             return

@@ -14,6 +14,11 @@ VIRT_CUSTOMIZE_LOG="${OUTPUT_DIR}/virt-customize.log"
 UBUNTU_IMAGE_URL="${UBUNTU_IMAGE_URL:-https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img}"
 GIT_SHA="${GITHUB_SHA:-local}"
 BUILD_TS="$(date -u +%Y%m%d-%H%M%S)"
+# Release stamp (/etc/go-euc/release, read by go-euc-release.py): the workflow passes the release tag, else "dev".
+APPLIANCE_RELEASE="${APPLIANCE_RELEASE:-dev}"
+[[ "${APPLIANCE_RELEASE}" =~ ^(v[0-9]+\.[0-9]+(\.[0-9]+)?|dev)$ ]] || { echo "APPLIANCE_RELEASE must be vX.Y or dev" >&2; exit 1; }
+APPLIANCE_COMMIT="${APPLIANCE_COMMIT:-${GIT_SHA}}"
+APPLIANCE_BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 DISK_SIZE_GB="${DISK_SIZE_GB:-100}"
 VHD_SUBFORMAT="${VHD_SUBFORMAT:-dynamic}"
 BREAK_GLASS_USER="${BREAK_GLASS_USER:-recovery}"
@@ -69,6 +74,7 @@ ${VIRT_CUSTOMIZE_CMD} "${VIRT_CUSTOMIZE_ARGS[@]}" -a "${QCOW2_PATH}" \
   --run-command "id -u ${BREAK_GLASS_USER} >/dev/null 2>&1 || useradd -m -s /bin/bash ${BREAK_GLASS_USER}" \
   --run-command "echo '${BREAK_GLASS_USER}:${BREAK_GLASS_PASSWORD}' | chpasswd" \
   --run-command "echo '${DASHBOARDS_ZIP_URL}' > /etc/go-euc/dashboard-url && chmod 644 /etc/go-euc/dashboard-url" \
+  --run-command "printf 'APPLIANCE_RELEASE=%s\nAPPLIANCE_COMMIT=%s\nAPPLIANCE_BUILT=%s\n' '${APPLIANCE_RELEASE}' '${APPLIANCE_COMMIT}' '${APPLIANCE_BUILT}' > /etc/go-euc/release && chmod 644 /etc/go-euc/release" \
   --run-command "usermod -aG sudo ${BREAK_GLASS_USER}" \
   --run-command "chage -d -1 ${BREAK_GLASS_USER}" \
   --run-command "cat >/etc/go-euc/break-glass.env <<'EOF'
@@ -132,6 +138,9 @@ EOF" \
   --copy-in "${ROOT_DIR}/appliance/iso:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-sso.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-release.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-update-schedule.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.service:/etc/systemd/system" \
   --run-command "ln -sf /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-change-ip" \
   --run-command "ln -sf /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-set-ports" \
@@ -142,7 +151,7 @@ EOF" \
   --run-command "ln -sf /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso" \
   --copy-in "${ROOT_DIR}/appliance/collectors:/opt/go-euc-installer" \
   --run-command "chmod 644 /opt/go-euc-installer/collectors/*.conf" \
-  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-console-wizard.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso-server.py /opt/go-euc-installer/scripts/step1_install_base.sh /etc/profile.d/go-euc-login-hook.sh" \
+  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-console-wizard.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso-server.py /usr/local/bin/go-euc-sso.py /usr/local/bin/go-euc-release.py /usr/local/bin/go-euc-update-schedule.py /opt/go-euc-installer/scripts/step1_install_base.sh /etc/profile.d/go-euc-login-hook.sh" \
   --run-command "ln -sf /etc/systemd/system/go-euc-firstboot.service /etc/systemd/system/multi-user.target.wants/go-euc-firstboot.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-autogrow.service /etc/systemd/system/multi-user.target.wants/go-euc-autogrow.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-ensure-ssh.service /etc/systemd/system/multi-user.target.wants/go-euc-ensure-ssh.service" \

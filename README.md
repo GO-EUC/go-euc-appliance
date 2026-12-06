@@ -14,14 +14,17 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 
 ## Start here
 
+- **In a hurry?** [docs/tldr.md](docs/tldr.md): setup in six steps, the security essentials and how updates work, on one page.
 - **New to the appliance?** Follow [docs/getting-started.md](docs/getting-started.md): requirements, download, import on VMware, Hyper-V, Nutanix or Proxmox, setup, first login, next steps and troubleshooting.
 - **Download:** [Releases](https://github.com/GO-EUC/Influx_grafana_deploy/releases), with OVA (VMware) and VHD (Hyper-V, Nutanix AHV, Proxmox VE/KVM) links and checksums in each release.
 - **How it fits together:** [docs/architecture.md](docs/architecture.md): ports, request routing, data flow, and what to forward on a router.
 - **Windows and VirtIO ISOs for on-prem research:** [docs/iso-downloads.md](docs/iso-downloads.md): where the downloads come from, what the appliance does with them, and how to update a link for a new release.
 - **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
 - **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): DNS, port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
+- **Security:** [docs/security.md](docs/security.md): what is exposed, what the appliance holds and what an attacker could do with it, how to keep that small (Google sign-in with 2-step verification for everything opened from outside, signing out of the clouds, a read-only Prism Central account), and what to do if the appliance is compromised.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).
-- **Moving to a new release?** Follow [docs/switching-appliances.md](docs/switching-appliances.md): deploy the new appliance, run `sudo go-euc-migrate <old-ip>` on it, switch clients over, switch the old one off.
+- **Keeping it current:** [docs/updates.md](docs/updates.md): scheduled updates, the update banner and *Update appliance*, which installs a newer release in place.
+- **Moving to a fresh appliance instead?** Follow [docs/switching-appliances.md](docs/switching-appliances.md): deploy the new appliance, run `sudo go-euc-migrate <old-ip>` on it, switch clients over, switch the old one off.
 - **What changed:** [CHANGELOG.md](CHANGELOG.md). **Building, releasing and testing the appliance:** [docs/development.md](docs/development.md), and [lessons.md](lessons.md) for pitfalls found along the way. Releases are created on demand from the workflow; see [Releasing](docs/development.md#releasing).
 
 The rest of this README is the reference for each feature.
@@ -42,7 +45,7 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - `go-euc-ensure-ssh.service` (SSH availability safety net)
   - `go-euc-webfiles.service` (API backend behind nginx: reached by nginx only through the Unix socket `/opt/influx-grafana/run/api.sock`; also `127.0.0.1:18080` for local use on the appliance)
 - maintenance tools in `/usr/local/bin`:
-  - `go-euc-appliance-update.sh` (full update), `go-euc-upgrade.sh` (container refresh, optional daily timer)
+  - `go-euc-appliance-update.sh` (full update), `go-euc-update-schedule.py` (scheduled full updates), `go-euc-release.py` (appliance releases: check and install in place), `go-euc-upgrade.sh` (older container-only refresh)
   - `go-euc-collector.sh` (infrastructure collectors)
   - `go-euc-publish-telegraf-config.sh` (renders the Telegraf downloads)
   - `go-euc-local-access.sh` (local-subnet allow-list for `config.txt`)
@@ -148,11 +151,11 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 `https://<appliance-ip>/` (login: `goeucadmin`) ties the appliance together in one page, in the GO-EUC website's look (logo and favicon from `appliance/web/assets/`; the Inter font loads from Google Fonts when the browser has internet access, with a system font otherwise):
 
 - **Services**: Grafana, InfluxDB, Portainer, GO-EUC Web and `config.txt`
-- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key** and **5 GitHub access** with your benchmarkle environment (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md))
+- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key** and **5 GitHub access** with your benchmarkle environment (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md)), and **6 Google sign-in** for everything opened from outside (see [docs/security.md](docs/security.md#google-sign-in-for-access-from-outside))
 - **Cloud Providers**: Azure, AWS and Google Cloud sign-in and their `Setup.ps1`, side by side (Google Cloud switches on once benchmarkle's configured branch supports it)
 - **On-Prem Providers**: the installation ISOs (Windows and the Nutanix VirtIO drivers) for research on Nutanix CE, served to Prism Central by the appliance's ISO server
-- **Testing**: run a research (Azure, AWS or Google Cloud), recent runs, the Research Builder and your research pull requests
-- **Infrastructure collectors**: one card each for VMware vSphere, Nutanix Prism Element and Proxmox VE (see [Infrastructure collectors](#infrastructure-collectors-vsphere-nutanix-proxmox-ve))
+- **Testing**: run a research (Azure, AWS, Google Cloud, Nutanix CE or VMware vSphere), recent runs, the Research Builder and your research pull requests
+- **On-Prem Providers**, Monitoring: the collectors for VMware vSphere, Nutanix Prism Element and Proxmox VE, inside each hypervisor's card (see [Infrastructure collectors](#infrastructure-collectors-vsphere-nutanix-proxmox-ve))
 - **Telegraf for Windows**: downloads, the install guide, and **Fetch latest Telegraf package**
 - **Maintenance**: **Run Full Appliance Update**
 - **Activity**: the output of every action on the page, in a panel on the right
@@ -205,11 +208,11 @@ Container images are pinned:
 
 Bump them deliberately: Grafana and Portainer data can't be downgraded safely.
 
-Optional daily container refresh: set `AUTO_UPGRADE_ENABLED=true` in `/etc/go-euc/config.env` before first boot to enable `go-euc-upgrade.timer`. It pulls the pinned images, recreates the stack and refreshes enabled collectors. It doesn't upgrade Ubuntu packages; use **Run Full Appliance Update** for that.
+**Scheduled updates** (*Maintenance → Scheduled updates*) run the full appliance update in a daily, weekly or monthly window and restart when an OS update needs it; they replace the older optional daily container refresh (`AUTO_UPGRADE_ENABLED=true` / `go-euc-upgrade.timer`). **New appliance releases** install in place with *Update appliance* (a banner says when one is available, or when benchmarkle supports something the appliance doesn't). See [docs/updates.md](docs/updates.md).
 
 **Status:** `sudo go-euc-status` shows setup state, network and internet access, services, containers, collectors, the health of every web address, recent errors, and where each log is. The console banner points to it.
 
-**Moving to a new appliance:** a full update doesn't replace the appliance's own scripts, so a new release means deploying a new appliance. On the new appliance, `sudo go-euc-migrate <old-ip>` reads the old appliance's InfluxDB token from its `config.txt` (or asks for it). It copies every bucket over the InfluxDB API into the new appliance's own buckets and org, keeping the new tokens, plus dashboards made by hand in the old Grafana. The old appliance is only read. `sudo go-euc-change-ip <ip/prefix>` moves the new appliance onto the old address afterwards. Full guide: [docs/switching-appliances.md](docs/switching-appliances.md).
+**Moving to a new appliance:** instead of *Update appliance*, you can deploy a fresh appliance and move your data. On the new appliance, `sudo go-euc-migrate <old-ip>` reads the old appliance's InfluxDB token from its `config.txt` (or asks for it). It copies every bucket over the InfluxDB API into the new appliance's own buckets and org, keeping the new tokens, plus dashboards made by hand in the old Grafana. The old appliance is only read. `sudo go-euc-change-ip <ip/prefix>` moves the new appliance onto the old address afterwards. Full guide: [docs/switching-appliances.md](docs/switching-appliances.md).
 
 **File-based backup:** `sudo go-euc-backup.sh` exports every InfluxDB bucket (as line protocol), the collector settings, the carry-over settings and Grafana's database into one root-only archive. It's standalone, so it also runs when copied onto older appliances. `sudo go-euc-restore.sh <archive> [--with-grafana]` writes the data into the new appliance's own buckets and org, keeping its tokens. It then starts the restored collectors and, with `--with-grafana`, restores Grafana's database and resets its admin password to the new appliance's. It needs a way to move the archive (SSH/`scp` or the console), so it suits regular backups; for switching appliances, `go-euc-migrate` is simpler.
 
@@ -221,7 +224,7 @@ The landing page's *Setup → 3 Certificates* step has the **Let's Encrypt Setup
 
 The appliance can collect hypervisor metrics itself, so no Windows machine is needed for infrastructure monitoring. Each collector is a Telegraf container (`telegraf:1.40`, pinned in `go-euc-collector.sh`) on the appliance's Docker network. Each writes to the `Performance` bucket using the Telegraf write-only token.
 
-Configure them from the **Infrastructure collectors** section of `https://<appliance-ip>/`. Each collector has its own card: fill it in and click **Save and Start**.
+They live in the hypervisor cards under **On-Prem Providers** on `https://<appliance-ip>/`: each card (Nutanix CE, VMware vSphere, Proxmox VE) has a **Monitoring** part with the collector's status and its settings. Setting up Nutanix CE or VMware vSphere for research starts the collector with the setup account (for Nutanix on the cluster's Prism Element address, read from Prism Central), and setting up Proxmox VE starts it with a read-only token the setup makes, unless it is already on. To monitor without benchmarkle, or with another account, open *Monitoring settings* and click **Save and Start**.
 
 - Before starting, the appliance checks the target:
   - **vSphere**: vCenter is reachable with valid TLS
@@ -238,6 +241,19 @@ Configure them from the **Infrastructure collectors** section of `https://<appli
 | VMware vSphere | `telegraf-vsphere` | vCenter (`inputs.vsphere`), address normalised to `https://<host>/sdk` | Telegraf vSphere plugin measurements (`vsphere_vm_*`, `vsphere_host_*`, ...) | VM and host (realtime) every 20 s; cluster, datastore and datacenter (historical) every 5 min |
 | Nutanix Prism Element | `telegraf-nutanix` | Prism Element v2.0 API `GET /api/nutanix/v2.0/hosts/` (`inputs.http` + `json_v2`), port 9440 by default | `nutanix_host`: one series per host (`host`, `host_uuid`, `hypervisor_ip` tags) with CPU, memory, IOPS, bandwidth, latency, network and storage capacity, plus derived `*_pct` / `*_Bps` fields | every 5 s |
 | Proxmox VE | `telegraf-proxmox` | Proxmox API with an API token, port 8006 by default | `proxmox` (per VM/LXC, from `inputs.proxmox`), `proxmox_node` (node status: CPU, iowait, load, memory, swap, rootfs, KSM, CPU info), `proxmox_node_rrd` (1-minute node history incl. network throughput, ZFS ARC, pressure stalls), `proxmox_resource` (every node, VM, LXC and storage in the cluster), `proxmox_cluster` (membership and quorum) | 10 s; history 60 s; quorum 30 s |
+
+**Common hypervisor measurement.** Every collector also writes each host to `hypervisor_host`, with the same tags and fields on every platform, so vSphere, Nutanix and Proxmox VE hosts can be compared directly (the **Hypervisor Performance Realtime** dashboard and the *Hypervisor* rows of *Analyzing* and *Comparing New* use it):
+
+| Field | Unit | vSphere | Nutanix | Proxmox VE |
+|---|---|---|---|---|
+| `cpu_usage_pct`, `memory_usage_pct` | % | host totals | host | node |
+| `memory_used_bytes`, `memory_total_bytes` | bytes | consumed, capacity | used, capacity | node |
+| `net_rx_Bps`, `net_tx_Bps` | bytes/s | host total | host | sum of the node's VMs and containers |
+| `storage_read_Bps`, `storage_write_Bps` | bytes/s | host total | controller (CVM) view | sum of the node's VMs and containers |
+| `storage_iops` | IO/s | host total | controller | not available |
+| `storage_latency_ms` | ms | highest device latency | controller average | not available |
+
+Tags: `platform` (`vsphere`, `nutanix`, `proxmox`) and `host` (ESXi host, Nutanix host or Proxmox node name). Hosts report every 20 s (vSphere), 5 s (Nutanix) or 10 s (Proxmox VE). The platform-specific measurements in the table above are unchanged.
 
 Notes per collector:
 
