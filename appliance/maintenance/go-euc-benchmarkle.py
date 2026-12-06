@@ -27,6 +27,7 @@ Commands:
                                             the URL is shown by status)
     gcp-login-code            {"code"}      pass the verification code from the browser to the waiting sign-in
     gcp-cancel                              stop a pending Google Cloud sign-in or setup
+    cloud-signout             {"cloud"}     remove the appliance's sign-in to azure, aws or gcp (Google's is revoked)
     gcp-regions                             GCP regions (the project's when signed in with one, else the known list)
     gcp-billing                             the open billing accounts the signed-in Google account can see (read-only)
     gcp-setup                 {"region", "project_id", "billing_account"}
@@ -38,6 +39,10 @@ Commands:
                                             run benchmarkle's scripts/nutanix/Setup.ps1 in the runner image (background
                                             job): writes the environment's Nutanix variables and secrets
     nutanix-remove                          Setup.ps1 -Teardown (the runner, images, VMs and state are kept)
+    onprem-keep-shared        {"removed", "dry_run"}
+                                            run by the Nutanix, vSphere and Proxmox VE removals after their teardown:
+                                            while another on-prem platform is set up, put back the shared settings
+                                            (TF_STATE_DIR, IMAGE_ADMIN_USERNAME/PASSWORD, the ONPREM_ENVIRONMENTS entry)
     runner-setup                            build the runner image (once) and register this appliance's self-hosted
                                             runner go-euc-<environment> (labels benchmarkle, benchmarkle-<environment>)
     runner-remove                           stop and unregister the runner (the Terraform state folder is kept)
@@ -51,7 +56,9 @@ Commands:
     research-file             {"path", "branch"}   one research file (from the configured ref, or a research/* branch)
     cloud-check               {"file"}      read-only checks of a research in its cloud (Azure: images, VM sizes,
                                             quota, ephemeral disks; AWS: AMI, instance types, vCPU quota, volume;
-                                            GCP: image, machine types and zones, CPU/IP/disk quota, boot disk)
+                                            GCP: image, machine types and zones, CPU/IP/disk quota, boot disk;
+                                            Nutanix, with "username"/"password" of a check account the first time:
+                                            cluster, subnet, memory, threads, container, images and ISO links)
     azure-check               {"file"}      alias of cloud-check
     submit-research           {"file", "mode": new|edit|update, "path", "branch", "pr_title", "pr_body", "validate"}
                                             branch + commit + pull request, then a validate-only run on the branch
@@ -64,6 +71,7 @@ Runs as root (the landing page's API backend runs as root). Settings: /etc/go-eu
 """
 
 import base64
+import glob
 import json
 import os
 import re
@@ -97,8 +105,13 @@ DEFAULT_REPO = "GO-EUC/benchmarkle"
 DEFAULT_REF = "main"
 WORKFLOW = "research.yml"
 CLOUDS = ("azure", "aws", "gcp")
-CLOUD_LABELS = {"azure": "Azure", "aws": "AWS", "gcp": "GCP"}
-CLOUD_NAMES = {"azure": "Azure", "aws": "AWS", "gcp": "Google Cloud"}  # in sentences and Setup card titles
+CLOUD_LABELS = {"azure": "Azure", "aws": "AWS", "gcp": "GCP", "nutanix": "Nutanix", "vsphere": "vSphere", "proxmox": "Proxmox VE"}
+CLOUD_NAMES = {"azure": "Azure", "aws": "AWS", "gcp": "Google Cloud", "nutanix": "Nutanix CE", "vsphere": "VMware vSphere",
+               "proxmox": "Proxmox VE"}  # in sentences and Setup card titles
+# What a research can run on: the clouds plus the on-prem hypervisors (the Research Builder and Ask Claude)
+RESEARCH_CLOUDS = ("azure", "aws", "gcp", "nutanix", "vsphere", "proxmox")
+# On-prem hypervisors: their jobs run on this appliance's self-hosted runner
+ONPREM = ("nutanix", "vsphere", "proxmox")
 # What a real run needs in the environment (benchmarkle main): step 1 writes ENV_VARS and ENV_SECRETS (both clouds),
 # scripts/<cloud>/Setup.ps1 writes AZURE_VARS, AWS_VARS or GCP_VARS (a run of a research needs the variables of its
 # cloud; AWS_RESEARCH_REGIONS is optional).
@@ -112,14 +125,47 @@ GCP_VARS = ("GCP_PROJECT_ID", "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_SERVICE_ACC
 NUTANIX_VARS = ("NUTANIX_ENDPOINT", "NUTANIX_PORT", "NUTANIX_INSECURE", "NUTANIX_USERNAME", "NUTANIX_CLUSTER",
                 "NUTANIX_SUBNET", "NUTANIX_VIRTIO_ISO", "TF_STATE_DIR")
 NUTANIX_SECRETS = ("NUTANIX_PASSWORD", "IMAGE_ADMIN_USERNAME", "IMAGE_ADMIN_PASSWORD")
-CLOUD_VARS = {"azure": AZURE_VARS, "aws": AWS_VARS, "gcp": GCP_VARS, "nutanix": NUTANIX_VARS + NUTANIX_SECRETS}
-CLOUD_LABELS_ALL = {"nutanix": "Nutanix"}  # hypervisors next to CLOUD_LABELS, for the availability check
+# VMware vSphere (on-prem): what scripts/vsphere/Setup.ps1 writes that a real run needs (at least one OS ISO, checked by
+# Setup itself; VSPHERE_FOLDER has a default)
+VSPHERE_VARS = ("VSPHERE_SERVER", "VSPHERE_INSECURE", "VSPHERE_USER", "VSPHERE_DATACENTER", "VSPHERE_HOST",
+                "VSPHERE_DATASTORE", "VSPHERE_NETWORK", "TF_STATE_DIR")
+VSPHERE_SECRETS = ("VSPHERE_PASSWORD", "IMAGE_ADMIN_USERNAME", "IMAGE_ADMIN_PASSWORD")
+# Proxmox VE (on-prem): what scripts/proxmox/Setup.ps1 writes that a real run needs (at least one OS ISO, checked by
+# Setup itself; PROXMOX_VLAN is optional)
+PROXMOX_VARS = ("PROXMOX_ENDPOINT", "PROXMOX_INSECURE", "PROXMOX_API_TOKEN_ID", "PROXMOX_NODE", "PROXMOX_STORAGE",
+                "PROXMOX_ISO_STORAGE", "PROXMOX_BRIDGE", "PROXMOX_VIRTIO_ISO", "TF_STATE_DIR")
+PROXMOX_SECRETS = ("PROXMOX_API_TOKEN", "IMAGE_ADMIN_USERNAME", "IMAGE_ADMIN_PASSWORD")
+CLOUD_VARS = {"azure": AZURE_VARS, "aws": AWS_VARS, "gcp": GCP_VARS, "nutanix": NUTANIX_VARS + NUTANIX_SECRETS,
+              "vsphere": VSPHERE_VARS + VSPHERE_SECRETS, "proxmox": PROXMOX_VARS + PROXMOX_SECRETS}
+CLOUD_LABELS_ALL = {"nutanix": "Nutanix", "vsphere": "vSphere", "proxmox": "Proxmox VE"}  # hypervisors next to CLOUDS, for the availability check
 RUNNER_CMD = "/usr/local/bin/go-euc-runner.sh"
 RUNNER_IMAGE = "go-euc/benchmarkle-runner:latest"
 TF_STATE_DIR = "/var/lib/go-euc/tfstate"
 ISO_CMD = "/usr/local/bin/go-euc-iso.py"
 APPLIANCE_LOGIN_FILE = "/opt/influx-grafana/appliance-login.env"  # APPLIANCE_LOGIN_USER / _PASSWORD (first boot)
 NUTANIX_CHECKS = os.path.join(STATE_DIR, "nutanix-checks.json")
+VSPHERE_CHECKS = os.path.join(STATE_DIR, "vsphere-checks.json")
+PROXMOX_CHECKS = os.path.join(STATE_DIR, "proxmox-checks.json")
+# Proxmox VE: the setup's root login is used once (Setup.ps1 -CreateToken makes benchmarkle@pve!benchmarkle, whose secret
+# only GitHub keeps). With the same login the appliance makes its own read-only token (PVEAuditor) for monitoring and
+# the Research Builder's check, and keeps that one.
+PROXMOX_MONITOR_USER = "goeuc-monitor@pve"
+PROXMOX_MONITOR_TOKEN = "appliance"
+PROXMOX_CHECK_TOKEN_ID_KEY = "SAVED_PROXMOX_CHECK_TOKEN_ID"
+PROXMOX_CHECK_TOKEN_KEY = "SAVED_PROXMOX_CHECK_TOKEN"
+# Monitoring: an on-prem setup also starts the hypervisor's Telegraf collector (go-euc-collector.sh), with the setup
+# account, unless the collector is already on. The same account becomes the Research Builder's check account.
+COLLECTOR_CMD = "/usr/local/bin/go-euc-collector.sh"
+# The Research Builder's vSphere check signs in with its own vCenter account (read-only is enough), root-only in
+# CREDENTIALS_FILE; the setup's account password is a GitHub secret only.
+VSPHERE_CHECK_USER_KEY = "SAVED_VSPHERE_CHECK_USER"
+VSPHERE_CHECK_PASSWORD_KEY = "SAVED_VSPHERE_CHECK_PASSWORD"
+VSPHERE_NAME_RE = re.compile(r"^[^\x00-\x1f\[\]/]{1,80}$")  # datacenter, host, datastore, port group and folder names
+# The Research Builder's Nutanix check signs in with its own Prism Central account, root-only in CREDENTIALS_FILE: GitHub
+# secrets can't be read back, and the appliance never keeps the setup's admin password. A read-only account (Prism Viewer)
+# is enough and recommended (docs/security.md). Saved by the first check that works, removed by Remove.
+PRISM_CHECK_USER_KEY = "SAVED_NUTANIX_CHECK_USER"
+PRISM_CHECK_PASSWORD_KEY = "SAVED_NUTANIX_CHECK_PASSWORD"
 PC_PROVEN = "pc.2024.3"  # the Prism Central version benchmarkle's Packer plugin and Terraform provider are pinned to
 PRISM_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 PRISM_NAME_RE = re.compile(r"^[^\x00-\x1f]{1,80}$")
@@ -131,6 +177,8 @@ JOBS = {"azure-login": "goeuc-benchmarkle-azure-login", "azure-setup": "goeuc-be
         "aws-login": "goeuc-benchmarkle-aws-login", "aws-setup": "goeuc-benchmarkle-aws-setup",
         "gcp-login": "goeuc-benchmarkle-gcp-login", "gcp-setup": "goeuc-benchmarkle-gcp-setup",
         "nutanix-setup": "goeuc-benchmarkle-nutanix-setup", "nutanix-remove": "goeuc-benchmarkle-nutanix-remove",
+        "vsphere-setup": "goeuc-benchmarkle-vsphere-setup", "vsphere-remove": "goeuc-benchmarkle-vsphere-remove",
+        "proxmox-setup": "goeuc-benchmarkle-proxmox-setup", "proxmox-remove": "goeuc-benchmarkle-proxmox-remove",
         "runner-setup": "goeuc-benchmarkle-runner-setup", "runner-remove": "goeuc-benchmarkle-runner-remove"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,29}$")
 CONFIG_PATH_RE = re.compile(r"^research/[A-Za-z0-9._-]+\.json$")
@@ -187,8 +235,36 @@ BUILTIN_DEFAULTS = {
         "gcp": {"image_project": "windows-cloud", "image_family": "windows-2025", "boot_disk_type": "pd-balanced"},
         "obux": {"email": "", "timeout_minutes": 60},
     },
+    # No location: a research without one runs on the environment's NUTANIX_CLUSTER
+    "nutanix": {
+        "vm_count": 1, "vm_size": "4vcpu-16gb", "image_sku": "windows-server-2025", "os_disk_size_gb": 128,
+        "nutanix": {"cores_per_socket": 1}, "obux": {"email": "", "timeout_minutes": 60},
+    },
+    # $ProxmoxDefaults; no location (PROXMOX_NODE) and no storage (PROXMOX_STORAGE): the environment's
+    "proxmox": {
+        "vm_count": 1, "vm_size": "4vcpu-16gb", "image_sku": "windows-server-2025", "os_disk_size_gb": 128,
+        "proxmox": {"clone": "linked", "disk_cache": "none", "disk_aio": "io_uring", "disk_iothread": True, "disk_discard": True,
+                    "disk_ssd": True, "cpu_type": "x86-64-v2-AES", "numa": False, "cpu_limit": 0, "cpu_units": 100},
+        "obux": {"email": "", "timeout_minutes": 60},
+    },
+    # $VsphereDefaults; no location (VSPHERE_HOST) and no datastore (VSPHERE_DATASTORE): the environment's
+    "vsphere": {
+        "vm_count": 1, "vm_size": "4vcpu-16gb", "image_sku": "windows-server-2025", "os_disk_size_gb": 128,
+        "vsphere": {"clone": "linked", "disk_provisioning": "thin", "disk_iops_limit": 0, "cpu_reservation_mhz": 0,
+                    "cpu_limit_mhz": -1, "cpu_shares": "normal", "memory_reservation": False, "latency_sensitivity": "normal"},
+        "obux": {"email": "", "timeout_minutes": 60},
+    },
 }
-NESTED = {"azure": ("obux",), "aws": ("obux", "aws"), "gcp": ("obux", "gcp")}
+NESTED = {"azure": ("obux",), "aws": ("obux", "aws"), "gcp": ("obux", "gcp"), "nutanix": ("obux", "nutanix"),
+          "vsphere": ("obux", "vsphere"), "proxmox": ("obux", "proxmox")}
+NUTANIX_SIZE_RE = re.compile(r"^([1-9][0-9]?)vcpu-([1-9][0-9]{0,2})gb$")  # benchmarkle's NutanixVmSizePattern
+# Image prefix (the OS) -> the appliance's ISO slot, its NUTANIX_ISO_* variable and the smallest OS disk (the image's
+# disk_size_gb in packer/nutanix/<prefix>/variables.pkr.hcl)
+NUTANIX_OS = {
+    "windows-server-2022": ("windows_server_2022", "NUTANIX_ISO_WS2022", 40),
+    "windows-server-2025": ("windows_server_2025", "NUTANIX_ISO_WS2025", 40),
+    "windows-desktop-11": ("windows_11", "NUTANIX_ISO_WIN11", 64),
+}
 DEFAULT_EXECUTION = {"max_failed_vms": 3, "max_attempts": 2, "on_scenario_failure": "continue"}
 # Generated files carry this placeholder; the environment's INFLUX_URL / INFLUX_ORG replace it at run time.
 INFLUX_PLACEHOLDER = {"url": "https://influx.example.com", "org": "GO"}
@@ -590,16 +666,30 @@ def job_status(job):
     return {"state": state, "exit_code": code, "finished": finished, "log": "\n".join((text or "").splitlines()[-80:])}
 
 
+def github_pages(path, key, token):
+    """Every item of a paged GitHub list (body[key]); None if GitHub refuses. Environment variables come 30 a page at
+    most, and an environment set up for every cloud and Nutanix has more than 30."""
+    items, page = [], 1
+    while True:
+        code, body = github("GET", f"{path}?per_page=30&page={page}", token)
+        if code != 200 or not isinstance(body, dict):
+            return None
+        batch = body.get(key) or []
+        items += batch
+        if len(batch) < 30 or len(items) >= int(body.get("total_count") or 0) or page >= 10:
+            return items
+        page += 1
+
+
 def environment_missing(s, token, slug):
     """What a real run needs that the environment lacks: {"environment": [...], "azure": [...], "aws": [...]}, or None
     if GitHub can't tell. ANTHROPIC_API_KEY, OBUX_EMAIL and AWS_RESEARCH_REGIONS are optional, so not listed."""
     base = f"/repos/{s['BENCHMARKLE_REPO']}/environments/{slug}"
-    code, body = github("GET", f"{base}/variables?per_page=30", token)
-    scode, sbody = github("GET", f"{base}/secrets?per_page=30", token)
-    if code != 200 or scode != 200 or not isinstance(body, dict) or not isinstance(sbody, dict):
+    variables, secrets = github_pages(f"{base}/variables", "variables", token), github_pages(f"{base}/secrets", "secrets", token)
+    if variables is None or secrets is None:
         return None
-    values = {v.get("name"): v.get("value") for v in body.get("variables", []) if v.get("value")}
-    present = set(values) | {v.get("name") for v in sbody.get("secrets", [])}
+    values = {v.get("name"): v.get("value") for v in variables if v.get("value")}
+    present = set(values) | {v.get("name") for v in secrets}
     return {"environment": [n for n in ENV_VARS + ENV_SECRETS if n not in present],
             **{cloud: [n for n in names if n not in present] for cloud, names in CLOUD_VARS.items()},
             "values": values}
@@ -682,6 +772,31 @@ def cloud_availability(s, token):
     return found
 
 
+PLATFORM_NAMES = {"proxmox": "Proxmox VE", "hyperv": "Hyper-V", "xcpng": "XCP-ng"}  # for the update notice
+
+
+def unsupported_platforms(s, token):
+    """Platforms benchmarkle's configured ref has (research/config.<x>.schema.json) that this appliance doesn't know:
+    a sign that the appliance needs an update. Kept for 10 minutes; [] without a token or when GitHub can't tell."""
+    if not token:
+        return []
+    cache = os.path.join(STATE_DIR, "platforms-" + re.sub(r"[^A-Za-z0-9._-]", "_", f"{s['BENCHMARKLE_REPO']}-{s['BENCHMARKLE_REF']}") + ".json")
+    try:
+        if time.time() - os.path.getmtime(cache) < 600:
+            return json.load(open(cache, encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    code, listing = github("GET", f"/repos/{s['BENCHMARKLE_REPO']}/contents/research?ref={urllib.parse.quote(s['BENCHMARKLE_REF'])}", token)
+    if code != 200 or not isinstance(listing, list):
+        return []
+    names = sorted({m.group(1) for item in listing for m in [re.match(r"^config\.([a-z0-9_-]+)\.schema\.json$", item.get("name", ""))] if m})
+    found = [{"id": n, "name": PLATFORM_NAMES.get(n, n)} for n in names if n not in RESEARCH_CLOUDS]
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    with open(cache, "w", encoding="utf-8") as fh:
+        json.dump(found, fh)
+    return found
+
+
 def need_available(s, cloud):
     available, reason = cloud_availability(s, s.get("GITHUB_TOKEN"))[cloud]
     if not available:
@@ -695,9 +810,12 @@ def cmd_status(_):
         f_pub, f_tools = pool.submit(public_address), pool.submit(tool_versions)
         f_az, f_aws, f_gcp = pool.submit(azure_account), pool.submit(aws_account), pool.submit(gcp_account)
         f_missing, f_avail = pool.submit(missing_or_all, s), pool.submit(cloud_availability, s, s.get("GITHUB_TOKEN"))
+        f_unsupported = pool.submit(unsupported_platforms, s, s.get("GITHUB_TOKEN"))
         pub, tools, account, aws_acct, missing = f_pub.result(), f_tools.result(), f_az.result(), f_aws.result(), f_missing.result()
         gcp_acct, avail = f_gcp.result(), f_avail.result()
         nutanix = nutanix_status(s, missing, avail)
+        vsphere = vsphere_status(s, missing, avail)
+        proxmox = proxmox_status(s, missing, avail)
         runner = runner_status(s)
     cred = read_env(CREDENTIALS_FILE)
     key = cred.get("SAVED_ANTHROPIC_API_KEY", "")
@@ -734,6 +852,10 @@ def cmd_status(_):
                 "project": missing["values"].get("GCP_PROJECT_ID") or s.get("GCP_SETUP_PROJECT") or (gcp_acct or {}).get("project", ""),
                 "region": s.get("GCP_SETUP_REGION") or GCP_SETUP_DEFAULT, "billing_account": s.get("GCP_BILLING_ACCOUNT", "")},
         "nutanix": nutanix,
+        # Platforms benchmarkle has that this appliance doesn't know: the landing page asks for an appliance update
+        "unsupported_platforms": f_unsupported.result(),
+        "vsphere": vsphere,
+        "proxmox": proxmox,
         "runner": runner,
     }
 
@@ -1082,6 +1204,46 @@ def cmd_gcp_login_code(data):
     return send_login_code("gcp-login", data.get("code"), "verification code")
 
 
+def cmd_cloud_signout(data):
+    """Removes the appliance's sign-in to a cloud. The sign-ins are only needed for Setup.ps1 and the Research Builder's
+    read-only checks, so signing out after setup leaves nothing on the appliance an attacker could use in that cloud."""
+    cloud = str(data.get("cloud", ""))
+    jobs = {"azure": ("azure-login", "azure-setup"), "aws": ("aws-login", "aws-setup"), "gcp": ("gcp-login", "gcp-setup")}
+    if cloud not in jobs:
+        raise Fail("Pick Azure, AWS or Google Cloud.")
+    if any(job_status(j)["state"] == "running" for j in jobs[cloud]):
+        raise Fail(f"A {CLOUD_NAMES[cloud]} sign-in or setup is running: wait for it, or Cancel it first.")
+    if cloud == "azure":
+        az("logout", timeout=60)
+        az("account", "clear", timeout=60)
+        for name in ("msal_token_cache.json", "msal_token_cache.bin", "msal_http_cache.bin", "service_principal_entries.json"):
+            try:
+                os.remove(os.path.join(AZURE_CONFIG_DIR, name))
+            except OSError:
+                pass
+        for cache in glob.glob(os.path.join(STATE_DIR, "vm-sizes-*.json")) + [os.path.join(STATE_DIR, "locations.json")]:
+            try:
+                os.remove(cache)
+            except OSError:
+                pass
+        left = azure_account()
+    elif cloud == "aws":
+        if aws_bin():
+            aws("logout", timeout=60)
+        for sub in ("login", "cli"):  # the sign-in session and the credentials cached from it
+            shutil.rmtree(os.path.join(AWS_DIR, ".aws", sub, "cache"), ignore_errors=True)
+        left = aws_account()
+    else:
+        if gcloud_bin():
+            gcloud("auth", "revoke", "--all", "--quiet", timeout=60)  # also revokes the tokens at Google
+            gcloud("auth", "application-default", "revoke", "--quiet", timeout=60)
+        left = gcp_account()
+    if left:
+        raise Fail(f"The appliance is still signed in to {CLOUD_NAMES[cloud]}: try again, or see the job log.")
+    return {"ok": True, "message": f"Signed out of {CLOUD_NAMES[cloud]}: the appliance keeps no {CLOUD_NAMES[cloud]} "
+                                   "sign-in now. Sign in again for Setup.ps1 or the Research Builder's check."}
+
+
 def cmd_gcp_cancel(_):
     for job in ("gcp-login", "gcp-setup"):
         subprocess.run(["systemctl", "stop", JOBS[job]], capture_output=True)
@@ -1196,7 +1358,7 @@ def prism_conn(data):
     if not username or not PRISM_NAME_RE.match(username):
         raise Fail("Enter the Prism Central user name.")
     if not password:
-        raise Fail("Enter the Prism Central password (it is not stored on the appliance).")
+        raise Fail("Enter the Prism Central password.")
     return {"host": m.group(1), "port": port, "username": username, "password": password,
             "insecure": bool(data.get("insecure", True))}
 
@@ -1214,6 +1376,9 @@ def prism(conn, method, path, body=None, timeout=30):
                        "(the Community Edition default).")
         raise Fail(f"Can't reach Prism Central at {conn['host']}:{conn['port']} ({text.split(': ', 1)[-1]}). "
                    "Check the address and that the appliance can reach it.")
+    if code == 403 and path != "/users/me":
+        raise Fail(f"Prism Central didn't let {conn['username']} read {path} (HTTP 403): the account needs at least the "
+                   "Prism Viewer role.")
     if code in (401, 403):
         raise Fail(f"Prism Central refused the login for {conn['username']}: check the user name and password "
                    "(a Prism Central user, for example a local one with the Prism Admin role).")
@@ -1294,20 +1459,20 @@ def appliance_isos():
                         "release": i.get("release") or i.get("original_name"), "label": i.get("label")} for i in isos}
 
 
-def cmd_nutanix_discover(data):
-    conn = prism_conn(data)
-    user = prism(conn, "GET", "/users/me")
+def prism_clusters(conn):
+    """(Prism Element clusters, Prism Central entries) registered to Prism Central: [{name, uuid, version}]."""
     clusters, pcs = [], []
     for e in prism_list(conn, "cluster"):
         services = dig(e, "status.resources.config.service_list") or []
         item = {"name": str(dig(e, "spec.name", "status.name") or ""), "uuid": str(dig(e, "metadata.uuid") or ""),
-                "version": str(dig(e, "status.resources.config.build.version") or "")}
+                "version": str(dig(e, "status.resources.config.build.version") or ""),
+                "address": str(dig(e, "spec.resources.network.external_ip", "status.resources.network.external_ip") or "")}
         (pcs if "PRISM_CENTRAL" in services else clusters).append(item)
-    if not pcs:
-        raise Fail(f"{conn['host']} answers like Prism Element, not Prism Central: enter Prism Central's address "
-                   f"(benchmarkle needs Prism Central, {PC_PROVEN} recommended).")
-    if not clusters:
-        raise Fail("Prism Central has no Prism Element cluster registered: register the CE cluster first.")
+    return clusters, pcs
+
+
+def prism_subnets(conn, clusters):
+    """Subnets with their cluster; "ambiguous" when the name is on its cluster more than once (Setup.ps1 refuses it)."""
     by_uuid = {c["uuid"]: c for c in clusters}
     subnets = []
     for e in prism_list(conn, "subnet"):
@@ -1318,29 +1483,53 @@ def cmd_nutanix_discover(data):
                                             or by_uuid.get(cuuid, {}).get("name", "")),
                         "type": str(dig(e, "spec.resources.subnet_type", "status.resources.subnet_type") or ""),
                         "ipam": bool(dig(e, "spec.resources.ip_config.subnet_ip", "status.resources.ip_config.subnet_ip"))})
-    for sn in subnets:  # Setup.ps1 refuses a name that is on the cluster more than once
+    for sn in subnets:
         sn["ambiguous"] = sum(1 for o in subnets if o["name"] == sn["name"] and o["cluster_uuid"] == sn["cluster_uuid"]) > 1
+    return subnets
+
+
+def prism_containers(conn):
+    containers = []
+    for row in prism_groups(conn, "storage_container", ["container_name", "cluster", "cluster_name",
+                                                        "storage.free_bytes", "storage.user_free_bytes"]):
+        free = to_int(row.get("storage.free_bytes"))
+        containers.append({"name": str(row.get("container_name") or ""), "uuid": row["entity_id"],
+                           "cluster_uuid": str(row.get("cluster") or ""), "cluster_name": str(row.get("cluster_name") or ""),
+                           "free_bytes": free if free is not None else to_int(row.get("storage.user_free_bytes"))})
+    return containers
+
+
+def prism_capacity(conn, clusters):
+    """Adds free_memory_bytes, threads and hosts to each cluster (None when Prism Central doesn't tell)."""
+    mem = {r["entity_id"]: r for r in prism_groups(conn, "cluster", ["memory_capacity_bytes", "hypervisor_memory_usage_ppm"])}
+    hosts = prism_groups(conn, "host", ["num_cpu_threads", "cluster"])
+    for c in clusters:
+        row = mem.get(c["uuid"]) or {}
+        cap, ppm = to_int(row.get("memory_capacity_bytes")), to_int(row.get("hypervisor_memory_usage_ppm"))
+        c["free_memory_bytes"] = int(cap * (1 - ppm / 1e6)) if cap is not None and ppm is not None else None
+        threads = [to_int(h.get("num_cpu_threads")) for h in hosts if (h.get("cluster") or c["uuid"]) == c["uuid"]]
+        threads = [t for t in threads if t]
+        c["threads"] = sum(threads) if threads else None
+        c["hosts"] = len(threads) or None
+
+
+def cmd_nutanix_discover(data):
+    conn = prism_conn(data)
+    user = prism(conn, "GET", "/users/me")
+    clusters, pcs = prism_clusters(conn)
+    if not pcs:
+        raise Fail(f"{conn['host']} answers like Prism Element, not Prism Central: enter Prism Central's address "
+                   f"(benchmarkle needs Prism Central, {PC_PROVEN} recommended).")
+    if not clusters:
+        raise Fail("Prism Central has no Prism Element cluster registered: register the CE cluster first.")
+    subnets = prism_subnets(conn, clusters)
     containers, notes = [], []
     try:
-        for row in prism_groups(conn, "storage_container", ["container_name", "cluster", "cluster_name",
-                                                            "storage.free_bytes", "storage.user_free_bytes"]):
-            free = to_int(row.get("storage.free_bytes"))
-            containers.append({"name": str(row.get("container_name") or ""), "uuid": row["entity_id"],
-                               "cluster_uuid": str(row.get("cluster") or ""), "cluster_name": str(row.get("cluster_name") or ""),
-                               "free_bytes": free if free is not None else to_int(row.get("storage.user_free_bytes"))})
+        containers = prism_containers(conn)
     except Fail as err:
         notes.append(f"Storage containers couldn't be listed ({err}); the cluster's default container is used.")
     try:  # capacity per cluster, for information (Test-Environment.ps1 checks it per research)
-        mem = {r["entity_id"]: r for r in prism_groups(conn, "cluster", ["memory_capacity_bytes", "hypervisor_memory_usage_ppm"])}
-        hosts = prism_groups(conn, "host", ["num_cpu_threads", "cluster"])
-        for c in clusters:
-            row = mem.get(c["uuid"]) or {}
-            cap, ppm = to_int(row.get("memory_capacity_bytes")), to_int(row.get("hypervisor_memory_usage_ppm"))
-            c["free_memory_bytes"] = int(cap * (1 - ppm / 1e6)) if cap is not None and ppm is not None else None
-            threads = [to_int(h.get("num_cpu_threads")) for h in hosts if (h.get("cluster") or c["uuid"]) == c["uuid"]]
-            threads = [t for t in threads if t]
-            c["threads"] = sum(threads) if threads else None
-            c["hosts"] = len(threads) or None
+        prism_capacity(conn, clusters)
     except Fail:
         pass
     images = sorted({str(dig(e, "spec.name", "status.name") or "") for e in prism_list(conn, "image")
@@ -1460,13 +1649,42 @@ def nutanix_iso_values(data, isos):
     return values, chosen
 
 
-def runner_container_args(clone):
+def runner_container_args(clone, script="scripts/nutanix/Setup.ps1", secrets=("NUTANIX_PASSWORD",), mounts=()):
     """docker run for a one-off container of the runner image: the clone read-only, the state folder, as the runner
     user. Secrets are named only (-e NAME): their values come from the job's environment, never the command line."""
-    return ["docker", "run", "--rm", "--user", "1001", "-v", f"{clone}:/src:ro", "-v", f"{TF_STATE_DIR}:{TF_STATE_DIR}",
-            "-w", "/src", "-e", "GH_TOKEN", "-e", "GH_PROMPT_DISABLED=1", "-e", "NO_COLOR=1", "-e", "NUTANIX_PASSWORD",
-            "-e", "IMAGE_ADMIN_USERNAME", "-e", "IMAGE_ADMIN_PASSWORD", RUNNER_IMAGE,
-            "pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/nutanix/Setup.ps1"]
+    args = ["docker", "run", "--rm", "--user", "1001", "-v", f"{clone}:/src:ro", "-v", f"{TF_STATE_DIR}:{TF_STATE_DIR}",
+            "-w", "/src", "-e", "GH_TOKEN", "-e", "GH_PROMPT_DISABLED=1", "-e", "NO_COLOR=1"]
+    for name in tuple(secrets) + ("IMAGE_ADMIN_USERNAME", "IMAGE_ADMIN_PASSWORD"):
+        args += ["-e", name]
+    for host_path, container_path in mounts:
+        args += ["-v", f"{host_path}:{container_path}:ro"]
+    return args + [RUNNER_IMAGE, "pwsh", "-NoProfile", "-NonInteractive", "-File", script]
+
+
+def collector_setup(kind, url, username, password, insecure, token_reissued=False):
+    """Saves the hypervisor's collector settings (as the Monitoring card does) unless the collector is already on, and
+    returns the job lines that start it ([] when it is kept). The collector runs all the time, so the account is kept
+    root-only in /etc/go-euc/collector-<kind>.env.
+    token_reissued: the setup has just made `username` (a token) again, so its old secret no longer works. A collector
+    that is already on with that token at the same address then gets the new secret and is applied again."""
+    path = f"/etc/go-euc/collector-{kind}.env"
+    current = read_env(path)
+    if current.get("COLLECTOR_ENABLED") == "true" and current.get("COLLECTOR_URL"):
+        same_url = current["COLLECTOR_URL"].strip().rstrip("/").lower() == url.strip().rstrip("/").lower()
+        if token_reissued and current.get("COLLECTOR_USERNAME") == username:
+            if same_url and os.path.exists(COLLECTOR_CMD):
+                upsert_env(path, {"COLLECTOR_PASSWORD": password})
+                return [f"echo {shlex.quote(f'==> Monitoring: the {kind} collector uses the appliance token, which was just made again: restarting it with the new secret')}",
+                        f"{COLLECTOR_CMD} {kind} apply --no-wait || echo {shlex.quote('Monitoring: the collector did not start: see Monitoring on the card')}"]
+            return [f"echo {shlex.quote(f'==> Monitoring: the {kind} collector watches ' + current['COLLECTOR_URL'] + ' with the appliance token; if that is this cluster under another address, save it again on the Monitoring card (the token was just made again)')}"]
+        return [f"echo '==> Monitoring: the {kind} collector is already on ({current.get('COLLECTOR_URL')}): kept as it is'"]
+    if not url or not os.path.exists(COLLECTOR_CMD):
+        return []
+    upsert_env(path, {"COLLECTOR_URL": url, "COLLECTOR_USERNAME": username, "COLLECTOR_PASSWORD": password,
+                      "COLLECTOR_INSECURE_SKIP_VERIFY": "true" if insecure else "false", "COLLECTOR_ENABLED": "true"})
+    who = "the read-only token" if kind == "proxmox" else "the setup account"
+    return [f"echo {shlex.quote(f'==> Monitoring: starting the {kind} collector ({url}) with {who}')}",
+            f"{COLLECTOR_CMD} {kind} apply --no-wait || echo {shlex.quote('Monitoring: the collector did not start: see Monitoring on the card')}"]
 
 
 def cmd_nutanix_setup(data):
@@ -1490,6 +1708,12 @@ def cmd_nutanix_setup(data):
     clone = fresh_clone(s, "nutanix")
     if not os.path.exists(os.path.join(clone, "scripts", "nutanix", "Setup.ps1")):
         raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/nutanix/Setup.ps1 yet.")
+    try:  # the cluster's virtual IP: the collector talks to Prism Element, not Prism Central
+        pe = next((c.get("address") for c in prism_clusters(conn)[0] if c["name"] == cluster), "")
+    except Fail:
+        pe = ""
+    monitor = collector_setup("nutanix", f"https://{pe}:9440" if pe else "", conn["username"], conn["password"], conn["insecure"])
+    upsert_env(CREDENTIALS_FILE, {PRISM_CHECK_USER_KEY: conn["username"], PRISM_CHECK_PASSWORD_KEY: conn["password"]})
     args = ["-Name", name, "-Repo", repo, "-NonInteractive", "-Json", "-Endpoint", conn["host"], "-Port", str(conn["port"]),
             "-Insecure", "true" if conn["insecure"] else "false", "-Username", conn["username"], "-Cluster", cluster,
             "-Subnet", subnet, "-StorageContainer", container, "-StateDir", TF_STATE_DIR]
@@ -1498,6 +1722,7 @@ def cmd_nutanix_setup(data):
     checks = shlex.quote(NUTANIX_CHECKS)
     script = "\n".join([
         f"rm -f {checks}",
+        *monitor,
         "echo '==> Runner image (built once, a few minutes)'",
         f"{RUNNER_CMD} image || exit 1",
         "echo '==> scripts/nutanix/Setup.ps1: checks Prism Central, the ISOs and the runner tools; writes GitHub only when all pass'",
@@ -1531,12 +1756,599 @@ def cmd_nutanix_remove(_):
         f"{RUNNER_CMD} image || exit 1",
         "echo '==> scripts/nutanix/Setup.ps1 -Teardown: removes the Nutanix settings of the environment'",
         shlex.join(runner_container_args(clone) + ["-Name", name, "-Repo", repo, "-Teardown", "-NonInteractive"]) + " || exit 1",
+        onprem_keep_shared_step("nutanix"),
         f"rm -f {shlex.quote(NUTANIX_CHECKS)}",
     ])
     env = {"GH_TOKEN": token, "NUTANIX_PASSWORD": "", "IMAGE_ADMIN_USERNAME": "", "IMAGE_ADMIN_PASSWORD": ""}
     start_job("nutanix-remove", ["/bin/bash", "-c", script], env, cwd=clone)
+    upsert_env(CREDENTIALS_FILE, {PRISM_CHECK_USER_KEY: None, PRISM_CHECK_PASSWORD_KEY: None})
     return {"ok": True, "message": f"Removing the Nutanix settings of '{slug}': follow it in Activity. The runner, images, "
                                    "VMs and Terraform state are left alone."}
+
+
+# ----------------------------------------------------------------------------- VMware vSphere (on-prem)
+
+VSPHERE_ISOS = {"ws2022": ("windows_server_2022", "IsoWs2022"), "ws2025": ("windows_server_2025", "IsoWs2025"),
+                "win11": ("windows_11", "IsoWin11")}
+DATASTORE_PATH_RE = re.compile(r"^\[[^\[\]]{1,80}\] [^\x00-\x1f]{1,250}\.iso$", re.I)
+
+
+def vcenter_conn(data, password_required=True):
+    raw = str(data.get("server", "")).strip()
+    m = re.match(r"^(?:https?://)?\[?([^/\]\s:]+)\]?(?::(\d{1,5}))?/?$", raw)
+    if not m or not PRISM_HOST_RE.match(m.group(1)):
+        raise Fail("Enter vCenter's address: a host name or IP, optionally https://host (no path).")
+    port = int(m.group(2) or 443)
+    user = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
+    if not user or not PRISM_NAME_RE.match(user):
+        raise Fail("Enter the vCenter user, for example benchmarkle@vsphere.local.")
+    if password_required and not password:
+        raise Fail("Enter the vCenter password.")
+    return {"host": m.group(1), "port": port, "server": m.group(1) if port == 443 else f"{m.group(1)}:{port}",
+            "username": user, "password": password, "insecure": bool(data.get("insecure", True))}
+
+
+def vcenter_call(conn, method, path, token=None, timeout=30):
+    """One vCenter REST call (/api, vCenter 7.0 Update 2 or newer)."""
+    url = f"https://{conn['host']}:{conn['port']}/api{path}"
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["vmware-api-session-id"] = token
+    else:
+        headers["Authorization"] = "Basic " + base64.b64encode(f"{conn['username']}:{conn['password']}".encode()).decode()
+    try:
+        return http(method, url, headers, None, timeout, verify=not conn["insecure"])
+    except Fail as err:
+        text = str(err)
+        if "CERTIFICATE_VERIFY_FAILED" in text or "certificate verify failed" in text:
+            raise Fail("vCenter's certificate isn't trusted by the appliance: tick 'Self-signed certificate' (the default "
+                       "after installation).")
+        raise Fail(f"Can't reach vCenter at {conn['host']}:{conn['port']} ({text.split(': ', 1)[-1]}). Check the address "
+                   "and that the appliance can reach it.")
+
+
+def vcenter_session(conn):
+    code, body = vcenter_call(conn, "POST", "/session")
+    if code == 401:
+        raise Fail(f"vCenter refused the login for {conn['username']}: check the user name (with its domain, for example "
+                   "benchmarkle@vsphere.local) and the password.")
+    if code == 404:
+        raise Fail(f"{conn['host']} has no vCenter REST API (/api): enter vCenter Server 7.0 Update 2 or newer, not an ESXi host.")
+    if isinstance(body, bytes):  # the session id is a JSON string ("..."), which http() leaves as bytes
+        try:
+            body = json.loads(body)
+        except ValueError:
+            body = None
+    if code not in (200, 201) or not isinstance(body, str) or not body:
+        raise Fail(f"vCenter answered HTTP {code} to the login.")
+    return body
+
+
+def vcenter_get(conn, token, path):
+    code, body = vcenter_call(conn, "GET", path, token)
+    if code == 403:
+        raise Fail(f"vCenter didn't let {conn['username']} read {path} (HTTP 403): the account needs at least read access.")
+    if code != 200:
+        raise Fail(f"vCenter answered HTTP {code} on {path}.")
+    return body
+
+
+def vsphere_inventory(conn):
+    """Datacenters with their connected hosts (each with the datastores and port groups it has) and VM folders."""
+    token = vcenter_session(conn)
+    try:
+        version = ""
+        code, ver = vcenter_call(conn, "GET", "/appliance/system/version", token)
+        if code == 200 and isinstance(ver, dict):
+            version = f"{ver.get('product', 'vCenter')} {ver.get('version', '')}".strip()
+        dcs = []
+        for dc in vcenter_get(conn, token, "/vcenter/datacenter") or []:
+            dcid = dc.get("datacenter")
+            hosts = []
+            for host in vcenter_get(conn, token, f"/vcenter/host?datacenters={dcid}") or []:
+                hid = host.get("host")
+                stores = vcenter_get(conn, token, f"/vcenter/datastore?hosts={hid}") or []
+                nets = vcenter_get(conn, token, f"/vcenter/network?hosts={hid}") or []
+                hosts.append({"name": host.get("name", ""), "state": host.get("connection_state", ""),
+                              "power": host.get("power_state", ""),
+                              "datastores": sorted(({"name": d.get("name", ""), "type": d.get("type", ""),
+                                                     "free_bytes": d.get("free_space"), "capacity_bytes": d.get("capacity")}
+                                                    for d in stores), key=lambda d: d["name"].lower()),
+                              "networks": sorted({n.get("name", "") for n in nets if n.get("type") in
+                                                  ("STANDARD_PORTGROUP", "DISTRIBUTED_PORTGROUP")} - {""}, key=str.lower)})
+            folders = sorted({f.get("name", "") for f in vcenter_get(conn, token, f"/vcenter/folder?type=VIRTUAL_MACHINE&datacenters={dcid}") or []}
+                             - {"", "vm", "vCLS", "Discovered virtual machine", "research"}, key=str.lower)
+            dcs.append({"name": dc.get("name", ""), "hosts": sorted(hosts, key=lambda h: h["name"].lower()), "folders": folders})
+        return version, dcs
+    finally:
+        vcenter_call(conn, "DELETE", "/session", token)
+
+
+def cmd_vsphere_discover(data):
+    conn = vcenter_conn(data)
+    version, dcs = vsphere_inventory(conn)
+    if not dcs:
+        raise Fail("vCenter has no datacenter the account can see.")
+    if not any(h for dc in dcs for h in dc["hosts"]):
+        raise Fail("vCenter has no ESXi host the account can see.")
+    s = settings()
+    creds = read_env(APPLIANCE_LOGIN_FILE)
+    return {"ok": True, "server": conn["server"], "user": conn["username"], "version": version, "datacenters": dcs,
+            "appliance_isos": appliance_isos(), "image_admin": creds.get("APPLIANCE_LOGIN_USER", ""),
+            "environment": s.get("BENCHMARKLE_ENV", ""), "saved": vsphere_saved(s)}
+
+
+def vsphere_saved(s):
+    try:
+        isos = json.loads(s.get("VSPHERE_ISO_CHOICES") or "{}")
+    except ValueError:
+        isos = {}
+    try:
+        inventory = json.loads(s.get("VSPHERE_INVENTORY") or "[]")
+    except ValueError:
+        inventory = []
+    return {"server": s.get("VSPHERE_SERVER", ""), "insecure": s.get("VSPHERE_INSECURE", "true") == "true",
+            "username": s.get("VSPHERE_USER", ""), "datacenter": s.get("VSPHERE_DATACENTER", ""),
+            "host": s.get("VSPHERE_HOST", ""), "datastore": s.get("VSPHERE_DATASTORE", ""),
+            "network": s.get("VSPHERE_NETWORK", ""), "folder": s.get("VSPHERE_FOLDER", ""), "isos": isos,
+            "inventory": inventory}
+
+
+def vsphere_iso_values(data, isos):
+    """Setup.ps1's ISO values from the wizard's choices: the appliance's versioned URL (Packer downloads it on the
+    runner), a datastore path ([datastore] dir/file.iso), or ''."""
+    chosen, values = {}, {}
+    for key, (slot, param) in VSPHERE_ISOS.items():
+        pick = (data.get("isos") or {}).get(key) or {}
+        kind = str(pick.get("kind", "none"))
+        if kind == "appliance":
+            iso = isos.get(slot) or {}
+            if not iso.get("present") or not iso.get("url"):
+                raise Fail(f"{iso.get('label') or slot} isn't on the appliance yet: add it under Installation ISOs, or pick another source.")
+            values[param] = iso["url"]
+        elif kind == "datastore":
+            path = str(pick.get("path", "")).strip()
+            if not DATASTORE_PATH_RE.match(path):
+                raise Fail("A datastore path looks like [datastore1] iso/windows_server_2025.iso.")
+            values[param] = path
+        else:
+            kind, values[param] = "none", ""
+        chosen[key] = {"kind": kind, "path": str(pick.get("path", "")).strip() if kind == "datastore" else ""}
+    if not any(values.values()):
+        raise Fail("Pick at least one Windows ISO (Server 2022, Server 2025 or Windows 11).")
+    return values, chosen
+
+
+def vsphere_status(s, missing, avail):
+    checks = read_json_file(VSPHERE_CHECKS)
+    return {"available": avail["vsphere"][0], "unavailable_reason": avail["vsphere"][1],
+            "ready": not missing["vsphere"], "missing": missing["vsphere"],
+            "values": {k: v for k, v in missing["values"].items() if k.startswith("VSPHERE_") or k == "TF_STATE_DIR"},
+            "setup": job_status("vsphere-setup"), "remove": job_status("vsphere-remove"),
+            "checks": checks if isinstance(checks, list) else None, "saved": vsphere_saved(s)}
+
+
+def cmd_vsphere_setup(data):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    need_available(s, "vsphere")
+    if any(job_status(j)["state"] == "running" for j in ("vsphere-setup", "vsphere-remove")):
+        raise Fail("A vSphere setup or removal is already running: follow it in Activity.")
+    conn = vcenter_conn(data)
+    picks = {k: str(data.get(k, "")).strip() for k in ("datacenter", "host", "datastore", "network", "folder")}
+    picks["folder"] = picks["folder"] or "benchmarkle"
+    if not all(VSPHERE_NAME_RE.match(v) for v in picks.values()):
+        raise Fail("Pick the datacenter, host, datastore and port group (and a folder name without / or brackets).")
+    values, chosen = vsphere_iso_values(data, appliance_isos())
+    login = read_env(APPLIANCE_LOGIN_FILE)
+    admin_user, admin_password = login.get("APPLIANCE_LOGIN_USER", ""), login.get("APPLIANCE_LOGIN_PASSWORD", "")
+    if not admin_user or not admin_password:
+        raise Fail("The appliance's login (the images' failsafe admin) can't be read from its credentials file.")
+    _version, inventory = vsphere_inventory(conn)  # also checks the login before the setup job starts
+    monitor = collector_setup("vsphere", f"https://{conn['server']}/sdk", conn["username"], conn["password"], conn["insecure"])
+    upsert_env(CREDENTIALS_FILE, {VSPHERE_CHECK_USER_KEY: conn["username"], VSPHERE_CHECK_PASSWORD_KEY: conn["password"]})
+    need_tools("docker", "gh")
+    clone = fresh_clone(s, "vsphere")
+    if not os.path.exists(os.path.join(clone, "scripts", "vsphere", "Setup.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/vsphere/Setup.ps1 yet.")
+    args = ["-Name", name, "-Repo", repo, "-NonInteractive", "-Json", "-Server", conn["server"],
+            "-Insecure", "true" if conn["insecure"] else "false", "-User", conn["username"],
+            "-Datacenter", picks["datacenter"], "-EsxiHost", picks["host"], "-Datastore", picks["datastore"],
+            "-Network", picks["network"], "-Folder", picks["folder"], "-StateDir", TF_STATE_DIR]
+    for param, value in values.items():
+        if value:
+            args += [f"-{param}", value]
+    checks = shlex.quote(VSPHERE_CHECKS)
+    script = "\n".join([
+        f"rm -f {checks}",
+        *monitor,
+        "echo '==> Runner image (built once, a few minutes)'",
+        f"{RUNNER_CMD} image || exit 1",
+        "echo " + shlex.quote("==> scripts/vsphere/Setup.ps1: checks vCenter, the account's privileges, the ISOs and the "
+                              "runner tools; writes GitHub only when all pass"),
+        f"{shlex.join(runner_container_args(clone, 'scripts/vsphere/Setup.ps1', ('VSPHERE_PASSWORD',)) + args)} >{checks}",
+        "rc=$?",
+        "if [ $rc -ne 0 ]; then echo \"Setup.ps1 stopped (exit code $rc): nothing was written to GitHub. See the checks in the wizard.\"; exit $rc; fi",
+        "echo '==> Done: VMware vSphere is set up for this environment.'",
+    ])
+    env = {"GH_TOKEN": token, "VSPHERE_PASSWORD": conn["password"], "IMAGE_ADMIN_USERNAME": admin_user,
+           "IMAGE_ADMIN_PASSWORD": admin_password}
+    start_job("vsphere-setup", ["/bin/bash", "-c", script], env, cwd=clone)
+    dc = next((d for d in inventory if d["name"] == picks["datacenter"]), {"hosts": []})
+    hosts = [{"name": h["name"], "datastores": [d["name"] for d in h["datastores"]], "networks": h["networks"]}
+             for h in dc["hosts"] if h["state"] == "CONNECTED"]
+    save_settings(VSPHERE_SERVER=conn["server"], VSPHERE_INSECURE="true" if conn["insecure"] else "false",
+                  VSPHERE_USER=conn["username"], VSPHERE_DATACENTER=picks["datacenter"], VSPHERE_HOST=picks["host"],
+                  VSPHERE_DATASTORE=picks["datastore"], VSPHERE_NETWORK=picks["network"], VSPHERE_FOLDER=picks["folder"],
+                  VSPHERE_ISO_CHOICES=json.dumps(chosen, separators=(",", ":")),
+                  VSPHERE_INVENTORY=json.dumps(hosts, separators=(",", ":")))
+    return {"ok": True, "message": f"Checking vCenter and writing environment '{slug}': follow it in Activity "
+                                   "(the first time builds the runner image, a few minutes)."}
+
+
+def cmd_vsphere_remove(_):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    if any(job_status(j)["state"] == "running" for j in ("vsphere-setup", "vsphere-remove")):
+        raise Fail("A vSphere setup or removal is already running: follow it in Activity.")
+    need_tools("docker", "gh")
+    clone = fresh_clone(s, "vsphere")
+    if not os.path.exists(os.path.join(clone, "scripts", "vsphere", "Setup.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/vsphere/Setup.ps1 to remove the settings with.")
+    script = "\n".join([
+        f"{RUNNER_CMD} image || exit 1",
+        "echo '==> scripts/vsphere/Setup.ps1 -Teardown: removes the vSphere settings of the environment'",
+        shlex.join(runner_container_args(clone, "scripts/vsphere/Setup.ps1", ("VSPHERE_PASSWORD",))
+                   + ["-Name", name, "-Repo", repo, "-Teardown", "-NonInteractive"]) + " || exit 1",
+        onprem_keep_shared_step("vsphere"),
+        f"rm -f {shlex.quote(VSPHERE_CHECKS)}",
+    ])
+    env = {"GH_TOKEN": token, "VSPHERE_PASSWORD": "", "IMAGE_ADMIN_USERNAME": "", "IMAGE_ADMIN_PASSWORD": ""}
+    start_job("vsphere-remove", ["/bin/bash", "-c", script], env, cwd=clone)
+    upsert_env(CREDENTIALS_FILE, {VSPHERE_CHECK_USER_KEY: None, VSPHERE_CHECK_PASSWORD_KEY: None})
+    return {"ok": True, "message": f"Removing the vSphere settings of '{slug}': follow it in Activity. The runner, templates, "
+                                   "VMs, folder, tags and Terraform state are left alone."}
+
+
+# ----------------------------------------------------------------------------- Proxmox VE (on-prem)
+
+PROXMOX_ISOS = {"ws2022": ("windows_server_2022", "IsoWs2022"), "ws2025": ("windows_server_2025", "IsoWs2025"),
+                "win11": ("windows_11", "IsoWin11")}
+PVE_FEDORA_VIRTIO = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"  # Setup.ps1's default
+PVE_VOLUME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}:iso/[A-Za-z0-9._ -]{1,200}\.iso$", re.I)
+PVE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def proxmox_conn(data, password_required=True):
+    raw = str(data.get("endpoint", "")).strip()
+    m = re.match(r"^(?:https?://)?\[?([^/\]\s:]+)\]?(?::(\d{1,5}))?/?$", raw)
+    if not m or not PRISM_HOST_RE.match(m.group(1)):
+        raise Fail("Enter a Proxmox VE node's address: a host name or IP, optionally https://host:8006.")
+    port = int(m.group(2) or 8006)
+    user = str(data.get("username", "") or "root@pam").strip()
+    if "@" not in user:
+        user += "@pam"
+    password = str(data.get("password", ""))
+    if not re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$", user):
+        raise Fail("The user looks like root@pam.")
+    if password_required and not password:
+        raise Fail("Enter the root password (used once, never stored).")
+    return {"host": m.group(1), "port": port, "endpoint": f"https://{m.group(1)}:{port}", "username": user,
+            "password": password, "insecure": bool(data.get("insecure", True)), "ticket": "", "csrf": ""}
+
+
+def pve(conn, method, path, form=None, timeout=30):
+    """One Proxmox VE API call (/api2/json) with the login ticket; form-encoded parameters. Returns data."""
+    url = f"{conn['endpoint']}/api2/json{path}"
+    body = urllib.parse.urlencode(form).encode() if form is not None else None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    if conn.get("ticket"):
+        headers["Cookie"] = f"PVEAuthCookie={conn['ticket']}"
+        if method != "GET":
+            headers["CSRFPreventionToken"] = conn["csrf"]
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    ctx = ssl._create_unverified_context() if conn["insecure"] else None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            return (json.loads(resp.read() or b"{}") or {}).get("data")
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", "replace")[:200]
+        if err.code == 401 and path == "/access/ticket":
+            raise Fail(f"Proxmox VE refused the login for {conn['username']}: check the user (root@pam) and the password.")
+        raise Fail(f"Proxmox VE answered HTTP {err.code} on {path}: {detail or err.reason}")
+    except (urllib.error.URLError, OSError) as err:
+        text = str(getattr(err, "reason", err))
+        if "CERTIFICATE_VERIFY_FAILED" in text or "certificate verify failed" in text:
+            raise Fail("Proxmox VE's certificate isn't trusted by the appliance: tick 'Self-signed certificate' (the default).")
+        raise Fail(f"Can't reach Proxmox VE at {conn['host']}:{conn['port']} ({text}). Check the address and that the appliance can reach it.")
+
+
+def pve_login(conn):
+    data = pve(conn, "POST", "/access/ticket", {"username": conn["username"], "password": conn["password"]})
+    if not isinstance(data, dict) or not data.get("ticket"):
+        raise Fail("Proxmox VE didn't return a login ticket.")
+    conn["ticket"], conn["csrf"] = data["ticket"], data.get("CSRFPreventionToken", "")
+    return conn
+
+
+def proxmox_inventory(conn):
+    """Cluster, version, the online nodes with their storages and bridges, and the CPU types."""
+    pve_login(conn)
+    version = (pve(conn, "GET", "/version") or {}).get("version", "")
+    cluster = next((x.get("name") for x in pve(conn, "GET", "/cluster/status") or [] if x.get("type") == "cluster"), "")
+    nodes = []
+    for n in sorted(pve(conn, "GET", "/nodes") or [], key=lambda x: x.get("node", "")):
+        node = {"name": n.get("node", ""), "status": n.get("status", ""), "cpus": n.get("maxcpu"),
+                "memory_bytes": n.get("maxmem"), "free_memory_bytes": (n.get("maxmem") or 0) - (n.get("mem") or 0),
+                "storages": [], "bridges": []}
+        if node["status"] == "online":
+            for st in pve(conn, "GET", f"/nodes/{node['name']}/storage?enabled=1") or []:
+                content = set(str(st.get("content", "")).split(","))
+                node["storages"].append({"name": st.get("storage", ""), "type": st.get("type", ""), "shared": bool(st.get("shared")),
+                                         "images": "images" in content, "iso": "iso" in content, "free_bytes": st.get("avail")})
+            node["bridges"] = sorted(x.get("iface", "") for x in pve(conn, "GET", f"/nodes/{node['name']}/network?type=any_bridge") or [])
+        nodes.append(node)
+    first = next((n["name"] for n in nodes if n["status"] == "online"), "")
+    cpus = sorted({c.get("name", "") for c in (pve(conn, "GET", f"/nodes/{first}/capabilities/qemu/cpu") or [])} - {""}) if first else []
+    return {"version": version, "cluster": cluster, "nodes": nodes, "cpu_types": cpus}
+
+
+def cmd_proxmox_discover(data):
+    conn = proxmox_conn(data)
+    inv = proxmox_inventory(conn)
+    if not any(n["status"] == "online" for n in inv["nodes"]):
+        raise Fail("Proxmox VE has no online node.")
+    s = settings()
+    creds = read_env(APPLIANCE_LOGIN_FILE)
+    return {"ok": True, "endpoint": conn["endpoint"], "user": conn["username"], **inv, "appliance_isos": appliance_isos(),
+            "image_admin": creds.get("APPLIANCE_LOGIN_USER", ""), "environment": s.get("BENCHMARKLE_ENV", ""),
+            "saved": proxmox_saved(s)}
+
+
+def proxmox_monitor_token(conn):
+    """The appliance's own read-only token (PVEAuditor on /) for monitoring and the Builder's check, made with the root
+    login: (token id, secret). Proxmox shows a secret once, so an existing token is made again."""
+    user, token = PROXMOX_MONITOR_USER, PROXMOX_MONITOR_TOKEN
+    users = {u.get("userid") for u in pve(conn, "GET", "/access/users") or []}
+    if user not in users:
+        pve(conn, "POST", "/access/users", {"userid": user, "comment": "GO-EUC appliance: monitoring and checks (read-only)"})
+    pve(conn, "PUT", "/access/acl", {"path": "/", "roles": "PVEAuditor", "users": user, "propagate": 1})
+    try:
+        pve(conn, "DELETE", f"/access/users/{urllib.parse.quote(user)}/token/{token}")
+    except Fail:
+        pass
+    made = pve(conn, "POST", f"/access/users/{urllib.parse.quote(user)}/token/{token}",
+               {"privsep": 0, "comment": "GO-EUC appliance (read-only)"}) or {}
+    if not made.get("value"):
+        raise Fail("Proxmox VE didn't return the monitoring token.")
+    return made.get("full-tokenid") or f"{user}!{token}", made["value"]
+
+
+def proxmox_saved(s):
+    try:
+        isos = json.loads(s.get("PROXMOX_ISO_CHOICES") or "{}")
+    except ValueError:
+        isos = {}
+    try:
+        inventory = json.loads(s.get("PROXMOX_INVENTORY") or "{}")
+    except ValueError:
+        inventory = {}
+    return {"endpoint": s.get("PROXMOX_ENDPOINT", ""), "insecure": s.get("PROXMOX_INSECURE", "true") == "true",
+            "username": s.get("PROXMOX_ROOT_USER", "root@pam"), "node": s.get("PROXMOX_NODE", ""),
+            "storage": s.get("PROXMOX_STORAGE", ""), "iso_storage": s.get("PROXMOX_ISO_STORAGE", ""),
+            "bridge": s.get("PROXMOX_BRIDGE", ""), "vlan": s.get("PROXMOX_VLAN", ""), "isos": isos, "inventory": inventory}
+
+
+def proxmox_iso_values(data, isos):
+    """Setup.ps1's ISO values: the appliance's versioned URL (the node downloads it), a volume id (local:iso/x.iso), or
+    '' (none: Setup.ps1 then deletes the variable). VirtIO: Fedora's stable virtio-win (Setup's default, passed
+    explicitly so an older value in the environment doesn't win) or the same choices."""
+    chosen, values = {}, {}
+    picks = dict(PROXMOX_ISOS, virtio=("", "VirtioIso"))
+    for key, (slot, param) in picks.items():
+        pick = (data.get("isos") or {}).get(key) or {}
+        kind = str(pick.get("kind", "fedora" if key == "virtio" else "none"))
+        if kind == "appliance" and slot:
+            iso = isos.get(slot) or {}
+            if not iso.get("present") or not iso.get("url"):
+                raise Fail(f"{iso.get('label') or slot} isn't on the appliance yet: add it under Installation ISOs, or pick another source.")
+            values[param] = iso["url"]
+        elif kind == "volume":
+            vol = str(pick.get("path", "")).strip()
+            if not PVE_VOLUME_RE.match(vol):
+                raise Fail("A Proxmox VE volume id looks like local:iso/windows_server_2025.iso.")
+            values[param] = vol
+        else:
+            kind, values[param] = ("fedora", PVE_FEDORA_VIRTIO) if key == "virtio" else ("none", "")
+        chosen[key] = {"kind": kind, "path": str(pick.get("path", "")).strip() if kind == "volume" else ""}
+    if not (values["IsoWs2022"] or values["IsoWs2025"] or values["IsoWin11"]):
+        raise Fail("Pick at least one Windows ISO (Server 2022, Server 2025 or Windows 11).")
+    return values, chosen
+
+
+def proxmox_status(s, missing, avail):
+    checks = read_json_file(PROXMOX_CHECKS)
+    return {"available": avail["proxmox"][0], "unavailable_reason": avail["proxmox"][1],
+            "ready": not missing["proxmox"], "missing": missing["proxmox"],
+            "values": {k: v for k, v in missing["values"].items() if k.startswith("PROXMOX_") or k == "TF_STATE_DIR"},
+            "setup": job_status("proxmox-setup"), "remove": job_status("proxmox-remove"),
+            "checks": checks if isinstance(checks, list) else None, "saved": proxmox_saved(s)}
+
+
+def cmd_proxmox_setup(data):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    need_available(s, "proxmox")
+    if any(job_status(j)["state"] == "running" for j in ("proxmox-setup", "proxmox-remove")):
+        raise Fail("A Proxmox VE setup or removal is already running: follow it in Activity.")
+    conn = proxmox_conn(data)
+    picks = {k: str(data.get(k, "")).strip() for k in ("node", "storage", "iso_storage", "bridge")}
+    if not all(PVE_NAME_RE.match(v) for v in picks.values()):
+        raise Fail("Pick the node, the storage for VM disks, the storage for ISOs and the bridge.")
+    vlan = str(data.get("vlan", "") or "").strip()
+    if vlan and not (vlan.isdigit() and 1 <= int(vlan) <= 4094):
+        raise Fail("A VLAN tag is 1-4094, or empty for none.")
+    values, chosen = proxmox_iso_values(data, appliance_isos())
+    login = read_env(APPLIANCE_LOGIN_FILE)
+    admin_user, admin_password = login.get("APPLIANCE_LOGIN_USER", ""), login.get("APPLIANCE_LOGIN_PASSWORD", "")
+    if not admin_user or not admin_password:
+        raise Fail("The appliance's login (the images' failsafe admin) can't be read from its credentials file.")
+    inventory = proxmox_inventory(conn)  # also checks the root login before the setup job starts
+    # The appliance's own read-only token: monitoring (the collector) and the Builder's check
+    monitor_id, monitor_secret = proxmox_monitor_token(conn)
+    monitor = collector_setup("proxmox", conn["endpoint"], monitor_id, monitor_secret, conn["insecure"], token_reissued=True)
+    upsert_env(CREDENTIALS_FILE, {PROXMOX_CHECK_TOKEN_ID_KEY: monitor_id, PROXMOX_CHECK_TOKEN_KEY: monitor_secret})
+    need_tools("docker", "gh")
+    clone = fresh_clone(s, "proxmox")
+    if not os.path.exists(os.path.join(clone, "scripts", "proxmox", "Setup.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/proxmox/Setup.ps1 yet.")
+    args = ["-Name", name, "-Repo", repo, "-NonInteractive", "-Json", "-CreateToken", "-RootUsername", conn["username"],
+            "-Endpoint", conn["endpoint"], "-Insecure", "true" if conn["insecure"] else "false",
+            "-Node", picks["node"], "-Storage", picks["storage"], "-IsoStorage", picks["iso_storage"],
+            "-Bridge", picks["bridge"], "-Vlan", vlan, "-StateDir", TF_STATE_DIR]
+    # Proxmox VE shows a token's secret only when it is made: when the environment lacks it (a first setup, or after
+    # Remove, which leaves the token in Proxmox VE), Setup.ps1 must make benchmarkle's token anew; otherwise it keeps it.
+    if "PROXMOX_API_TOKEN" in missing_or_all(s)["proxmox"]:
+        args.append("-RotateToken")
+    for param, value in values.items():  # every ISO, also an empty one: a parameter wins over the environment's value
+        args += [f"-{param}", value]
+    checks = shlex.quote(PROXMOX_CHECKS)
+    script = "\n".join([
+        f"rm -f {checks}",
+        *monitor,
+        "echo '==> Runner image (built once, a few minutes)'",
+        f"{RUNNER_CMD} image || exit 1",
+        "echo " + shlex.quote("==> scripts/proxmox/Setup.ps1: makes the benchmarkle@pve token, checks the nodes, storages, "
+                              "bridge and runner tools, downloads the ISOs to the node (several minutes); writes GitHub "
+                              "only when all pass"),
+        f"{shlex.join(runner_container_args(clone, 'scripts/proxmox/Setup.ps1', ('PROXMOX_ROOT_PASSWORD',)) + args)} >{checks}",
+        "rc=$?",
+        "if [ $rc -ne 0 ]; then echo \"Setup.ps1 stopped (exit code $rc): nothing was written to GitHub. See the checks in the wizard.\"; exit $rc; fi",
+        "echo '==> Done: Proxmox VE is set up for this environment.'",
+    ])
+    env = {"GH_TOKEN": token, "PROXMOX_ROOT_PASSWORD": conn["password"], "IMAGE_ADMIN_USERNAME": admin_user,
+           "IMAGE_ADMIN_PASSWORD": admin_password}
+    start_job("proxmox-setup", ["/bin/bash", "-c", script], env, cwd=clone)
+    nodes = {n["name"]: {"storages": [{"name": x["name"], "type": x["type"]} for x in n["storages"] if x["images"]], "bridges": n["bridges"]}
+             for n in inventory["nodes"] if n["status"] == "online"}
+    save_settings(PROXMOX_ENDPOINT=conn["endpoint"], PROXMOX_INSECURE="true" if conn["insecure"] else "false",
+                  PROXMOX_ROOT_USER=conn["username"], PROXMOX_NODE=picks["node"], PROXMOX_STORAGE=picks["storage"],
+                  PROXMOX_ISO_STORAGE=picks["iso_storage"], PROXMOX_BRIDGE=picks["bridge"], PROXMOX_VLAN=vlan or None,
+                  PROXMOX_ISO_CHOICES=json.dumps(chosen, separators=(",", ":")),
+                  PROXMOX_INVENTORY=json.dumps({"nodes": nodes, "cpu_types": inventory["cpu_types"]}, separators=(",", ":")))
+    return {"ok": True, "message": f"Checking Proxmox VE and writing environment '{slug}': follow it in Activity "
+                                   "(downloading the ISOs to the node takes several minutes)."}
+
+
+def cmd_proxmox_remove(_):
+    s = settings()
+    token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    slug, name = need_environment(s), s.get("BENCHMARKLE_NAME", "")
+    if any(job_status(j)["state"] == "running" for j in ("proxmox-setup", "proxmox-remove")):
+        raise Fail("A Proxmox VE setup or removal is already running: follow it in Activity.")
+    need_tools("docker", "gh")
+    clone = fresh_clone(s, "proxmox")
+    if not os.path.exists(os.path.join(clone, "scripts", "proxmox", "Setup.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/proxmox/Setup.ps1 to remove the settings with.")
+    script = "\n".join([
+        f"{RUNNER_CMD} image || exit 1",
+        "echo '==> scripts/proxmox/Setup.ps1 -Teardown: removes the Proxmox VE settings of the environment'",
+        shlex.join(runner_container_args(clone, "scripts/proxmox/Setup.ps1", ("PROXMOX_ROOT_PASSWORD",))
+                   + ["-Name", name, "-Repo", repo, "-Teardown", "-NonInteractive"]) + " || exit 1",
+        onprem_keep_shared_step("proxmox"),
+        f"rm -f {shlex.quote(PROXMOX_CHECKS)}",
+    ])
+    env = {"GH_TOKEN": token, "PROXMOX_ROOT_PASSWORD": "", "IMAGE_ADMIN_USERNAME": "", "IMAGE_ADMIN_PASSWORD": ""}
+    start_job("proxmox-remove", ["/bin/bash", "-c", script], env, cwd=clone)
+    upsert_env(CREDENTIALS_FILE, {PROXMOX_CHECK_TOKEN_ID_KEY: None, PROXMOX_CHECK_TOKEN_KEY: None})
+    return {"ok": True, "message": f"Removing the Proxmox VE settings of '{slug}': follow it in Activity. The runner, templates, "
+                                   "VMs, tokens, monitoring and Terraform state are left alone."}
+
+
+# ----------------------------------------------------------------------------- shared on-prem settings
+
+# One variable per on-prem platform that says it is set up (the markers benchmarkle's own teardowns look for).
+ONPREM_MARKERS = {"nutanix": "NUTANIX_ENDPOINT", "vsphere": "VSPHERE_SERVER", "proxmox": "PROXMOX_ENDPOINT"}
+ONPREM_LIST_VARIABLE = "ONPREM_ENVIRONMENTS"  # repository variable, comma-separated environment slugs
+
+
+def onprem_keep_shared_step(platform):
+    """The line a Remove job runs after a successful Setup.ps1 -Teardown (see cmd_onprem_keep_shared)."""
+    return (f"echo {shlex.quote(json.dumps({'removed': platform}))} | "
+            f"{shlex.quote(sys.executable)} {shlex.quote(os.path.realpath(__file__))} onprem-keep-shared >/dev/null || exit 1")
+
+
+def cmd_onprem_keep_shared(data):
+    """Safety net after an on-prem teardown. The platforms share TF_STATE_DIR, IMAGE_ADMIN_USERNAME/PASSWORD and the
+    environment's entry in ONPREM_ENVIRONMENTS; benchmarkle's teardowns keep them while another on-prem platform is set
+    up, but treat an environment whose variables can't be read as empty and remove them. When another platform is still
+    set up, put back whatever is missing: the image admin is this appliance's login and TF_STATE_DIR its runner's state
+    folder (what every setup here writes). Only this environment's entry is added to ONPREM_ENVIRONMENTS."""
+    removed = str(data.get("removed") or "")
+    dry_run = bool(data.get("dry_run"))
+    s = settings()
+    token, repo, slug = need_token(s), s["BENCHMARKLE_REPO"], need_environment(s)
+
+    def say(line):
+        print(line, file=sys.stderr, flush=True)  # the Remove job's log (Activity); stdout carries the JSON result
+
+    base = f"/repos/{repo}/environments/{urllib.parse.quote(slug)}"
+    variables = github_pages(f"{base}/variables", "variables", token)
+    secrets = github_pages(f"{base}/secrets", "secrets", token)
+    if variables is None or secrets is None:
+        raise Fail("GitHub didn't list the environment's settings, so the shared on-prem settings were not checked. "
+                   "If another on-prem platform stops working, run its setup again.")
+    have_vars = {v.get("name") for v in variables}
+    have_secrets = {v.get("name") for v in secrets}
+    others = [p for p, marker in ONPREM_MARKERS.items() if p != removed and marker in have_vars]
+    if not others:
+        say("==> Shared on-prem settings: no other on-prem platform is set up, nothing to keep")
+        return {"ok": True, "message": "No other on-prem platform is set up: nothing to keep.", "restored": []}
+    labels = " and ".join(CLOUD_LABELS_ALL.get(p, p) for p in others)
+
+    missing = []
+    if "TF_STATE_DIR" not in have_vars:
+        missing.append(("variable", "TF_STATE_DIR", TF_STATE_DIR))
+    login = read_env(APPLIANCE_LOGIN_FILE)
+    for name, key in (("IMAGE_ADMIN_USERNAME", "APPLIANCE_LOGIN_USER"), ("IMAGE_ADMIN_PASSWORD", "APPLIANCE_LOGIN_PASSWORD")):
+        if name not in have_secrets:
+            if not login.get(key):
+                raise Fail(f"{name} is missing and the appliance login isn't readable: run the {labels} setup again.")
+            missing.append(("secret", name, login[key]))
+    code, body = github("GET", f"/repos/{repo}/actions/variables/{ONPREM_LIST_VARIABLE}", token)
+    if code not in (200, 404):
+        raise Fail(f"could not read the repository variable {ONPREM_LIST_VARIABLE} ({code})")
+    entries = [e.strip() for e in str((body or {}).get("value", "") if code == 200 else "").split(",") if e.strip()]
+    if slug not in entries:
+        missing.append(("list", ONPREM_LIST_VARIABLE, ",".join(entries + [slug])))
+
+    if not missing:
+        say(f"==> Shared on-prem settings: all still in place ({labels} still set up)")
+        return {"ok": True, "message": f"Shared on-prem settings are in place ({labels} still set up).", "restored": []}
+    names = [name for _, name, _ in missing]
+    if dry_run:
+        return {"ok": True, "message": f"Would put back: {', '.join(names)}.", "restored": names, "dry_run": True}
+    for kind, name, value in missing:
+        if kind == "variable":
+            set_variable(repo, slug, token, name, value)
+        elif kind == "secret":
+            set_secret(repo, slug, name, value)
+        else:
+            path = f"/repos/{repo}/actions/variables"
+            if code == 200:
+                status, _ = github("PATCH", f"{path}/{name}", token, {"name": name, "value": value})
+            else:
+                status, _ = github("POST", path, token, {"name": name, "value": value})
+            if status not in (200, 201, 204):
+                raise Fail(f"could not add '{slug}' to {name} ({status})")
+    say(f"==> Shared on-prem settings: put back {', '.join(names)} ({labels} still set up; the teardown had removed them)")
+    return {"ok": True, "message": f"Put back {', '.join(names)}: {labels} still set up.", "restored": names}
 
 
 def cmd_runner_setup(_):
@@ -1661,24 +2473,25 @@ def cmd_run_research(data):
     analyse = bool(data.get("analyse", True))
     if not validate_only:
         cloud = next((f.get("cloud", "azure") for f in files if f["config"] == config), "azure")
-        if cloud not in CLOUDS + ("nutanix",):
-            raise Fail(f"{config} has research.cloud '{cloud}': the appliance runs Azure, AWS, Google Cloud and Nutanix CE research.")
+        if cloud not in RESEARCH_CLOUDS:
+            raise Fail(f"{config} has research.cloud '{cloud}': the appliance runs Azure, AWS, Google Cloud, Nutanix CE and "
+                       "VMware vSphere research.")
         missing = environment_missing(s, token, slug)
         if missing is None:
             raise Fail(f"could not read the variables and secrets of environment '{slug}' on GitHub.")
         if missing["environment"]:
             raise Fail(f"Environment '{slug}' lacks {', '.join(missing['environment'])}: "
                        "run Setup > GitHub access > Set up environment again. Validate only works without them.")
-        if cloud == "nutanix":
-            need_available(s, "nutanix")
-            if missing["nutanix"]:
-                raise Fail(f"{config} is a Nutanix CE research and environment '{slug}' has no Nutanix settings yet "
-                           f"({', '.join(missing['nutanix'])}): finish On-Prem Providers > Nutanix CE first. "
+        if cloud in ONPREM:
+            need_available(s, cloud)
+            if missing[cloud]:
+                raise Fail(f"{config} is a {CLOUD_NAMES[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "
+                           f"settings yet ({', '.join(missing[cloud])}): finish On-Prem Providers > {CLOUD_NAMES[cloud]} first. "
                            "Validate only works without them.")
             runner = runner_status(s)
             if not runner["registered"] or not runner["matches_environment"]:
-                raise Fail(f"Nutanix CE research runs on this appliance's self-hosted runner: start it for '{slug}' under "
-                           "Setup > GitHub access > Self-hosted runner first. Validate only works without it.")
+                raise Fail(f"{CLOUD_NAMES[cloud]} research runs on this appliance's self-hosted runner: start it for '{slug}' "
+                           "under Setup > GitHub access > Self-hosted runner first. Validate only works without it.")
             if not runner["github"] or runner["github"].get("status") != "online":
                 raise Fail(f"The self-hosted runner {runner['name']} is offline, so the research would wait in GitHub's "
                            "queue: start it again under Setup > GitHub access > Self-hosted runner.")
@@ -1756,7 +2569,7 @@ def parse_catalogue(text):
                     if key in fragment:
                         merged[key] = fragment[key]
                 for key, value in (fragment.get("defaults") or {}).items():
-                    if key in ("obux", "aws") and isinstance(value, dict):  # nested blocks merge per key
+                    if key in ("obux", "aws", "gcp", "nutanix", "vsphere", "proxmox") and isinstance(value, dict):  # nested blocks merge per key
                         merged["defaults"][key] = {**(merged["defaults"].get(key) or {}), **value}
                     else:
                         merged["defaults"][key] = value
@@ -1894,6 +2707,40 @@ def claude_state():
     return {"available": bool(key) and sdk, "key": bool(key), "sdk": sdk}
 
 
+def builder_prism_account(saved):
+    """The Prism Central the appliance set Nutanix up with (On-Prem Providers > Nutanix CE), or None; check_user is the
+    saved account of the Nutanix check ("" when it has to ask for one)."""
+    if not saved["endpoint"] or not saved["username"]:
+        return None
+    creds = read_env(CREDENTIALS_FILE)
+    check_user = creds.get(PRISM_CHECK_USER_KEY, "") if creds.get(PRISM_CHECK_PASSWORD_KEY) else ""
+    return {"endpoint": saved["endpoint"], "username": saved["username"], "cluster": saved["cluster"],
+            "subnet": saved["subnet"], "storage_container": saved["storage_container"], "check_user": check_user}
+
+
+def builder_vcenter_account(saved):
+    """The vCenter the appliance set vSphere up with (On-Prem Providers > VMware vSphere), or None; check_user is the
+    saved account of the Builder's vSphere check ("" when it has to ask for one)."""
+    if not saved["server"] or not saved["username"]:
+        return None
+    creds = read_env(CREDENTIALS_FILE)
+    check_user = creds.get(VSPHERE_CHECK_USER_KEY, "") if creds.get(VSPHERE_CHECK_PASSWORD_KEY) else ""
+    return {"endpoint": saved["server"], "username": saved["username"], "datacenter": saved["datacenter"],
+            "host": saved["host"], "datastore": saved["datastore"], "network": saved["network"],
+            "folder": saved["folder"] or "benchmarkle", "check_user": check_user}
+
+
+def builder_proxmox_account(saved):
+    """The Proxmox VE the appliance set up (On-Prem Providers > Proxmox VE), or None; check_user is the appliance's
+    read-only token (made by the setup) that the Builder's check uses."""
+    if not saved["endpoint"]:
+        return None
+    creds = read_env(CREDENTIALS_FILE)
+    check = creds.get(PROXMOX_CHECK_TOKEN_ID_KEY, "") if creds.get(PROXMOX_CHECK_TOKEN_KEY) else ""
+    return {"endpoint": saved["endpoint"], "username": saved["username"], "node": saved["node"], "storage": saved["storage"],
+            "bridge": saved["bridge"], "check_user": check}
+
+
 def cmd_builder_context(_):
     s = settings()
     token = need_token(s)
@@ -1901,19 +2748,26 @@ def cmd_builder_context(_):
     blob = f"https://github.com/{repo}/blob/{urllib.parse.quote(ref)}"
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=10) as pool:
-        jobs = {("schema", c): pool.submit(read_schema, s, token, c, True) for c in CLOUDS}
-        jobs.update({("catalogue", c): pool.submit(read_catalogue, s, token, c) for c in CLOUDS})
+        jobs = {("schema", c): pool.submit(read_schema, s, token, c, True) for c in RESEARCH_CLOUDS}
+        jobs.update({("catalogue", c): pool.submit(read_catalogue, s, token, c) for c in RESEARCH_CLOUDS})
         jobs[("account", "azure")] = pool.submit(azure_account)
         jobs[("account", "aws")] = pool.submit(aws_account)
         jobs[("account", "gcp")] = pool.submit(gcp_account)
         jobs["gcp_regions"] = pool.submit(gcp_regions, s)
+        jobs["runner"] = pool.submit(runner_status, s)
         jobs["research"] = pool.submit(research_files, s, token)
         jobs["prs"] = pool.submit(my_research_prs, s, token)
         jobs["missing"] = pool.submit(missing_or_all, s)
         jobs["claude"] = pool.submit(claude_state)
         done = {k: f.result() for k, f in jobs.items()}
     clouds = {}
-    for cloud in CLOUDS:
+    saved = nutanix_saved(s)
+    done[("account", "nutanix")] = builder_prism_account(saved)
+    vsaved = vsphere_saved(s)
+    done[("account", "vsphere")] = builder_vcenter_account(vsaved)
+    psaved = proxmox_saved(s)
+    done[("account", "proxmox")] = builder_proxmox_account(psaved)
+    for cloud in RESEARCH_CLOUDS:
         schema, schema_error, code = done[("schema", cloud)]
         catalogue, catalogue_error = done[("catalogue", cloud)]
         available = code != 404  # the configured ref has no research/config.<cloud>.schema.json: not offered
@@ -1926,6 +2780,17 @@ def cmd_builder_context(_):
             regions = azure_locations() if account else []
         elif cloud == "aws":
             regions = aws_regions()
+        elif cloud == "nutanix":  # the clusters the appliance knows: the environment's (NUTANIX_CLUSTER)
+            regions = [{"name": saved["cluster"], "display": "the environment's cluster", "geo": "Clusters"}] if saved["cluster"] else []
+        elif cloud == "proxmox":  # the nodes the setup saw, with their storages; the node CPU types
+            nodes = (psaved["inventory"] or {}).get("nodes") or {}
+            regions = [{"name": n, "display": "the environment's node" if n == psaved["node"] else "", "geo": "Nodes",
+                        "storages": v.get("storages", []), "cpu_types": (psaved["inventory"] or {}).get("cpu_types", [])}
+                       for n, v in sorted(nodes.items())]
+        elif cloud == "vsphere":  # the hosts the setup saw, with their datastores and port groups
+            regions = [{"name": h["name"], "display": "the environment's host" if h["name"] == vsaved["host"] else "",
+                        "geo": "Hosts", "datastores": h.get("datastores", []), "networks": h.get("networks", [])}
+                       for h in vsaved["inventory"]]
         else:
             regions = done["gcp_regions"]
         clouds[cloud] = {
@@ -1939,6 +2804,10 @@ def cmd_builder_context(_):
             "account": account, "regions": regions,
             "ready": not done["missing"][cloud], "missing": done["missing"][cloud],
         }
+    runner = done["runner"]
+    for cloud in ONPREM:
+        clouds[cloud]["runner"] = {"name": runner["name"], "registered": runner["registered"] and runner["matches_environment"],
+                                   "online": bool(runner["github"] and runner["github"].get("status") == "online")}
     return {"ok": True, "repo": repo, "ref": ref, "login": s.get("GITHUB_LOGIN", ""),
             "environment": s.get("BENCHMARKLE_ENV", ""), "clouds": clouds,
             "shared_docs": {"index": f"{blob}/docs/README.md", "designing": f"{blob}/docs/designing-a-research.md",
@@ -1984,8 +2853,8 @@ def cmd_claude_research(data):
     if not os.path.exists(CLAUDE_PYTHON):
         raise Fail("The Anthropic SDK isn't installed yet: run Maintenance > Run Full Appliance Update.")
     cloud = str(data.get("cloud") or "azure")
-    if cloud not in CLOUDS:
-        raise Fail("Pick Azure, AWS or GCP.")
+    if cloud not in RESEARCH_CLOUDS:
+        raise Fail("Pick Azure, AWS, GCP, Nutanix, vSphere or Proxmox VE.")
     need_available(s, cloud)
     prompt = str(data.get("prompt", "")).strip()
     if len(prompt) < 10:
@@ -2006,6 +2875,22 @@ def cmd_claude_research(data):
     elif cloud == "aws":
         regions = [f"{r['name']} ({r['display']})" for r in aws_regions()]
         account = (aws_account() or {}).get("account_id") or ""
+    elif cloud == "proxmox":  # the nodes the setup saw; the research leaves location out to use PROXMOX_NODE
+        psaved = proxmox_saved(s)
+        nodes = (psaved["inventory"] or {}).get("nodes") or {}
+        stores = lambda v: ", ".join(x if isinstance(x, str) else f"{x.get('name')} {x.get('type')}" for x in v.get("storages", []))
+        regions = [f"{n} (storages: {stores(v)})" + (" (the environment's PROXMOX_NODE)" if n == psaved["node"] else "")
+                   for n, v in sorted(nodes.items())]
+        account = ""
+    elif cloud == "vsphere":  # the hosts the setup saw; the research leaves location out to use VSPHERE_HOST
+        vsaved = vsphere_saved(s)
+        regions = [f"{h['name']} (datastores: {', '.join(h.get('datastores', []))})" + (" (the environment's VSPHERE_HOST)" if h["name"] == vsaved["host"] else "")
+                   for h in vsaved["inventory"]]
+        account = ""
+    elif cloud == "nutanix":  # the environment's cluster; the research leaves location out to use it
+        saved = nutanix_saved(s)
+        regions = [f"{saved['cluster']} (the environment's NUTANIX_CLUSTER)"] if saved["cluster"] else []
+        account = ""  # the Prism Central address doesn't help the design
     else:
         regions = [f"{r['name']} ({r['display']})" for r in gcp_regions(s)]
         account = gcp_project(s) or ""
@@ -2114,10 +2999,10 @@ def schema_errors(schema, value, node=None, path="", root=None):
 
 def effective_scenarios(cfg):
     """The merged settings of every scenario (benchmarkle's Merge-ScenarioSetting): the cloud's built-in defaults,
-    then "defaults", then the scenario; nested blocks (obux, and aws on AWS) merge per key."""
+    then "defaults", then the scenario; nested blocks (obux, and aws, gcp or nutanix) merge per key."""
     out = []
     cloud = cloud_of(cfg)
-    cloud = cloud if cloud in CLOUDS else "azure"
+    cloud = cloud if cloud in RESEARCH_CLOUDS else "azure"
     builtin, nested = BUILTIN_DEFAULTS[cloud], NESTED[cloud]
     defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
     for sc in cfg.get("scenarios") or []:
@@ -2166,14 +3051,60 @@ def gcp_disk_problems(sc):
     return found
 
 
+def nutanix_shape_problems(sc, block="nutanix"):
+    """benchmarkle's Test-ScenarioSetting rules for the merged VM shape of one on-prem scenario (the cores_per_socket of
+    the nutanix or vsphere block)."""
+    where, found = f"scenario {sc.get('name')}", []
+    m = NUTANIX_SIZE_RE.match(str(sc.get("vm_size") or ""))
+    if not m:
+        return found  # the schema reports the pattern
+    vcpus, memory = int(m.group(1)), int(m.group(2))
+    cores = (sc.get(block) or {}).get("cores_per_socket", 1)
+    if isinstance(cores, int) and cores > 0 and vcpus % cores:
+        found.append(f"{where}: the {vcpus} vCPUs of {sc['vm_size']} aren't divisible by {block}.cores_per_socket {cores}")
+    if str(sc.get("image_sku") or "").startswith("windows-desktop-11"):
+        disk = sc.get("os_disk_size_gb")
+        if vcpus < 2 or memory < 4 or (isinstance(disk, int) and disk < 64):
+            found.append(f"{where}: windows-desktop-11 needs at least 2 vCPUs, 4 GB memory and a 64 GB OS disk")
+    return found
+
+
+def vsphere_problems(sc):
+    """benchmarkle's Test-ScenarioSetting rules for one merged vSphere scenario."""
+    found, where, v = nutanix_shape_problems(sc, "vsphere"), f"scenario {sc.get('name')}", sc.get("vsphere") or {}
+    if v.get("disk_provisioning", "thin") != "thin" and v.get("clone", "linked") != "full":
+        found.append(f"{where}: vsphere.disk_provisioning {v.get('disk_provisioning')} needs vsphere.clone full (a linked clone is a thin delta disk)")
+    if v.get("latency_sensitivity") == "high" and not v.get("memory_reservation"):
+        found.append(f"{where}: vsphere.latency_sensitivity high needs vsphere.memory_reservation true")
+    limit, reservation = v.get("cpu_limit_mhz", -1), v.get("cpu_reservation_mhz", 0)
+    if isinstance(limit, int) and isinstance(reservation, int) and limit >= 0 and reservation > limit:
+        found.append(f"{where}: vsphere.cpu_reservation_mhz {reservation} is above vsphere.cpu_limit_mhz {limit}")
+    return found
+
+
+def proxmox_problems(sc):
+    """benchmarkle's Test-ScenarioSetting rules for one merged Proxmox VE scenario."""
+    found, where, p = nutanix_shape_problems(sc, "proxmox"), f"scenario {sc.get('name')}", sc.get("proxmox") or {}
+    m = NUTANIX_SIZE_RE.match(str(sc.get("vm_size") or ""))
+    if m:
+        vcpus, memory = int(m.group(1)), int(m.group(2))
+        balloon = p.get("balloon_min_gb")
+        if isinstance(balloon, int) and balloon >= memory:
+            found.append(f"{where}: proxmox.balloon_min_gb {balloon} must be below the {memory} GB memory of vm_size {sc['vm_size']}")
+        limit = p.get("cpu_limit", 0)
+        if isinstance(limit, (int, float)) and limit > vcpus:
+            found.append(f"{where}: proxmox.cpu_limit {limit} is above the {vcpus} vCPUs of vm_size {sc['vm_size']}")
+    return found
+
+
 def blocking_problems(cfg, schema):
     """What stops a research from being submitted: the cloud's schema, then the rules across merged settings."""
     if not isinstance(cfg, dict):
         return ["the research must be a JSON object"]
     problems = schema_errors(schema, cfg) if schema else []
     cloud = cloud_of(cfg)
-    if cloud not in CLOUDS:
-        problems.append(f"research.cloud must be aws or gcp, or left out for Azure (not {cloud})")
+    if cloud not in RESEARCH_CLOUDS:
+        problems.append(f"research.cloud must be aws, gcp, nutanix, vsphere or proxmox, or left out for Azure (not {cloud})")
     scenarios = effective_scenarios(cfg) if isinstance(cfg.get("scenarios"), list) else []
     names = [sc.get("name") for sc in scenarios]
     if len(names) != len(set(names)):
@@ -2190,6 +3121,15 @@ def blocking_problems(cfg, schema):
             continue
         if cloud == "gcp":
             problems += gcp_disk_problems(sc)
+            continue
+        if cloud == "nutanix":
+            problems += nutanix_shape_problems(sc)
+            continue
+        if cloud == "vsphere":
+            problems += vsphere_problems(sc)
+            continue
+        if cloud == "proxmox":
+            problems += proxmox_problems(sc)
             continue
         if sc.get("os_disk_placement", "None") != "None" and (sc.get("os_disk_type") != "Standard_LRS" or sc.get("os_disk_caching") != "ReadOnly"):
             problems.append(f"scenario {sc.get('name')}: an ephemeral OS disk needs os_disk_type Standard_LRS and os_disk_caching ReadOnly")
@@ -2754,6 +3694,293 @@ def gcp_check(cfg):
             "sizes": {f"{k[0]}|{k[1]}": v for k, v in sizes.items()}}
 
 
+def nutanix_check(cfg, username, password):
+    """Read-only Prism Central checks for the builder, with the Prism Central the appliance set Nutanix up with (the
+    check account typed in, else the saved one; a typed one that works is saved): the
+    cluster and the environment's subnet exist, the largest scenario's memory fits the cluster (AHV doesn't overcommit
+    memory) and its vCPUs the host threads, the disks fit the storage container, and every image exists in Prism or can
+    be built (the environment has its ISO, and an ISO on this appliance is still at that link)."""
+    s = settings()
+    saved = nutanix_saved(s)
+    if not saved["endpoint"] or not saved["username"]:
+        raise Fail("Set up Nutanix CE first (On-Prem Providers > Nutanix CE): the check uses its Prism Central.")
+    creds = read_env(CREDENTIALS_FILE)
+    stored_user, stored = creds.get(PRISM_CHECK_USER_KEY, ""), creds.get(PRISM_CHECK_PASSWORD_KEY, "")
+    typed = bool(password)
+    if not typed and not stored:
+        raise Fail("Enter a Prism Central account for the check once (a read-only Prism Viewer account is enough): "
+                   "the appliance keeps it, root-only, for later checks.")
+    conn = prism_conn({"endpoint": saved["endpoint"], "port": saved["port"],
+                       "username": (username or saved["username"]) if typed else stored_user,
+                       "password": password if typed else stored, "insecure": saved["insecure"]})
+    try:
+        prism(conn, "GET", "/users/me")
+    except Fail as err:
+        if not typed and "refused the login" in str(err):
+            raise Fail(f"Prism Central refused the saved check account {stored_user} (password changed?): enter the "
+                       "account again, and it is saved again.")
+        raise
+    if typed:
+        upsert_env(CREDENTIALS_FILE, {PRISM_CHECK_USER_KEY: conn["username"], PRISM_CHECK_PASSWORD_KEY: password})
+    results = []
+
+    def add(level, text):
+        results.append({"level": level, "text": text})
+
+    values = missing_or_all(s).get("values") or {}
+    env_cluster = values.get("NUTANIX_CLUSTER") or saved["cluster"]
+    subnet = values.get("NUTANIX_SUBNET") or saved["subnet"]
+    container = values.get("NUTANIX_STORAGE_CONTAINER") or saved["storage_container"]
+    clusters, pcs = prism_clusters(conn)
+    version = pcs[0]["version"] if pcs else ""
+    if pc_version_note(version) != "ok":
+        add("warn", f"Prism Central {version or '(version unknown)'}: benchmarkle's Terraform provider and Packer plugin are pinned to {PC_PROVEN} (v3 API)")
+    try:
+        prism_capacity(conn, clusters)
+    except Fail as err:
+        add("warn", f"Prism Central didn't give the cluster capacity ({err}): memory and vCPUs not checked")
+    by_name = {c["name"]: c for c in clusters}
+    subnets = prism_subnets(conn, clusters)
+    try:
+        containers = prism_containers(conn)
+    except Fail:
+        containers = []
+
+    gib = 2 ** 30
+    shapes = []  # (scenario, cluster name, vCPUs, memory GB)
+    for sc in effective_scenarios(cfg):
+        m = NUTANIX_SIZE_RE.match(str(sc.get("vm_size") or ""))
+        if m:
+            shapes.append((sc, sc.get("location") or env_cluster, int(m.group(1)), int(m.group(2))))
+    for name in sorted({cl or "" for _, cl, _, _ in shapes}):
+        on = [x for x in shapes if (x[1] or "") == name]
+        if not name:
+            add("fail", f"{', '.join(x[0]['name'] for x in on)}: no cluster: set location, or NUTANIX_CLUSTER in your environment")
+            continue
+        c = by_name.get(name)
+        if not c:
+            add("fail", f"Cluster {name} isn't registered to Prism Central {conn['host']} (it has {', '.join(sorted(by_name)) or 'none'}): "
+                        "terraform plan fails")
+            continue
+        add("ok", f"Cluster {name} is registered to Prism Central")
+        if subnet:
+            found = [x for x in subnets if x["name"] == subnet and x["cluster_uuid"] == c["uuid"]]
+            if not found:
+                add("fail", f"The environment's subnet {subnet} isn't on cluster {name}: the VMs get no network (terraform plan fails)")
+            elif found[0]["ambiguous"]:
+                add("fail", f"Subnet {subnet} is on cluster {name} more than once: Terraform can't tell which to use")
+            else:
+                add("ok", f"Subnet {subnet} is on cluster {name}")
+        need_mem = max(x[0]["vm_count"] * x[3] for x in on)
+        worst = max(on, key=lambda x: x[0]["vm_count"] * x[3])[0]["name"]
+        free = c.get("free_memory_bytes")
+        if free is not None:
+            free_gb = free / gib
+            if need_mem > free_gb:
+                add("fail", f"{worst} needs {need_mem} GB memory at once on {name}, which has {free_gb:.0f} GB free: the VMs fail to "
+                            "power on (AHV doesn't overcommit memory). Fewer VMs or less memory")
+            elif need_mem > 0.8 * free_gb:
+                add("warn", f"{worst} needs {need_mem} GB of the {free_gb:.0f} GB free on {name}: other VMs starting meanwhile can stop it")
+            else:
+                add("ok", f"Memory: the largest scenario needs {need_mem} GB, {name} has {free_gb:.0f} GB free")
+        threads = c.get("threads")
+        need_cpu = max(x[0]["vm_count"] * x[2] for x in on)
+        if threads:
+            if need_cpu > threads:
+                add("warn", f"Up to {need_cpu} vCPUs at once on {threads} host threads of {name}: AHV overcommits, so the VMs "
+                            "measure the contention (a vCPU scaling research mostly measures the node)")
+            else:
+                add("ok", f"vCPUs: the largest scenario runs {need_cpu} vCPUs on {threads} host threads")
+        if container:
+            box = next((x for x in containers if x["name"] == container and x["cluster_uuid"] == c["uuid"]), None)
+            disk = max(x[0]["vm_count"] * int(x[0].get("os_disk_size_gb") or 0) for x in on)
+            if not box:
+                add("fail", f"The environment's storage container {container} isn't on cluster {name}")
+            elif box["free_bytes"] is not None and disk > box["free_bytes"] / gib:
+                add("warn", f"Disks of the largest scenario: {disk} GB, container {container} has {box['free_bytes'] / gib:.0f} GB free. "
+                            "Clones are thin, but Windows Update and OBUX fill them")
+
+    images = {str(dig(e, "spec.name", "status.name") or ""): e for e in prism_list(conn, "image")
+              if dig(e, "spec.resources.image_type", "status.resources.image_type") == "DISK_IMAGE"}
+    isos = appliance_isos()
+
+    def iso_link(var, slot, what):
+        """The environment's ISO link for a build: set, and when it is this appliance's ISO, still the current one."""
+        link = values.get(var)
+        if not link:
+            add("fail", f"{what}: {var} isn't set in your environment, so it can't be built. Get the ISO under On-Prem "
+                        "Providers > Installation ISOs, then run the Nutanix CE setup again")
+            return
+        here = isos.get(slot) or {}
+        if link.endswith(f"/{slot}.iso") and ":8090/" in link:
+            if not here.get("present"):
+                add("fail", f"{what}: {var} points at this appliance, which has no {slot}.iso any more (On-Prem Providers > Installation ISOs)")
+            elif here.get("url") and link.rsplit("/", 2)[-2] != here["url"].rsplit("/", 2)[-2]:
+                add("fail", f"{what}: {var} points at an older version of this appliance's {slot}.iso, which answers 404 now. "
+                            "Run the Nutanix CE setup again to update the link")
+
+    builds = False
+    for sku in sorted({str(sc.get("image_sku") or "") for sc, _, _, _ in shapes} - {""}):
+        prefix = next((p for p in NUTANIX_OS if sku == p or sku.startswith(p + "-")), None)
+        if not prefix:
+            continue  # the schema reports it
+        slot, var, min_disk = NUTANIX_OS[prefix]
+        image = images.get(sku)
+        if image:
+            size = to_int(dig(image, "status.resources.size_bytes", "spec.resources.size_bytes"))
+            smallest = min(int(sc.get("os_disk_size_gb") or 0) for sc, _, _, _ in shapes if sc.get("image_sku") == sku)
+            if size and smallest * gib < size:
+                add("fail", f"Image {sku} has a {-(-size // gib)} GB disk: an OS disk of {smallest} GB is smaller (terraform apply fails)")
+            else:
+                add("ok", f"Image {sku} is in Prism: used as it is")
+            continue
+        builds = True
+        add("info", f"Image {sku} isn't in Prism yet: the Research workflow builds it first (1-3 hours, up to 6), on your runner. "
+                    "Build it ahead with Actions > Image to keep it out of the research")
+        iso_link(var, slot, f"Image {sku}")
+    if builds:
+        iso_link("NUTANIX_VIRTIO_ISO", "nutanix_virtio", "The VirtIO drivers for the image build")
+    return {"ok": True, "cloud": "nutanix", "account": f"Prism Central {conn['host']}", "results": results, "sizes": {}}
+
+
+def vsphere_check(cfg, username, password):
+    """The Research Builder's vSphere check: benchmarkle's own scripts/vsphere/Test-Environment.ps1 -Json -Config, in
+    the runner image, with the environment's VSPHERE_* values and the check account (typed in, else the saved one; a
+    typed one that logs in is saved). The setup account's privileges, the image admin and the runner's tools are the
+    setup's business, so those checks are left out: the rest (hosts, datastores, port group, clone, templates, capacity,
+    storage, ISOs) is about the research."""
+    s = settings()
+    saved = vsphere_saved(s)
+    if not saved["server"]:
+        raise Fail("Set up VMware vSphere first (On-Prem Providers > VMware vSphere): the check uses its vCenter.")
+    creds = read_env(CREDENTIALS_FILE)
+    stored_user, stored = creds.get(VSPHERE_CHECK_USER_KEY, ""), creds.get(VSPHERE_CHECK_PASSWORD_KEY, "")
+    typed = bool(password)
+    if not typed and not stored:
+        raise Fail("Enter a vCenter account for the check once (a read-only account is enough): the appliance keeps it, "
+                   "root-only, for later checks.")
+    user = (username or saved["username"]) if typed else stored_user
+    values = missing_or_all(s).get("values") or {}
+    env = {"PATH": "/usr/bin:/bin", "VSPHERE_PASSWORD": password if typed else stored, "VSPHERE_USER": user,
+           "IMAGE_ADMIN_USERNAME": read_env(APPLIANCE_LOGIN_FILE).get("APPLIANCE_LOGIN_USER", ""), "TF_STATE_DIR": TF_STATE_DIR}
+    for var, key in (("VSPHERE_SERVER", "server"), ("VSPHERE_DATACENTER", "datacenter"), ("VSPHERE_HOST", "host"),
+                     ("VSPHERE_DATASTORE", "datastore"), ("VSPHERE_NETWORK", "network"), ("VSPHERE_FOLDER", "folder")):
+        env[var] = values.get(var) or saved[key]
+    env["VSPHERE_INSECURE"] = values.get("VSPHERE_INSECURE") or ("true" if saved["insecure"] else "false")
+    for var in ("VSPHERE_ISO_WS2022", "VSPHERE_ISO_WS2025", "VSPHERE_ISO_WIN11"):
+        env[var] = values.get(var, "")
+    need_tools("docker")
+    clone = fresh_clone(s, "vsphere")
+    if not os.path.exists(os.path.join(clone, "scripts", "vsphere", "Test-Environment.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/vsphere/Test-Environment.ps1 yet.")
+    import tempfile
+    work = tempfile.mkdtemp(prefix="vsphere-check-", dir=STATE_DIR)
+    try:
+        cfg_file = os.path.join(work, "research.json")
+        with open(cfg_file, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        os.chmod(work, 0o755)
+        os.chmod(cfg_file, 0o644)
+        args = ["docker", "run", "--rm", "--user", "1001", "-v", f"{clone}:/src:ro", "-v", f"{work}:/research:ro", "-w", "/src"]
+        for name in env:
+            if name != "PATH":
+                args += ["-e", name]
+        args += [RUNNER_IMAGE, "pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/vsphere/Test-Environment.ps1",
+                 "-Json", "-Config", "/research/research.json", "-SkipRunnerChecks", "-KnownSecret", "IMAGE_ADMIN_PASSWORD"]
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, env=env, timeout=240)
+        except subprocess.TimeoutExpired:
+            raise Fail("The vSphere check took more than 4 minutes: try again, or check that vCenter answers.")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    out = r.stdout.strip()
+    try:
+        parsed = json.loads(out[out.find("["):] if out.find("[") >= 0 and (out.find("{") < 0 or out.find("[") < out.find("{")) else out[out.find("{"):])
+    except ValueError:
+        raise Fail(f"The vSphere check didn't answer in JSON: {(r.stderr or out).strip()[-300:]}")
+    checks = parsed.get("checks") if isinstance(parsed, dict) else parsed
+    if not isinstance(checks, list):
+        raise Fail("The vSphere check answered without a list of checks.")
+    skip = re.compile(r"^(privileges|admin-username|admin-password|state-dir|tools?(-.*)?|tool-.*|github)$")
+    results = []
+    for c in checks:
+        cid, status = str(c.get("id", "")), str(c.get("status", ""))
+        if skip.match(cid) or status not in ("ok", "warn", "fail"):
+            continue
+        text = f"{c.get('title') or cid}: {c.get('detail') or status}"
+        if status != "ok" and c.get("fix"):
+            text += f" ({c['fix']})"
+        results.append({"level": status, "text": text, "id": cid})
+    login = next((c for c in checks if c.get("id") == "login"), {})
+    if typed and login.get("status") == "ok":
+        upsert_env(CREDENTIALS_FILE, {VSPHERE_CHECK_USER_KEY: user, VSPHERE_CHECK_PASSWORD_KEY: password})
+    elif not typed and login.get("status") == "fail":
+        raise Fail(f"vCenter refused the saved check account {stored_user} (password changed?): enter the account again, "
+                   "and it is saved again.")
+    return {"ok": True, "cloud": "vsphere", "account": f"vCenter {env['VSPHERE_SERVER']} as {user}", "results": results, "sizes": {}}
+
+
+def proxmox_check(cfg):
+    """The Research Builder's Proxmox VE check: benchmarkle's scripts/proxmox/Test-Environment.ps1 -Json -Config in the
+    runner image, with the environment's PROXMOX_* values and the appliance's read-only token. The setup token's
+    privileges, the image admin and the runner's tools are the setup's business and left out."""
+    s = settings()
+    saved = proxmox_saved(s)
+    creds = read_env(CREDENTIALS_FILE)
+    token_id, secret = creds.get(PROXMOX_CHECK_TOKEN_ID_KEY, ""), creds.get(PROXMOX_CHECK_TOKEN_KEY, "")
+    if not saved["endpoint"] or not secret:
+        raise Fail("Set up Proxmox VE first (On-Prem Providers > Proxmox VE): the check uses the read-only token it makes.")
+    values = missing_or_all(s).get("values") or {}
+    env = {"PATH": "/usr/bin:/bin", "PROXMOX_API_TOKEN_ID": token_id, "PROXMOX_API_TOKEN": secret, "TF_STATE_DIR": TF_STATE_DIR,
+           "IMAGE_ADMIN_USERNAME": read_env(APPLIANCE_LOGIN_FILE).get("APPLIANCE_LOGIN_USER", "")}
+    for var, key in (("PROXMOX_ENDPOINT", "endpoint"), ("PROXMOX_NODE", "node"), ("PROXMOX_STORAGE", "storage"),
+                     ("PROXMOX_ISO_STORAGE", "iso_storage"), ("PROXMOX_BRIDGE", "bridge"), ("PROXMOX_VLAN", "vlan")):
+        env[var] = values.get(var) or saved[key]
+    env["PROXMOX_INSECURE"] = values.get("PROXMOX_INSECURE") or ("true" if saved["insecure"] else "false")
+    for var in ("PROXMOX_ISO_WS2022", "PROXMOX_ISO_WS2025", "PROXMOX_ISO_WIN11", "PROXMOX_VIRTIO_ISO"):
+        env[var] = values.get(var, "")
+    need_tools("docker")
+    clone = fresh_clone(s, "proxmox")
+    if not os.path.exists(os.path.join(clone, "scripts", "proxmox", "Test-Environment.ps1")):
+        raise Fail(f"benchmarkle {s['BENCHMARKLE_REF']} has no scripts/proxmox/Test-Environment.ps1 yet.")
+    import tempfile
+    work = tempfile.mkdtemp(prefix="proxmox-check-", dir=STATE_DIR)
+    try:
+        with open(os.path.join(work, "research.json"), "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        os.chmod(work, 0o755)
+        os.chmod(os.path.join(work, "research.json"), 0o644)
+        args = ["docker", "run", "--rm", "--user", "1001", "-v", f"{clone}:/src:ro", "-v", f"{work}:/research:ro",
+                "-v", f"{TF_STATE_DIR}:{TF_STATE_DIR}", "-w", "/src"]
+        for name in env:
+            if name != "PATH":
+                args += ["-e", name]
+        args += [RUNNER_IMAGE, "pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/proxmox/Test-Environment.ps1",
+                 "-Json", "-Config", "/research/research.json", "-KnownSecret", "IMAGE_ADMIN_PASSWORD"]
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, env=env, timeout=240)
+        except subprocess.TimeoutExpired:
+            raise Fail("The Proxmox VE check took more than 4 minutes: try again, or check that the nodes answer.")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    out = r.stdout.strip()
+    try:
+        checks = json.loads(out[out.find("["):])
+    except ValueError:
+        raise Fail(f"The Proxmox VE check didn't answer in JSON: {(r.stderr or out).strip()[-300:]}")
+    skip = re.compile(r"^(privileges|admin-username|admin-password|state-dir|tools?(-.*)?|tool-.*|github)$")
+    results = []
+    for c in checks if isinstance(checks, list) else []:
+        cid, status = str(c.get("id", "")), str(c.get("status", ""))
+        if skip.match(cid) or status not in ("ok", "warn", "fail"):
+            continue
+        text = f"{c.get('title') or cid}: {c.get('detail') or status}"
+        if status != "ok" and c.get("fix"):
+            text += f" ({c['fix']})"
+        results.append({"level": status, "text": text, "id": cid})
+    return {"ok": True, "cloud": "proxmox", "account": f"Proxmox VE {env['PROXMOX_ENDPOINT']} as {token_id}", "results": results, "sizes": {}}
+
+
 def cmd_cloud_check(data):
     """Read-only checks of a research in its own cloud (research.cloud)."""
     cfg = data.get("file")
@@ -2767,7 +3994,16 @@ def cmd_cloud_check(data):
     if cloud == "gcp":
         need_available(settings(), "gcp")
         return gcp_check(cfg)
-    raise Fail(f"research.cloud '{cloud}' isn't a cloud the appliance can check (azure, aws or gcp).")
+    if cloud == "nutanix":
+        need_available(settings(), "nutanix")
+        return nutanix_check(cfg, str(data.get("username") or "").strip(), str(data.get("password") or ""))
+    if cloud == "vsphere":
+        need_available(settings(), "vsphere")
+        return vsphere_check(cfg, str(data.get("username") or "").strip(), str(data.get("password") or ""))
+    if cloud == "proxmox":
+        need_available(settings(), "proxmox")
+        return proxmox_check(cfg)
+    raise Fail(f"research.cloud '{cloud}' isn't a platform the appliance can check (azure, aws, gcp, nutanix, vsphere or proxmox).")
 
 
 def cmd_submit_research(data):
@@ -2779,7 +4015,7 @@ def cmd_submit_research(data):
     if not isinstance(cfg, dict) or mode not in ("new", "edit", "update"):
         raise Fail("Nothing to submit.")
     cloud = cloud_of(cfg)
-    schema, schema_error = read_schema(s, token, cloud if cloud in CLOUDS else "azure")
+    schema, schema_error = read_schema(s, token, cloud if cloud in RESEARCH_CLOUDS else "azure")
     if schema_error:
         raise Fail(schema_error)
     problems = blocking_problems(cfg, schema)
@@ -2902,9 +4138,13 @@ COMMANDS = {
     "aws-login": cmd_aws_login, "aws-login-code": cmd_aws_login_code, "aws-cancel": cmd_aws_cancel,
     "aws-regions": cmd_aws_regions, "aws-setup": cmd_aws_setup,
     "gcp-login": cmd_gcp_login, "gcp-login-code": cmd_gcp_login_code, "gcp-cancel": cmd_gcp_cancel,
+    "cloud-signout": cmd_cloud_signout,
     "gcp-regions": cmd_gcp_regions, "gcp-billing": cmd_gcp_billing, "gcp-setup": cmd_gcp_setup,
     "nutanix-discover": cmd_nutanix_discover, "nutanix-setup": cmd_nutanix_setup, "nutanix-remove": cmd_nutanix_remove,
+    "vsphere-discover": cmd_vsphere_discover, "vsphere-setup": cmd_vsphere_setup, "vsphere-remove": cmd_vsphere_remove,
+    "proxmox-discover": cmd_proxmox_discover, "proxmox-setup": cmd_proxmox_setup, "proxmox-remove": cmd_proxmox_remove,
     "runner-setup": cmd_runner_setup, "runner-remove": cmd_runner_remove,
+    "onprem-keep-shared": cmd_onprem_keep_shared,
 }
 
 

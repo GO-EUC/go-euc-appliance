@@ -129,7 +129,10 @@ In Grafana, open *Dashboards*. Seven GO-EUC dashboards are preloaded. What they 
 
 | Dashboards | Data they need |
 |---|---|
-| Windows Performance Realtime, Windows Process Realtime, Troubleshooting | Telegraf data from the Windows machines (`Performance` bucket). They work as soon as data arrives. |
+| Windows Performance Realtime, Windows Process Realtime | Telegraf data from the Windows machines (`Performance` bucket). They work as soon as data arrives. |
+| Hypervisor Performance Realtime | A hypervisor collector (vSphere, Nutanix or Proxmox VE, on its On-Prem Providers card). Hosts from every platform side by side, from the common `hypervisor_host` measurement. *Analyzing* and *Comparing New* have a *Hypervisor* row with the same metrics per test run (pick the hosts with *Hypervisor host*). |
+
+**Picking hosts.** The pickers of *Analyzing* and *Comparing New* run in this order: which test (*Tests*, *Runs*), where it ran (*Platform*, *Hypervisor host*, *Windows machine*), what to plot (*Measurement*, *Field*, *Instance*), and *Interval*. The *Measurement* / *Field* panels use the host picker that fits the measurement: `hypervisor_host`, `vsphere_*`, `nutanix_host` and `proxmox*` follow *Hypervisor host* (each selected host is its own line, e.g. `run 01 · esx01`; for `proxmox_resource` only the node's own row), everything else follows *Windows machine*. To compare hypervisors, pick `hypervisor_host`: it has the same fields and units on vSphere, Nutanix and Proxmox VE; the others are one platform's own detail.
 | Windows Process Analysis, Windows Process Test Runs | Telegraf data plus test-run records in the `Tests` bucket, written by the GO-EUC test tooling. |
 | Analyzing, Comparing New | Telegraf data, test runs in `Tests`, and OBUX benchmark results in an **`OBUX`** bucket. |
 
@@ -144,7 +147,10 @@ sudo go-euc-console-wizard.sh
 The wizard keeps extra settings in `config.env`. The same works for the other overrides in `appliance/firstboot/config.env.example`, or put them in the [cloud-init data](../README.md#unattended-deployment-cloud-init).
 
 **Collect hypervisor metrics (optional)**
-Under **Infrastructure collectors** on the landing page, fill in the card for VMware vSphere, Nutanix Prism Element or Proxmox VE and click *Save and Start*. See [Infrastructure collectors](../README.md#infrastructure-collectors-vsphere-nutanix-proxmox-ve).
+Under **On-Prem Providers** on the landing page, each hypervisor card has a **Monitoring** part: setting up Nutanix CE or VMware vSphere for research starts it, or open *Monitoring settings*, fill them in and click *Save and Start* (also for Proxmox VE). See [Infrastructure collectors](../README.md#infrastructure-collectors-vsphere-nutanix-proxmox-ve).
+
+**Internal networks (optional)**
+*Setup → Internal networks* shows the appliance's own network and lets you trust more private networks (a management LAN, your VPN). Trusted networks can read `/config.txt` without a login and keep the appliance login when Google sign-in is on.
 
 **Trusted certificate and access from the internet (optional)**
 If the appliance has a public DNS name and port 80 is reachable from the internet, use **Setup → 3 Certificates** on the landing page. Renewals are automatic. [External access](external-access.md) explains the DNS record and port forwarding: straight to the appliance, through a reverse proxy you already run, or on the alternative ports.

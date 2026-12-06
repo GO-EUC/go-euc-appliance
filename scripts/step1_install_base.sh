@@ -359,7 +359,8 @@ ensure_grafana_datasource_via_api() {
   "jsonData": {
     "version": "Flux",
     "organization": "${INFLUX_ADMIN_ORG}",
-    "defaultBucket": "${INFLUX_INIT_BUCKET}"
+    "defaultBucket": "${INFLUX_INIT_BUCKET}",
+    "timeout": 180
   },
   "secureJsonData": {
     "token": "${INFLUX_ADMIN_TOKEN}"
@@ -558,6 +559,9 @@ datasources:
       version: Flux
       organization: "${INFLUX_ADMIN_ORG}"
       defaultBucket: "${INFLUX_INIT_BUCKET}"
+      # Seconds. The OBUX score panels take over a minute for a 10-run test (Grafana's
+      # default of 30 s fails them with 504 "Client.Timeout exceeded").
+      timeout: 180
     secureJsonData:
       token: "${INFLUX_ADMIN_TOKEN}"
 YAML
@@ -618,6 +622,10 @@ services:
       - ./grafana/data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning
       - ./grafana/dashboards:/var/lib/grafana/dashboards
+    env_file:
+      # Google sign-in's single sign-on for Grafana (written by go-euc-sso.py; absent until it is set up)
+      - path: ./grafana/sso.env
+        required: false
     environment:
       GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER}"
       GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD}"

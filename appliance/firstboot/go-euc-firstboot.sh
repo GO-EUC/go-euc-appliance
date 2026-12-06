@@ -225,6 +225,8 @@ write_web_auth() {
   printf '%s:%s\n' "${APPLIANCE_LOGIN_USER_RESOLVED}" "${hash}" > "${NGINX_HTPASSWD_FILE}"
   # nginx workers (non-root inside the container) must be able to read the hash file.
   chmod 644 "${NGINX_HTPASSWD_FILE}"
+  # Google sign-in's nginx includes (sso-http.conf, sso-server.conf): default.conf needs them; "off" until set up.
+  /usr/local/bin/go-euc-sso.py render >/dev/null || echo "[firstboot] WARN: go-euc-sso.py render failed" >&2
 }
 
 add_login_user_to_docker_group() {
@@ -877,6 +879,8 @@ EOF
 # by go-euc-set-ports (landing page: Setup > 2 Web ports).
 # InfluxDB UI and API on InfluxDB's usual port, over TLS. Its web UI only works at the root
 # of a host:port (it loads /<hash>.js and calls /api/v2), so it cannot live under /influx/.
+include /etc/nginx/auth/sso-http.conf;
+
 server {
   listen 8086 ssl;
   listen [::]:8086 ssl;
@@ -932,8 +936,18 @@ server {
     default_type "text/plain";
   }
 
+  include /etc/nginx/auth/sso-server.conf;
+
   location /grafana/ {
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
+    auth_request_set $goeuc_user $upstream_http_x_auth_request_email;
+    proxy_set_header X-WEBAUTH-USER $goeuc_user;
+    proxy_set_header X-WEBAUTH-ROLE Admin;
     proxy_pass http://grafana:3000/grafana/;
+    # Long dashboard queries (OBUX scores: over a minute): past the 60 s default, and past
+    # Grafana's own 180 s data source timeout so its error shows instead of a bare 504.
+    proxy_read_timeout 300s;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -971,6 +985,8 @@ server {
   # Portainer's --base-url only changes the links it generates; it still serves from its root,
   # so the /portainer prefix is stripped here. WebSocket headers are needed for container consoles.
   location /portainer/ {
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
     proxy_pass https://portainer:9443/;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
@@ -987,6 +1003,8 @@ server {
   }
 
   location /goeucweb/ {
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
     proxy_pass http://goeucweb:80/;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -996,8 +1014,10 @@ server {
 
   # ISO uploads (On-Prem Providers > Installation ISOs): the page sends 16 MB chunks, the rest of /api/ keeps 1 MB.
   location = /api/iso/upload {
-    auth_basic "GO-EUC Appliance";
+    auth_basic $goeuc_basic;
     auth_basic_user_file /etc/nginx/auth/htpasswd;
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
     client_max_body_size 20m;
     proxy_pass http://unix:/run/go-euc/api.sock:/api/iso/upload;
     proxy_set_header Host $host;
@@ -1007,8 +1027,10 @@ server {
   }
 
   location /api/ {
-    auth_basic "GO-EUC Appliance";
+    auth_basic $goeuc_basic;
     auth_basic_user_file /etc/nginx/auth/htpasswd;
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
     # Full appliance updates can run for a long time; don't cut the browser off at 60s.
     proxy_read_timeout 7200s;
     proxy_send_timeout 7200s;
@@ -1037,6 +1059,10 @@ server {
   # if it is missing, the glob matches nothing and everyone is denied.
   location = /config.txt {
     auth_basic off;
+    # A reverse proxy's requests come from its own (often local) address: anything that passed through one
+    # (it adds X-Forwarded-For or Forwarded) is refused, so the file never reaches the internet that way.
+    if ($http_x_forwarded_for) { return 403; }
+    if ($http_forwarded) { return 403; }
     include /etc/nginx/auth/local-subnets*.conf;
     deny all;
     root /usr/share/nginx/html;
@@ -1044,8 +1070,10 @@ server {
   }
 
   location / {
-    auth_basic "GO-EUC Appliance";
+    auth_basic $goeuc_basic;
     auth_basic_user_file /etc/nginx/auth/htpasswd;
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
     root /usr/share/nginx/html;
     index index.html;
     try_files $uri $uri/ =404;
@@ -1111,10 +1139,17 @@ EOF
     section > h2 { position: relative; display: inline-block; padding-left: 8px; margin: 0 0 24px; font-size: 24px; line-height: 1; font-weight: 900; letter-spacing: -0.5px; color: #fff; z-index: 0; }
     section > h2::after { content: ""; position: absolute; left: 0; top: 50%; z-index: -1; transform: translateY(-50%); width: 106px; height: 38px;
                           border-radius: 4px 0 0 4px; background: linear-gradient(90deg, #b8ec4e -5.19%, rgba(15,14,21,0) 100%); }
-    section > p.lead { color: var(--muted); margin: -8px 0 20px; max-width: 900px; }
+    section > p.lead { color: var(--muted); margin: -8px 0 20px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 24px; }
-    .grid.wide { grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); }
+    /* Every group of cards uses the same grid: the same width and number of cards per row in every section (three on a
+       wide screen, two next to the Activity panel on a laptop); cards in a row are as tall as the tallest. */
+    .grid.wide { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); align-items: stretch; }
+    .grid.wide > .card.span { grid-column: 1 / -1; }
     .card { background: var(--panel); border-radius: 16px; padding: 24px; box-shadow: 0 5px 10px 0 rgba(0,0,0,.5); }
+    .update-banner { background: var(--panel); border-left: 4px solid var(--danger); border-radius: 12px; padding: 16px 20px; margin: 0 0 28px; box-shadow: 0 5px 10px 0 rgba(0,0,0,.5); }
+    .update-banner p { margin: 0 0 10px; color: #fff; }
+    .monitor { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 4px; }
+    .monitor details > summary { cursor: pointer; color: var(--muted); font-size: 14px; margin: 8px 0; }
     .card h3 { margin: 0 0 8px; font-size: 20px; line-height: 1.2; font-weight: 900; letter-spacing: -0.5px; color: #fff; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
     .card p { margin: .35rem 0; color: #ddd; }
     a.tile { display: block; color: inherit; border: 2px solid transparent; transition: transform .2s ease, border-color .2s ease; }
@@ -1157,7 +1192,7 @@ EOF
     .step__no { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; flex: none;
                 background: var(--accent); color: var(--bg-deep); font-size: 15px; font-weight: 900; letter-spacing: 0; }
     .card h4 { margin: 22px 0 6px; font-size: 16px; line-height: 1.2; font-weight: 900; color: #fff; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-    .clouds { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-top: 16px; align-items: start; }
+    .clouds { margin-top: 16px; }
     .panel { background: var(--bg-deep); border-radius: 12px; padding: 20px; min-width: 0; }
     .panel h4 { margin-top: 0; }
     .panel input[type=text], .panel select { background: var(--panel); }
@@ -1229,7 +1264,7 @@ EOF
     .iso-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px; }
     .iso-foot .hint { flex: 1; margin: 0; }
     .runner-box { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 2px; }
-    /* Wizard pop-up (Nutanix CE) */
+    /* Wizard pop-ups (Nutanix CE, VMware vSphere, Google sign-in) */
     dialog.wizard { width: min(780px, 94vw); max-height: 90vh; padding: 0; border: none; border-radius: 16px; background: var(--panel);
                     color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.6); flex-direction: column; }
     dialog.wizard[open] { display: flex; }
@@ -1319,7 +1354,6 @@ EOF
         <a href="#clouds">Cloud Providers</a>
         <a href="#onprem">On-Prem Providers</a>
         <a href="#testing">Testing</a>
-        <a href="#collectors">Collectors</a>
         <a href="#telegraf">Telegraf</a>
         <a href="#maintenance">Maintenance</a>
         <a href="#activity">Activity</a>
@@ -1333,6 +1367,14 @@ EOF
   </div>
   <main class="layout">
     <div class="content">
+    <div class="update-banner" id="updateBanner" hidden>
+      <p id="updateBannerText"></p>
+      <div class="iso__actions">
+        <button id="updateBannerBtn" class="primary" type="button" hidden>Update appliance</button>
+        <a id="updateBannerNotes" href="#" target="_blank" rel="noopener" hidden>What's new</a>
+        <a href="#maintenance">Maintenance</a>
+      </div>
+    </div>
     <section id="services">
       <h2>Services</h2>
       <div class="grid">
@@ -1402,9 +1444,20 @@ EOF
         <p class="hint">Renew now: force a renewal check for the configured Let's Encrypt certificate.</p>
         <button id="renewLeBtn" type="button">Renew Let's Encrypt Certificate</button>
       </div>
+      <div class="card step" id="subnetsCard">
+        <h3>Internal networks <span id="subnetsBadge" class="badge">checking...</span></h3>
+        <p>Networks the appliance trusts as internal. On them <code>/config.txt</code> (every appliance password) answers without a login, and, with Google sign-in on, the appliance login keeps working instead of Google. Requests through a reverse proxy never count as internal.</p>
+        <table class="kv" id="subnetsOwn"></table>
+        <form id="subnetsForm">
+          <label for="subnetsExtra">Trust another network</label>
+          <input id="subnetsExtra" name="extra" type="text" placeholder="10.20.0.0/24" autocomplete="off" spellcheck="false">
+          <p class="hint">For example a management LAN routed to the appliance, or your VPN (Tailscale: 100.64.0.0/10). Private ranges only; anyone on them can read every appliance password, so add only networks you trust.</p>
+          <button class="primary" type="submit">Add network</button>
+        </form>
+      </div>
       </div>
 
-      <h3 class="subhead">GitHub and Anthropic</h3>
+      <h3 class="subhead">GitHub, Anthropic and sign-in</h3>
       <div class="grid wide">
         <div class="card step" id="anthropicCard">
           <h3><span class="step__no">4</span> Anthropic API key <span id="anthropicBadge" class="badge">checking...</span></h3>
@@ -1425,6 +1478,19 @@ EOF
             <button class="primary" type="submit">Save token</button>
             <button id="githubClearBtn" type="button">Remove</button>
           </form>
+          <details>
+            <summary>Create the token</summary>
+            <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">New fine-grained token</a>: resource owner <strong>GO-EUC</strong>, repository access <strong>Only select repositories &rarr; benchmarkle</strong>, and these repository permissions:</p>
+            <table class="kv">
+              <tr><td>Actions</td><td>Read and write (start runs)</td></tr>
+              <tr><td>Administration</td><td>Read and write (create the environment; register the self-hosted runner)</td></tr>
+              <tr><td>Contents</td><td>Read and write (research files; the Research Builder's branches)</td></tr>
+              <tr><td>Environments</td><td>Read and write (environment secrets and variables)</td></tr>
+              <tr><td>Pull requests</td><td>Read and write (the Research Builder opens and updates pull requests)</td></tr>
+              <tr><td>Secrets / Variables</td><td>Read and write</td></tr>
+            </table>
+            <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
+          </details>
           <h4>Your environment</h4>
           <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1), a token for its Tests, Performance and OBUX buckets, and the Anthropic key (step 4). Run it again after changing the key or the public host name.</p>
           <form id="envForm">
@@ -1442,19 +1508,14 @@ EOF
             <button id="runnerSetupBtn" class="primary small" type="button">Start runner</button>
             <button id="runnerRemoveBtn" class="small" type="button" hidden>Remove runner</button>
           </div>
-          <details>
-            <summary>Create the token</summary>
-            <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">New fine-grained token</a>: resource owner <strong>GO-EUC</strong>, repository access <strong>Only select repositories &rarr; benchmarkle</strong>, and these repository permissions:</p>
-            <table class="kv">
-              <tr><td>Actions</td><td>Read and write (start runs)</td></tr>
-              <tr><td>Administration</td><td>Read and write (create the environment; register the self-hosted runner)</td></tr>
-              <tr><td>Contents</td><td>Read and write (research files; the Research Builder's branches)</td></tr>
-              <tr><td>Environments</td><td>Read and write (environment secrets and variables)</td></tr>
-              <tr><td>Pull requests</td><td>Read and write (the Research Builder opens and updates pull requests)</td></tr>
-              <tr><td>Secrets / Variables</td><td>Read and write</td></tr>
-            </table>
-            <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
-          </details>
+        </div>
+        <div class="card step" id="ssoCard">
+          <h3><span class="step__no">6</span> Google sign-in <span id="ssoBadge" class="badge">checking...</span></h3>
+          <p>Everything people open from outside your network (through your reverse proxy or port forwarding) asks for a Google sign-in by an address you allow, with Google's 2-step verification, instead of the appliance password: this page, the Research Builder, Grafana, Portainer and GO-EUC Web. Your local network keeps the appliance login, so a Google problem can't lock you out. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads.</p>
+          <p class="hint" id="ssoInfo"></p>
+          <button id="ssoSetupBtn" class="primary" type="button">Set up Google sign-in...</button>
+          <button id="ssoOffBtn" type="button" hidden>Switch off</button>
+          <button id="ssoForgetBtn" type="button" hidden>Remove</button>
         </div>
       </div>
 
@@ -1463,7 +1524,7 @@ EOF
     <section id="clouds">
       <h2>Cloud Providers</h2>
       <p class="lead">A research runs in one cloud: Azure, AWS EC2 (<code>"cloud": "aws"</code> in the research file) or Google Cloud (<code>"cloud": "gcp"</code>). Set up the ones you test in: each signs in here, runs benchmarkle's <code>Setup.ps1</code> and writes its own variables into your environment from <a href="#setup">Setup</a> step 5. Click a heading to fold a card.</p>
-      <div class="clouds">
+      <div class="grid wide clouds">
         <div class="card step" id="azureCard">
           <h3>Azure <span id="azureBadge" class="badge">checking...</span></h3>
           <p>Signs in to Azure here, then runs benchmarkle's <code>scripts/azure/Setup.ps1</code>: Terraform state storage, a managed identity that GitHub uses for your runs, its roles, and the Azure variables of your environment. Needs Owner (or User Access Administrator) on the subscription.</p>
@@ -1474,6 +1535,7 @@ EOF
             <input id="azTenant" type="text" placeholder="contoso.onmicrosoft.com">
             <button id="azLoginBtn" type="button">Sign in to Azure</button>
             <button id="azCancelBtn" type="button">Cancel</button>
+            <button id="azSignOutBtn" type="button" hidden title="Removes the appliance's sign-in. It is only needed for Setup.ps1 and the Research Builder's check, so signing out after setup keeps nothing on the appliance that could be used in this cloud.">Sign out</button>
           </div>
           <div id="azDevice" class="hint" hidden></div>
           <div id="azureSetup" hidden>
@@ -1496,6 +1558,7 @@ EOF
             <datalist id="awsRegionList"></datalist>
             <button id="awsLoginBtn" type="button">Sign in to AWS</button>
             <button id="awsCancelBtn" type="button">Cancel</button>
+            <button id="awsSignOutBtn" type="button" hidden title="Removes the appliance's sign-in. It is only needed for Setup.ps1 and the Research Builder's check, so signing out after setup keeps nothing on the appliance that could be used in this cloud.">Sign out</button>
           </div>
           <div id="awsCodeBox" hidden>
             <div class="hint" id="awsSignInLink"></div>
@@ -1523,6 +1586,7 @@ EOF
             <div id="gcpSignIn">
               <button id="gcpLoginBtn" type="button">Sign in to Google Cloud</button>
               <button id="gcpCancelBtn" type="button">Cancel</button>
+              <button id="gcpSignOutBtn" type="button" hidden title="Removes the appliance's sign-in. It is only needed for Setup.ps1 and the Research Builder's check, so signing out after setup keeps nothing on the appliance that could be used in this cloud.">Sign out</button>
             </div>
             <div id="gcpCodeBox" hidden>
               <div class="hint" id="gcpSignInLink"></div>
@@ -1566,8 +1630,9 @@ EOF
 
     <section id="onprem">
       <h2>On-Prem Providers</h2>
-      <p class="lead">A research can also run on your own hypervisor. On Nutanix CE (with Prism Central), <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> builds the Windows images itself, from installation ISOs and the Nutanix VirtIO drivers that Prism Central downloads from this appliance. Click a heading to fold a card.</p>
-      <div class="card step" id="isoCard">
+      <p class="lead">A research can also run on your own hypervisor: Nutanix CE (with Prism Central), VMware vSphere (with vCenter) or Proxmox VE. <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> builds the Windows images itself, from the installation ISOs on this appliance: Prism Central downloads them (with the Nutanix VirtIO drivers); on vSphere this appliance's runner uploads them to the datastore; Proxmox VE nodes download them. The jobs run on this appliance's self-hosted runner. Click a heading to fold a card.</p>
+      <div class="grid wide">
+      <div class="card step span" id="isoCard">
         <h3>Installation ISOs <span id="isoBadge" class="badge">checking...</span></h3>
         <p>Use English (en-US) Windows media. <strong>Download evaluation</strong> fetches Microsoft's evaluation ISO, which needs no product key, and <strong>Download from Nutanix</strong> the Nutanix VirtIO drivers; or paste a link to an ISO, or upload one from this computer. They are stored as <code>windows_server_2022.iso</code>, <code>windows_server_2025.iso</code>, <code>windows_11.iso</code> and <code>nutanix_virtio.iso</code>, and the appliance checks their sources for newer files.</p>
         <p class="hint">Served by the appliance's own ISO server at <a id="isoBase" href="#" target="_blank" rel="noopener">port 8090</a>: plain HTTP outside the web login (Prism Central can't log in), read-only, and only to local-network (private) addresses. Give Prism Central the versioned URL shown for each ISO: it changes with every update, so Prism downloads the new file instead of reusing the old one.</p>
@@ -1580,7 +1645,10 @@ EOF
         </div>
       </div>
 
+      </div>
+
       <h3 class="subhead">Hypervisor connections</h3>
+      <div class="grid wide">
       <div class="card step" id="nutanixCard">
         <h3>Nutanix CE <span id="ntxBadge" class="badge">checking...</span></h3>
         <p>Connects your Prism Central to your benchmarkle environment. The wizard reads the clusters, subnets, storage containers and ISOs from Prism Central for you to pick from; benchmarkle's <code>scripts/nutanix/Setup.ps1</code> then checks everything and writes the Nutanix settings (variables and secrets) into your environment. The jobs run on this appliance's self-hosted runner (<a href="#githubCard">Setup step 5</a>). Needs Prism Central (pc.2024.3 recommended) with the Community Edition cluster registered.</p>
@@ -1592,13 +1660,111 @@ EOF
           <button id="ntxWizardBtn" class="primary" type="button">Set up Nutanix CE</button>
           <button id="ntxRemoveBtn" type="button" hidden>Remove</button>
         </div>
-        <p class="hint">VMware vSphere follows later, the same way.</p>
+        <div class="collector monitor" data-collector="nutanix" data-label="Nutanix Prism Element">
+          <h4>Monitoring <span class="badge" data-role="badge">loading</span></h4>
+          <p class="hint">A Telegraf collector on this appliance writes the cluster's host metrics from <b>Prism Element</b> to the Performance bucket (Grafana's Nutanix dashboards). <em>Set up Nutanix CE</em> starts it with the setup account and the cluster's address from Prism Central; when Prism Element has other users, enter one here. Also works without benchmarkle.</p>
+          <p class="hint" data-role="status">Loading status...</p>
+          <details>
+            <summary>Monitoring settings</summary>
+            <form>
+              <label for="nutanixAddress">Prism Element address (cluster virtual IP)</label>
+              <input id="nutanixAddress" name="address" type="text" placeholder="ntnx-cluster.lab.local or 10.0.0.5:9440" required>
+              <label for="nutanixUsername">Prism Element username</label>
+              <input id="nutanixUsername" name="username" type="text" placeholder="monitoring" autocomplete="off" required>
+              <label for="nutanixPassword">Prism Element password</label>
+              <input id="nutanixPassword" name="password" type="password" autocomplete="new-password">
+              <label class="check"><input name="verify_tls" type="checkbox"> Verify the Prism Element TLS certificate</label>
+              <button class="primary" type="submit">Save and Start</button>
+              <button type="button" data-role="stop">Stop</button>
+              <div class="hint">Connects to <b>Prism Element</b> on the cluster (its virtual IP or name), <b>not Prism Central</b>: host metrics come from the Prism Element v2.0 API (<code>/api/nutanix/v2.0/hosts/</code>) every 5 s, one series per host. For several clusters, each needs its own Prism Element address. Port 9440 is used when none is given. A read-only Prism Element account (Viewer role) is enough.</div>
+            </form>
+          </details>
+
+        </div>
+      </div>
+      <div class="card step" id="vsphereCard">
+        <h3>VMware vSphere <span id="vsBadge" class="badge">checking...</span></h3>
+        <p>Connects your vCenter to your benchmarkle environment. The wizard reads the datacenters, ESXi hosts, datastores and port groups from vCenter for you to pick from; benchmarkle's <code>scripts/vsphere/Setup.ps1</code> then checks everything (including the account's privileges) and writes the vSphere settings (variables and secrets) into your environment. The jobs run on this appliance's self-hosted runner (<a href="#githubCard">Setup step 5</a>). Needs vCenter Server 7.0 Update 2 or newer.</p>
+        <p class="hint doc-links">Documentation: <a data-doc="docs/vsphere/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/vsphere/README.md" target="_blank" rel="noopener">benchmarkle on vSphere</a> &middot; <a data-doc="docs/vsphere/README.md#privileges-for-a-dedicated-role" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/vsphere/README.md#privileges-for-a-dedicated-role" target="_blank" rel="noopener">Privileges for a dedicated account</a></p>
+        <div class="hint warn" id="vsNeeds" hidden></div>
+        <table class="kv" id="vsSummary" hidden></table>
+        <p class="hint" id="vsRunner" hidden></p>
+        <div class="iso__actions">
+          <button id="vsWizardBtn" class="primary" type="button">Set up VMware vSphere</button>
+          <button id="vsRemoveBtn" type="button" hidden>Remove</button>
+        </div>
+        <div class="collector monitor" data-collector="vsphere" data-label="VMware vSphere">
+          <h4>Monitoring <span class="badge" data-role="badge">loading</span></h4>
+          <p class="hint">A Telegraf collector on this appliance writes vCenter's VM, host, cluster and datastore metrics to the Performance bucket (Grafana's vSphere dashboards). <em>Set up VMware vSphere</em> starts it with the setup account; change it or stop it here, or use it without benchmarkle.</p>
+          <p class="hint" data-role="status">Loading status...</p>
+          <details>
+            <summary>Monitoring settings</summary>
+            <form>
+              <label for="vsphereAddress">vCenter address</label>
+              <input id="vsphereAddress" name="address" type="text" placeholder="vcenter.lab.local" required>
+              <label for="vsphereUsername">Username</label>
+              <input id="vsphereUsername" name="username" type="text" placeholder="svc-telegraf@vsphere.local" autocomplete="off" required>
+              <label for="vspherePassword">Password</label>
+              <input id="vspherePassword" name="password" type="password" autocomplete="new-password">
+              <label class="check"><input name="verify_tls" type="checkbox"> Verify the vCenter TLS certificate</label>
+              <button class="primary" type="submit">Save and Start</button>
+              <button type="button" data-role="stop">Stop</button>
+              <div class="hint">VM and host metrics every 20 s; cluster, datastore and datacenter metrics every 5 minutes. A read-only vCenter account is enough.</div>
+            </form>
+          </details>
+
+        </div>
+      </div>
+      <div class="card step" id="proxmoxCard">
+        <h3>Proxmox VE <span id="pveBadge" class="badge">checking...</span></h3>
+        <p>Connects your Proxmox VE cluster to your benchmarkle environment. The wizard reads the nodes, storages and bridges for you to pick from; benchmarkle's <code>scripts/proxmox/Setup.ps1</code> then makes its own user, role and API token with the root login (used once), checks everything, has the node download the ISOs, and writes the Proxmox VE settings into your environment. The jobs run on this appliance's self-hosted runner (<a href="#githubCard">Setup step 5</a>).</p>
+        <p class="hint doc-links">Documentation: <a data-doc="docs/proxmox/README.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/proxmox/README.md" target="_blank" rel="noopener">benchmarkle on Proxmox VE</a></p>
+        <div class="hint warn" id="pveNeeds" hidden></div>
+        <table class="kv" id="pveSummary" hidden></table>
+        <p class="hint" id="pveRunner" hidden></p>
+        <div class="iso__actions">
+          <button id="pveWizardBtn" class="primary" type="button">Set up Proxmox VE</button>
+          <button id="pveRemoveBtn" type="button" hidden>Remove</button>
+        </div>
+        <div class="collector monitor" data-collector="proxmox" data-label="Proxmox VE">
+          <h4>Monitoring <span class="badge" data-role="badge">loading</span></h4>
+          <p class="hint">A Telegraf collector on this appliance writes the nodes', VMs' and containers' metrics to the Performance bucket (Grafana's Proxmox dashboards).</p>
+          <p class="hint" data-role="status">Loading status...</p>
+          <details>
+            <summary>Monitoring settings</summary>
+            <form>
+              <label for="proxmoxAddress">Proxmox address</label>
+              <input id="proxmoxAddress" name="address" type="text" placeholder="pve.lab.local or 10.0.0.6:8006" required>
+              <label for="proxmoxUsername">API token ID</label>
+              <input id="proxmoxUsername" name="username" type="text" placeholder="telegraf@pve!monitoring" autocomplete="off" required>
+              <label for="proxmoxPassword">API token secret</label>
+              <input id="proxmoxPassword" name="password" type="password" autocomplete="new-password">
+              <label class="check"><input name="verify_tls" type="checkbox"> Verify the Proxmox TLS certificate</label>
+              <button class="primary" type="submit">Save and Start</button>
+              <button type="button" data-role="stop">Stop</button>
+              <div class="hint">Every node in the cluster is found automatically (save again or run a full update after adding nodes). Collects per-VM/LXC stats, node status, 1-minute node history (network, pressure stalls), cluster resources including storage, and quorum. Port 8006 is used when none is given. Create a read-only token on any node with:</div>
+              <pre class="cmd">pveum user add telegraf@pve
+  pveum acl modify / -role PVEAuditor -user telegraf@pve
+  pveum user token add telegraf@pve monitoring -privsep 1
+  pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
+            </form>
+          </details>
+
+          <details>
+            <summary>Also push Proxmox's own metrics (Metric Server)</summary>
+            <p class="hint">Proxmox VE can send its built-in metrics straight to this appliance, alongside the collector. They are stored in the separate <b>Proxmox</b> bucket. In Proxmox: Datacenter &rarr; Metric Server &rarr; Add &rarr; InfluxDB, with:</p>
+            <table class="kv" id="proxmoxPushTable"></table>
+            <p class="hint">Or run this on any Proxmox node:</p>
+            <pre class="cmd" id="proxmoxPushCmd">Loading...</pre>
+          </details>
+        </div>
+      </div>
       </div>
     </section>
 
     <section id="testing">
       <h2>Testing</h2>
-      <p class="lead">Run GO-EUC research with <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a>: short-lived Windows VMs in your Azure subscription, AWS account or Google Cloud project run the OBUX benchmark, and the results land in this appliance's InfluxDB. GitHub Actions does the work; this appliance starts the runs. Do the <a href="#setup">Setup</a> steps first. <span id="bmTools"></span></p>
+      <p class="lead">Run GO-EUC research with <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a>: short-lived Windows VMs in your Azure subscription, AWS account or Google Cloud project, or on your own Nutanix CE, VMware vSphere or Proxmox VE, run the OBUX benchmark, and the results land in this appliance's InfluxDB. GitHub Actions does the work; this appliance starts the runs. Do the <a href="#setup">Setup</a> steps first. <span id="bmTools"></span></p>
       <div class="card" id="runCard">
         <h3>Run a research</h3>
         <div class="run-cols">
@@ -1637,72 +1803,6 @@ EOF
       </div>
     </section>
 
-    <section id="collectors">
-      <h2>Infrastructure collectors</h2>
-      <p class="lead">Telegraf containers on this appliance that collect hypervisor metrics into the Performance bucket. Each collector is started, changed or stopped independently, and also appears in Portainer. Passwords are stored root-only on the appliance; leave the password blank to keep the saved one. Starting takes about a minute while the first collection is checked.</p>
-      <div class="grid wide">
-        <div class="card collector" data-collector="vsphere">
-          <h3>VMware vSphere <span class="badge" data-role="badge">loading</span></h3>
-          <p class="hint" data-role="status">Loading status...</p>
-          <form>
-            <label for="vsphereAddress">vCenter address</label>
-            <input id="vsphereAddress" name="address" type="text" placeholder="vcenter.lab.local" required>
-            <label for="vsphereUsername">Username</label>
-            <input id="vsphereUsername" name="username" type="text" placeholder="svc-telegraf@vsphere.local" autocomplete="off" required>
-            <label for="vspherePassword">Password</label>
-            <input id="vspherePassword" name="password" type="password" autocomplete="new-password">
-            <label class="check"><input name="verify_tls" type="checkbox"> Verify the vCenter TLS certificate</label>
-            <button class="primary" type="submit">Save and Start</button>
-            <button type="button" data-role="stop">Stop</button>
-            <div class="hint">VM and host metrics every 20 s; cluster, datastore and datacenter metrics every 5 minutes. A read-only vCenter account is enough.</div>
-          </form>
-        </div>
-        <div class="card collector" data-collector="nutanix">
-          <h3>Nutanix Prism Element <span class="badge" data-role="badge">loading</span></h3>
-          <p class="hint" data-role="status">Loading status...</p>
-          <form>
-            <label for="nutanixAddress">Prism Element address (cluster virtual IP)</label>
-            <input id="nutanixAddress" name="address" type="text" placeholder="ntnx-cluster.lab.local or 10.0.0.5:9440" required>
-            <label for="nutanixUsername">Prism Element username</label>
-            <input id="nutanixUsername" name="username" type="text" placeholder="monitoring" autocomplete="off" required>
-            <label for="nutanixPassword">Prism Element password</label>
-            <input id="nutanixPassword" name="password" type="password" autocomplete="new-password">
-            <label class="check"><input name="verify_tls" type="checkbox"> Verify the Prism Element TLS certificate</label>
-            <button class="primary" type="submit">Save and Start</button>
-            <button type="button" data-role="stop">Stop</button>
-            <div class="hint">Connects to <b>Prism Element</b> on the cluster (its virtual IP or name), <b>not Prism Central</b>: host metrics come from the Prism Element v2.0 API (<code>/api/nutanix/v2.0/hosts/</code>) every 5 s, one series per host. For several clusters, each needs its own Prism Element address. Port 9440 is used when none is given. A read-only Prism Element account (Viewer role) is enough.</div>
-          </form>
-        </div>
-        <div class="card collector" data-collector="proxmox">
-          <h3>Proxmox VE <span class="badge" data-role="badge">loading</span></h3>
-          <p class="hint" data-role="status">Loading status...</p>
-          <form>
-            <label for="proxmoxAddress">Proxmox address</label>
-            <input id="proxmoxAddress" name="address" type="text" placeholder="pve.lab.local or 10.0.0.6:8006" required>
-            <label for="proxmoxUsername">API token ID</label>
-            <input id="proxmoxUsername" name="username" type="text" placeholder="telegraf@pve!monitoring" autocomplete="off" required>
-            <label for="proxmoxPassword">API token secret</label>
-            <input id="proxmoxPassword" name="password" type="password" autocomplete="new-password">
-            <label class="check"><input name="verify_tls" type="checkbox"> Verify the Proxmox TLS certificate</label>
-            <button class="primary" type="submit">Save and Start</button>
-            <button type="button" data-role="stop">Stop</button>
-            <div class="hint">Every node in the cluster is found automatically (save again or run a full update after adding nodes). Collects per-VM/LXC stats, node status, 1-minute node history (network, pressure stalls), cluster resources including storage, and quorum. Port 8006 is used when none is given. Create a read-only token on any node with:</div>
-            <pre class="cmd">pveum user add telegraf@pve
-pveum acl modify / -role PVEAuditor -user telegraf@pve
-pveum user token add telegraf@pve monitoring -privsep 1
-pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
-          </form>
-          <details>
-            <summary>Also push Proxmox's own metrics (Metric Server)</summary>
-            <p class="hint">Proxmox VE can send its built-in metrics straight to this appliance, alongside the collector. They are stored in the separate <b>Proxmox</b> bucket. In Proxmox: Datacenter &rarr; Metric Server &rarr; Add &rarr; InfluxDB, with:</p>
-            <table class="kv" id="proxmoxPushTable"></table>
-            <p class="hint">Or run this on any Proxmox node:</p>
-            <pre class="cmd" id="proxmoxPushCmd">Loading...</pre>
-          </details>
-        </div>
-      </div>
-    </section>
-
     <section id="telegraf">
       <h2>Telegraf for Windows</h2>
       <p class="lead">Telegraf package and ready-made configs (pre-filled with this appliance's InfluxDB address and a write-only token) for Windows machines under test.</p>
@@ -1728,6 +1828,39 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         <p>Updates Ubuntu packages, refreshes the pinned container images (InfluxDB, Grafana, Portainer, GO-EUC Web, nginx and any enabled collectors), reloads the dashboard bundle, refreshes the Telegraf package and configs, and updates the local-subnet access list. This can take a while.</p>
         <button id="fullUpdateBtn" type="button">Run Full Appliance Update</button>
       </div>
+      <div class="card" id="releaseCard">
+        <h3>Appliance release <span id="relBadge" class="badge">checking...</span></h3>
+        <p>The appliance's own scripts and pages come with its release. When GitHub has a newer one, <em>Update appliance</em> runs the full update and then installs the new release's scripts and pages in place, restarting the appliance's services (every replaced file is backed up first, and put back if a step fails). The page also shows a notice when benchmarkle supports something this appliance doesn't know yet.</p>
+        <table class="kv" id="relSummary" hidden></table>
+        <div class="iso__actions">
+          <button id="relUpdateBtn" class="primary" type="button" hidden>Update appliance</button>
+          <button id="relCheckBtn" type="button">Check now</button>
+          <a id="relNotes" href="#" target="_blank" rel="noopener" hidden>Release notes</a>
+        </div>
+      </div>
+      <div class="card" id="scheduleCard">
+        <h3>Scheduled updates <span id="schedBadge" class="badge">checking...</span></h3>
+        <p>Runs the full appliance update (Ubuntu packages, containers, dashboards, Telegraf) in a maintenance window, and restarts the appliance when an OS update needs it. A window is skipped while this appliance's runner is running a research job. New appliance releases are not installed by the schedule: use <em>Appliance release</em>.</p>
+        <form id="schedForm">
+          <label class="check"><input id="schedEnabled" type="checkbox"> Update on a schedule</label>
+          <label for="schedFreq">Repeat</label>
+          <select id="schedFreq"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>
+          <div id="schedWeekdayRow" hidden>
+            <label for="schedWeekday">Day</label>
+            <select id="schedWeekday"><option value="mon">Monday</option><option value="tue">Tuesday</option><option value="wed">Wednesday</option><option value="thu">Thursday</option><option value="fri">Friday</option><option value="sat">Saturday</option><option value="sun">Sunday</option></select>
+          </div>
+          <div id="schedMonthdayRow" hidden>
+            <label for="schedMonthday">Day of the month (1-28)</label>
+            <input id="schedMonthday" type="number" min="1" max="28" value="1">
+          </div>
+          <label for="schedStart">Window</label>
+          <div class="row-buttons"><input id="schedStart" type="time" value="02:00"> to <input id="schedEnd" type="time" value="04:00"></div>
+          <p class="hint" id="schedTz"></p>
+          <label class="check"><input id="schedReboot" type="checkbox" checked> Restart when an OS update needs it (only inside the window)</label>
+          <button class="primary" type="submit">Save schedule</button>
+        </form>
+        <table class="kv" id="schedSummary" hidden></table>
+      </div>
       </div>
     </section>
 
@@ -1749,6 +1882,166 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       <div id="activityLog"></div>
     </aside>
   </main>
+  <dialog id="ssoWizard" class="wizard" aria-labelledby="ssoTitle">
+    <div class="wizard__head">
+      <h2 id="ssoTitle">Set up Google sign-in</h2>
+      <button id="ssoClose" class="small" type="button">Close</button>
+    </div>
+    <ol class="wizard__steps">
+      <li data-step="1">1 Google client</li><li data-step="2">2 Save</li><li data-step="3">3 Test</li><li data-step="4">4 Switch on</li>
+    </ol>
+    <div class="wizard__body">
+      <section data-step="1">
+        <p class="error" id="ssoProblem" hidden></p>
+        <p>Create a sign-in client for the appliance in the Google Cloud Console, in any project of yours (it costs nothing). Google doesn't let the appliance create it for you.</p>
+        <ol>
+          <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> and click <strong>Get started</strong> if it asks: app name <em>GO-EUC Appliance</em>, your email, and the audience: <strong>Internal</strong> with Google Workspace (your organisation's accounts only), otherwise <strong>External</strong>. With External, add the allowed addresses under <em>Audience &rarr; Test users</em>.</li>
+          <li><a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Create a client</a>: application type <strong>Web application</strong>, with
+            <table class="kv">
+              <tr><td>Authorized JavaScript origin</td><td><code id="ssoOrigin"></code></td></tr>
+              <tr><td>Authorized redirect URI</td><td><code id="ssoRedirect"></code></td></tr>
+            </table>
+          </li>
+          <li>Copy the client ID and the client secret into the next step.</li>
+        </ol>
+        <p class="hint">2-step verification is Google's to enforce. With Google Workspace an admin can require it for everyone (Admin console &rarr; Security &rarr; 2-Step Verification &rarr; Enforcement); with a personal account, turn it on at myaccount.google.com &rarr; Security. The appliance can't see whether it was used.</p>
+      </section>
+      <section data-step="2" hidden>
+        <label for="ssoClientId">Client ID</label>
+        <input id="ssoClientId" type="text" placeholder="123456789-abc.apps.googleusercontent.com" autocomplete="off" spellcheck="false">
+        <label for="ssoSecret">Client secret</label>
+        <input id="ssoSecret" type="password" placeholder="GOCSPX-..." autocomplete="new-password">
+        <label for="ssoEmails">Allowed Google addresses</label>
+        <textarea id="ssoEmails" rows="3" placeholder="you@example.com, colleague@example.com" spellcheck="false"></textarea>
+        <p class="hint">Only these addresses get in. The secret is kept root-only on the appliance; leave it empty to keep the saved one.</p>
+      </section>
+      <section data-step="3" hidden>
+        <p>Open the test sign-in and sign in with one of the allowed addresses. It ends on a short page that shows your address. Nothing is enforced yet.</p>
+        <p><button id="ssoTestBtn" class="primary" type="button">Open the test sign-in</button></p>
+        <p class="hint" id="ssoTestState">Waiting for a sign-in...</p>
+      </section>
+      <section data-step="4" hidden>
+        <p>Google sign-in is on. Everything opened from outside your network now needs a Google sign-in by an allowed address; your local network keeps the appliance login.</p>
+        <p class="hint" id="ssoOnInfo"></p>
+      </section>
+      <p class="error" id="ssoError" hidden></p>
+    </div>
+    <div class="wizard__foot">
+      <button id="ssoBack" type="button">Back</button>
+      <button id="ssoNext" class="primary" type="button">Next</button>
+    </div>
+  </dialog>
+  <dialog id="vsWizard" class="wizard" aria-labelledby="vsTitle">
+    <div class="wizard__head">
+      <h2 id="vsTitle">Set up VMware vSphere</h2>
+      <button id="vsClose" class="small" type="button">Close</button>
+    </div>
+    <ol class="wizard__steps">
+      <li data-step="1">1 Connect</li><li data-step="2">2 Placement</li><li data-step="3">3 ISOs</li><li data-step="4">4 Check &amp; save</li>
+    </ol>
+    <div class="wizard__body">
+      <section data-step="1">
+        <p>Enter vCenter (not an ESXi host). The appliance logs in, read-only, and looks up everything else.</p>
+        <label for="vsServer">vCenter address</label>
+        <input id="vsServer" type="text" placeholder="vcenter.lab.local or 10.0.0.40" autocomplete="off" spellcheck="false">
+        <label for="vsUser">User name</label>
+        <input id="vsUser" type="text" placeholder="benchmarkle@vsphere.local" autocomplete="off" spellcheck="false">
+        <label for="vsPass">Password</label>
+        <input id="vsPass" type="password" autocomplete="new-password">
+        <label class="check"><input id="vsInsecure" type="checkbox" checked> Self-signed certificate (the default after installation)</label>
+        <p class="hint">An existing account that may create, clone and delete VMs and templates in one folder, use the datastores and port group, and tag VMs: benchmarkle lists the exact privileges (see <em>Privileges for a dedicated account</em> on the card); on a lab, <code>administrator@vsphere.local</code> works. Setup checks them and names every missing one. benchmarkle keeps the password as the secret <code>VSPHERE_PASSWORD</code> of your environment, and this appliance keeps the account root-only for monitoring (the vSphere collector) and the Research Builder's check: use a dedicated account, not your administrator.</p>
+      </section>
+      <section data-step="2" hidden>
+        <p class="hint" id="vsInfo"></p>
+        <label for="vsDatacenter">Datacenter</label>
+        <select id="vsDatacenter"></select>
+        <label for="vsHost">ESXi host</label>
+        <select id="vsHost"></select>
+        <p class="hint">Builds the templates, and runs every research that doesn't name a host of its own.</p>
+        <label for="vsDatastore">Datastore</label>
+        <select id="vsDatastore"></select>
+        <p class="hint">Holds the templates and, by default, the VM disks (a linked clone stays on the template's datastore).</p>
+        <label for="vsNetwork">Port group</label>
+        <select id="vsNetwork"></select>
+        <p class="hint">The VMs get their address by DHCP on this port group and need internet access (Windows Update, OBUX, Telegraf) and a route to this appliance.</p>
+        <label for="vsFolder">VM folder</label>
+        <input id="vsFolder" type="text" list="vsFolders" value="benchmarkle" autocomplete="off" spellcheck="false">
+        <datalist id="vsFolders"></datalist>
+        <p class="hint">Holds the templates; research VMs go in its subfolder <code>research</code>. Setup creates them when they are missing.</p>
+      </section>
+      <section data-step="3" hidden>
+        <p>Packer downloads a URL on this appliance's runner during the first build of a template and uploads it to the datastore; a datastore path (<code>[datastore1] iso/windows_11.iso</code>) is used as it is. Pick at least one Windows version. vSphere needs no driver ISO: VMware Tools come from the ESXi host.</p>
+        <div id="vsIsos"></div>
+        <p class="hint">Missing one? Add it under <a href="#isoCard" id="vsIsoLink">Installation ISOs</a> first, then come back. Every template gets a failsafe local administrator, which on vSphere is also the account the research VMs are configured with: <code id="vsAdmin">goeucadmin</code> with this appliance's login password.</p>
+      </section>
+      <section data-step="4" hidden>
+        <table class="kv" id="vsReview"></table>
+        <p class="hint" id="vsSaveNote"></p>
+        <p id="vsProgress" class="hint" hidden></p>
+        <ul id="vsChecks" class="checks" hidden></ul>
+      </section>
+      <div class="hint warn" id="vsError" hidden></div>
+    </div>
+    <div class="wizard__foot">
+      <button id="vsBack" type="button">Back</button>
+      <button id="vsNext" class="primary" type="button">Connect</button>
+    </div>
+  </dialog>
+  <dialog id="pveWizard" class="wizard" aria-labelledby="pveTitle">
+    <div class="wizard__head">
+      <h2 id="pveTitle">Set up Proxmox VE</h2>
+      <button id="pveClose" class="small" type="button">Close</button>
+    </div>
+    <ol class="wizard__steps">
+      <li data-step="1">1 Connect</li><li data-step="2">2 Placement</li><li data-step="3">3 ISOs</li><li data-step="4">4 Check &amp; save</li>
+    </ol>
+    <div class="wizard__body">
+      <section data-step="1">
+        <p>Enter any node of the cluster. The appliance logs in with the root account to look everything up.</p>
+        <label for="pveEndpoint">Proxmox VE address</label>
+        <input id="pveEndpoint" type="text" placeholder="pve-01.lab.local or https://10.0.0.6:8006" autocomplete="off" spellcheck="false">
+        <label for="pveUser">User</label>
+        <input id="pveUser" type="text" value="root@pam" autocomplete="off" spellcheck="false">
+        <label for="pvePass">Password</label>
+        <input id="pvePass" type="password" autocomplete="new-password">
+        <label class="check"><input id="pveInsecure" type="checkbox" checked> Self-signed certificate (the Proxmox VE default)</label>
+        <p class="hint">The root password is used once and never stored. benchmarkle's Setup.ps1 creates its own user <code>benchmarkle@pve</code>, the role <code>Benchmarkle</code> and the API token <code>benchmarkle@pve!benchmarkle</code> (its secret goes to GitHub as <code>PROXMOX_API_TOKEN</code>). This appliance also creates a read-only token, <code>goeuc-monitor@pve!appliance</code> (PVEAuditor), for monitoring and the Research Builder's check, and keeps that one.</p>
+      </section>
+      <section data-step="2" hidden>
+        <p class="hint" id="pveInfo"></p>
+        <label for="pveNode">Node</label>
+        <select id="pveNode"></select>
+        <p class="hint" id="pveNodeInfo"></p>
+        <label for="pveStorage">Storage for VM disks</label>
+        <select id="pveStorage"></select>
+        <p class="hint">Holds the templates and, by default, the VM disks. Windows 11 linked clones need block storage (LVM-thin, ZFS, Ceph).</p>
+        <label for="pveIsoStorage">Storage for ISOs</label>
+        <select id="pveIsoStorage"></select>
+        <p class="hint">The node downloads the ISOs into it (several GB each).</p>
+        <label for="pveBridge">Bridge</label>
+        <select id="pveBridge"></select>
+        <label for="pveVlan">VLAN tag (optional)</label>
+        <input id="pveVlan" type="number" min="1" max="4094" placeholder="none">
+        <p class="hint">The VMs get their address by DHCP on this bridge and need internet access (Windows Update, OBUX, Telegraf) and a route to this appliance.</p>
+      </section>
+      <section data-step="3" hidden>
+        <p>The node downloads each URL once into the ISO storage; a volume id (<code>local:iso/windows_11.iso</code>) is used as it is. Pick at least one Windows version.</p>
+        <div id="pveIsos"></div>
+        <p class="hint">Missing one? Add it under <a href="#isoCard" id="pveIsoLink">Installation ISOs</a> first, then come back. The node must reach this appliance on port 8090. Every template gets a failsafe local administrator, which on Proxmox VE is also the research VMs' account: <code id="pveAdmin">goeucadmin</code> with this appliance's login password.</p>
+      </section>
+      <section data-step="4" hidden>
+        <table class="kv" id="pveReview"></table>
+        <p class="hint" id="pveSaveNote"></p>
+        <p id="pveProgress" class="hint" hidden></p>
+        <ul id="pveChecks" class="checks" hidden></ul>
+      </section>
+      <div class="hint warn" id="pveError" hidden></div>
+    </div>
+    <div class="wizard__foot">
+      <button id="pveBack" type="button">Back</button>
+      <button id="pveNext" class="primary" type="button">Connect</button>
+    </div>
+  </dialog>
   <dialog id="ntxWizard" class="wizard" aria-labelledby="ntxTitle">
     <div class="wizard__head">
       <h2 id="ntxTitle">Set up Nutanix CE</h2>
@@ -1767,7 +2060,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         <label for="ntxPass">Password</label>
         <input id="ntxPass" type="password" autocomplete="new-password">
         <label class="check"><input id="ntxInsecure" type="checkbox" checked> Self-signed certificate (the Community Edition default)</label>
-        <p class="hint">The user needs to list clusters, subnets, storage containers and images, create and delete VMs and images: on a lab, a local Prism Central user with the Prism Admin role. The password isn't stored on this appliance; benchmarkle keeps it as the secret <code>NUTANIX_PASSWORD</code> of your environment.</p>
+        <p class="hint">The user needs to list clusters, subnets, storage containers and images, create and delete VMs and images: on a lab, a local Prism Central user with the Prism Admin role. benchmarkle keeps the password as the secret <code>NUTANIX_PASSWORD</code> of your environment, and this appliance keeps the account root-only for monitoring (the Prism Element collector, on the cluster's address) and the Research Builder's check: use a dedicated account, not your administrator.</p>
       </section>
       <section data-step="2" hidden>
         <p class="hint" id="ntxPcInfo"></p>
@@ -1926,7 +2219,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
     }
 
     function setBusyState(disabled) {
-      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard')) button.disabled = disabled; });
+      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard, #vsWizard, #pveWizard, #ssoWizard')) button.disabled = disabled; });
     }
 
     // Run an API call as an Activity entry and return { res, payload, entry }. keepOpen: on success the
@@ -2006,7 +2299,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         .then(() => loadHostname());
     });
 
-    // Infrastructure collectors: one card per collector type, all using /api/collectors/<type>/...
+    // Monitoring (Telegraf collectors) inside the On-Prem hypervisor cards, all using /api/collectors/<type>/...
     function setBadge(badge, text, kind) {
       badge.textContent = text;
       badge.className = 'badge' + (kind ? ' ' + kind : '');
@@ -2093,6 +2386,112 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       }
     }
     loadHostname();
+
+    // Setup step 6: Google sign-in for everything opened from outside (go-euc-sso.py, /api/sso/...).
+    const sso = { status: null, step: 1, poll: null };
+    const ssoEl = (id) => document.getElementById(id);
+    async function loadSso() {
+      let s = null;
+      try { s = await (await fetch('/api/sso/status', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      if (!s || s.ok === false) {
+        setBadge(ssoEl('ssoBadge'), 'unavailable', 'err');
+        ssoEl('ssoInfo').textContent = (s && s.message) || 'This appliance has no Google sign-in yet.';
+        ssoEl('ssoSetupBtn').disabled = true;
+        return null;
+      }
+      sso.status = s;
+      const badge = { on: ['on', 'ok'], testing: ['testing: not enforced yet', ''], off: ['off', ''] }[s.state] || [s.state, ''];
+      setBadge(ssoEl('ssoBadge'), badge[0], badge[1]);
+      const info = ssoEl('ssoInfo');
+      info.textContent = '';
+      if (s.state === 'on') {
+        info.append(`Allowed: ${s.emails.join(', ')}. Local networks (appliance login): ${s.local_networks.join(', ') || 'none'}. `,
+          link(`${s.public_base}/oauth2/sign_out`, 'Sign out of Google sign-in'));
+      } else if (s.state === 'testing') info.textContent = 'Saved but not enforced: finish the test in the setup to switch it on.';
+      else info.textContent = s.problem || `Uses ${s.public_base}.`;
+      ssoEl('ssoSetupBtn').textContent = s.client_id ? (s.state === 'testing' ? 'Continue the setup...' : 'Change Google sign-in...') : 'Set up Google sign-in...';
+      ssoEl('ssoOffBtn').hidden = s.state === 'off';
+      ssoEl('ssoForgetBtn').hidden = !s.client_id;
+      return s;
+    }
+    function ssoShow(step) {
+      sso.step = step;
+      const s = sso.status || {};
+      document.querySelectorAll('#ssoWizard section[data-step]').forEach((sec) => { sec.hidden = Number(sec.dataset.step) !== step; });
+      document.querySelectorAll('#ssoWizard .wizard__steps li').forEach((li) => {
+        const n = Number(li.dataset.step);
+        li.classList.toggle('on', n === step); li.classList.toggle('done', n < step);
+      });
+      ssoEl('ssoError').hidden = true;
+      ssoEl('ssoBack').hidden = step === 1 || step === 4;
+      const next = ssoEl('ssoNext');
+      next.disabled = false;
+      if (step === 1) { next.textContent = 'Next'; next.disabled = !!s.problem; }
+      if (step === 2) next.textContent = 'Save and test';
+      if (step === 3) { next.textContent = 'Switch on'; ssoTestState(); ssoWatch(); }
+      if (step === 4) next.textContent = 'Done';
+    }
+    function ssoTestState() {
+      const s = sso.status || {};
+      ssoEl('ssoTestState').textContent = s.test ? `Signed in as ${s.test.email}: it works. Switch it on.` : 'Waiting for a sign-in by an allowed address...';
+      ssoEl('ssoNext').disabled = !s.test;
+    }
+    function ssoWatch() {
+      clearTimeout(sso.poll);
+      if (!ssoEl('ssoWizard').open || sso.step !== 3) return;
+      sso.poll = setTimeout(async () => { await loadSso(); if (sso.step === 3) ssoTestState(); ssoWatch(); }, 3000);
+    }
+    function ssoError(text) { const e = ssoEl('ssoError'); e.textContent = text; e.hidden = !text; }
+    ssoEl('ssoSetupBtn').addEventListener('click', async () => {
+      const s = await loadSso();
+      if (!s) return;
+      ssoEl('ssoOrigin').textContent = s.origin || '(no public address)';
+      ssoEl('ssoRedirect').textContent = s.redirect_uri || '(no public address)';
+      ssoEl('ssoProblem').textContent = s.problem || ''; ssoEl('ssoProblem').hidden = !s.problem;
+      ssoEl('ssoClientId').value = s.client_id || '';
+      ssoEl('ssoSecret').value = '';
+      ssoEl('ssoSecret').placeholder = s.client_secret_set ? 'saved: leave empty to keep it' : 'GOCSPX-...';
+      ssoEl('ssoEmails').value = (s.emails || []).join(', ');
+      ssoEl('ssoWizard').showModal();
+      ssoShow(s.state === 'testing' ? 3 : 1);
+    });
+    ssoEl('ssoClose').addEventListener('click', () => { clearTimeout(sso.poll); ssoEl('ssoWizard').close(); loadSso(); });
+    ssoEl('ssoBack').addEventListener('click', () => ssoShow(Math.max(1, sso.step - 1)));
+    ssoEl('ssoTestBtn').addEventListener('click', () => { if (sso.status && sso.status.test_url) window.open(sso.status.test_url, '_blank', 'noopener'); });
+    ssoEl('ssoNext').addEventListener('click', async () => {
+      const next = ssoEl('ssoNext');
+      if (sso.step === 1) { ssoShow(2); return; }
+      if (sso.step === 4) { ssoEl('ssoWizard').close(); loadSso(); return; }
+      next.disabled = true;
+      if (sso.step === 2) {
+        const r = await runAction('Saving Google sign-in...', '/api/sso/save', { headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ client_id: ssoEl('ssoClientId').value.trim(), client_secret: ssoEl('ssoSecret').value.trim(), emails: ssoEl('ssoEmails').value }) },
+          (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
+        next.disabled = false;
+        if (!r || r.payload.ok === false) { ssoError((r && r.payload.message) || 'Could not save.'); return; }
+        ssoEl('ssoSecret').value = '';
+        await loadSso();
+        if (r.payload.state === 'on') { ssoEl('ssoOnInfo').textContent = r.payload.message; ssoShow(4); } else ssoShow(3);
+        return;
+      }
+      const r = await runAction('Switching on Google sign-in...', '/api/sso/enable', {}, (res, p) => p.message || (res.ok ? 'On.' : 'Could not switch it on.'));
+      next.disabled = false;
+      if (!r || r.payload.ok === false) { ssoError((r && r.payload.message) || 'Could not switch it on.'); return; }
+      await loadSso();
+      ssoEl('ssoOnInfo').textContent = `Allowed: ${(sso.status.emails || []).join(', ')}. To check from outside, open ${sso.status.public_base}/ on a phone without Wi-Fi.`;
+      ssoShow(4);
+    });
+    ssoEl('ssoOffBtn').addEventListener('click', async () => {
+      if (!confirm('Switch Google sign-in off? Everything opened from outside then asks for the appliance password again. The Google settings are kept.')) return;
+      await runAction('Switching off Google sign-in...', '/api/sso/disable', {}, (res, p) => p.message || 'Done.');
+      loadSso();
+    });
+    ssoEl('ssoForgetBtn').addEventListener('click', async () => {
+      if (!confirm('Remove Google sign-in and delete its settings on the appliance? Delete the client in the Google Cloud Console as well.')) return;
+      await runAction('Removing Google sign-in...', '/api/sso/forget', {}, (res, p) => p.message || 'Done.');
+      loadSso();
+    });
+    loadSso();
 
     async function saveHostname(value) {
       await runAction(value ? `Setting the public host name to ${value}...` : 'Clearing the public host name...',
@@ -2246,6 +2645,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         if (!device.hidden) device.textContent = 'Sign-in failed or expired: ' + (az.login.log || '').split('\n').slice(-2).join(' ');
       }
       document.getElementById('azureSetup').hidden = !az.account || login === 'running';
+      document.getElementById('azSignOutBtn').hidden = !az.account || login === 'running' || setup === 'running';
       if (az.account && !document.getElementById('azSubscription').options.length) loadSubscriptions(az.account.subscription_id);
       let prompt = null;
       if (az.device) { const code = document.createElement('code'); code.textContent = az.device.code; prompt = ['Open ', link(az.device.url, az.device.url), ' and enter ', code]; }
@@ -2280,6 +2680,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       }
       if (!aws.sign_in) { delete linkBox.dataset.url; document.getElementById('awsCode').value = ''; }
       document.getElementById('awsSetup').hidden = !aws.account || login === 'running';
+      document.getElementById('awsSignOutBtn').hidden = !aws.account || login === 'running' || setup === 'running';
       if (!bm.awsSetupSet && aws.account) {
         document.getElementById('awsSetupRegion').value = aws.setup_region || aws.region || 'eu-central-1';
         document.getElementById('awsResearchRegions').value = aws.research_regions || '';
@@ -2323,6 +2724,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       }
       if (!g.sign_in) { delete linkBox.dataset.url; document.getElementById('gcpCode').value = ''; }
       document.getElementById('gcpSetup').hidden = !g.account || login === 'running';
+      document.getElementById('gcpSignOutBtn').hidden = !g.account || login === 'running' || setup === 'running';
       if (!bm.gcpSetupSet && g.account) {
         document.getElementById('gcpRegion').value = g.region || 'europe-west4';
         document.getElementById('gcpProject').value = g.project || '';
@@ -2382,6 +2784,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       let s;
       try { s = await bm.get('status'); } catch (err) { setBadge(document.getElementById('githubBadge'), 'unavailable', 'err'); return; }
       bm.status = s;
+      renderUpdateBanner();  // benchmarkle's platforms this appliance doesn't know
       const t = s.tools || {};
       bmText('bmTools', `Tools: PowerShell ${t.pwsh || 'missing'}, Azure CLI ${t.az || 'missing'}, AWS CLI ${t.aws || 'missing'}, Google Cloud CLI ${t.gcloud || 'missing'}, GitHub CLI ${t.gh || 'missing'}.`);
       bmText('bmRepo', s.repo + (s.ref && s.ref !== 'main' ? ` (${s.ref})` : ''));
@@ -2403,7 +2806,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
         : '';
 
       // Each card on its own: an error in one must not stop the others or the refresh below
-      const running = [renderAzure, renderAws, renderGcp, renderNutanix, renderRunner].map((render) => {
+      const running = [renderAzure, renderAws, renderGcp, renderNutanix, renderVsphere, renderProxmox, renderRunner].map((render) => {
         try { return render(s); } catch (err) { console.error(`${render.name}:`, err); return false; }
       }).some(Boolean);
       bm.firstLoad = false;
@@ -2690,6 +3093,711 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       return (gh ? (gh.status === 'online' ? (gh.busy ? 'online, running a job' : 'online, idle') : gh.status) : 'GitHub status unknown')
         + (r.container && r.container !== 'running' ? ` (container ${r.container})` : '');
     }
+    // On-Prem Providers > Hypervisor connections > VMware vSphere: card and wizard (go-euc-benchmarkle vsphere-*).
+    const vs = { ctx: null, step: 1, conn: null, polling: false, timer: null, session: 0 };
+    const VS_STEP_OF = { Server: 1, Insecure: 1, User: 1, Password: 1, Datacenter: 2, EsxiHost: 2, Datastore: 2, Network: 2, Folder: 2,
+                         IsoWs2022: 3, IsoWs2025: 3, IsoWin11: 3 };
+    const VS_ISOS = [['ws2022', 'Windows Server 2022', 'windows_server_2022'], ['ws2025', 'Windows Server 2025', 'windows_server_2025'],
+                     ['win11', 'Windows 11', 'windows_11']];
+    const vsEl = (id) => document.getElementById(id);
+    function renderVsphere(s) {
+      const n = s.vsphere;
+      if (!n) return false;
+      const badge = vsEl('vsBadge');
+      const r = s.runner || {};
+      const online = r.github && r.github.status === 'online';
+      const setupRunning = n.setup.state === 'running', removeRunning = n.remove.state === 'running';
+      followJob('vsSetup', 'VMware vSphere setup', n.setup, null, bm.firstLoad, true);
+      followJob('vsRemove', 'VMware vSphere removal', n.remove, null, bm.firstLoad, true);
+      if (!n.available) setBadge(badge, 'not in benchmarkle yet', '');
+      else if (setupRunning) setBadge(badge, 'setting up...', '');
+      else if (removeRunning) setBadge(badge, 'removing...', '');
+      else if (n.ready && online) setBadge(badge, r.github.busy ? 'set up · runner busy' : 'set up · runner online', 'ok');
+      else if (n.ready) setBadge(badge, r.registered ? 'set up · runner offline' : 'set up · no runner', 'err');
+      else setBadge(badge, 'not set up', '');
+      needsHint('vsNeeds', !n.available ? `${n.unavailable_reason}: VMware vSphere appears here once benchmarkle's configured branch (${s.ref}) has it.`
+        : !s.github.configured ? 'Do Setup step 5 GitHub access first (token, then Set up environment).'
+        : !s.environment.slug ? 'Do Setup step 5 first: Set up environment (Setup.ps1 writes into that environment).'
+        : (n.ready && !r.registered) ? 'Start the self-hosted runner under Setup step 5: it runs the vSphere template builds and researches.'
+        : (n.ready && !r.matches_environment) ? `The runner is registered for environment ${r.environment}, not ${s.environment.slug}: start it again under Setup step 5.`
+        : (n.ready && !online && !setupRunning) ? 'The runner is offline: vSphere template builds and researches wait in GitHub\'s queue until it is back (Setup step 5).'
+        : '');
+      const v = n.values || {};
+      const isoName = (val) => !val ? '' : (val.match(/\/([^/]+\.iso)$/) || [null, val])[1];
+      kvRows(vsEl('vsSummary'), n.ready || Object.keys(v).length ? [
+        ['vCenter', v.VSPHERE_SERVER ? `${v.VSPHERE_SERVER}${v.VSPHERE_INSECURE === 'true' ? ' (self-signed)' : ''}, user ${v.VSPHERE_USER || '?'}` : ''],
+        ['Datacenter / host', [v.VSPHERE_DATACENTER, v.VSPHERE_HOST].filter(Boolean).join(' / ')],
+        ['Datastore / port group', [v.VSPHERE_DATASTORE, v.VSPHERE_NETWORK].filter(Boolean).join(' / ')],
+        ['Folder', v.VSPHERE_FOLDER || (v.VSPHERE_SERVER ? 'benchmarkle' : '')],
+        ['ISOs', ['VSPHERE_ISO_WS2022', 'VSPHERE_ISO_WS2025', 'VSPHERE_ISO_WIN11'].map((k) => isoName(v[k])).filter(Boolean).join(', ')],
+      ].filter(([, val]) => val) : []);
+      const runnerText = r.registered ? `Runs on ${r.name}: ${runnerState(r)}.` : '';
+      vsEl('vsRunner').textContent = runnerText; vsEl('vsRunner').hidden = !runnerText;
+      const can = n.available && s.github.configured && !!s.environment.slug;
+      vsEl('vsWizardBtn').textContent = n.ready ? 'Change settings' : 'Set up VMware vSphere';
+      vsEl('vsWizardBtn').disabled = !can || setupRunning || removeRunning;
+      vsEl('vsRemoveBtn').hidden = !n.ready;
+      vsEl('vsRemoveBtn').disabled = setupRunning || removeRunning;
+      if (vs.polling) vsShowResult(n);
+      return setupRunning || removeRunning;
+    }
+    function vsError(text) { const e = vsEl('vsError'); e.textContent = text || ''; e.hidden = !text; }
+    function vsGo(step) {
+      vs.step = step;
+      document.querySelectorAll('#vsWizard section[data-step]').forEach((sec) => { sec.hidden = Number(sec.dataset.step) !== step; });
+      document.querySelectorAll('#vsWizard .wizard__steps li').forEach((li) => {
+        const k = Number(li.dataset.step); li.classList.toggle('on', k === step); li.classList.toggle('done', k < step);
+      });
+      vsEl('vsBack').hidden = step === 1;
+      vsEl('vsBack').disabled = false;
+      vsEl('vsNext').hidden = false;
+      vsEl('vsNext').disabled = false;
+      vsEl('vsNext').textContent = { 1: 'Connect', 2: 'Next', 3: 'Next', 4: 'Run checks and save' }[step];
+      if (step === 4) vsReview();
+      vsError('');
+    }
+    const vsDc = () => (vs.ctx.datacenters.find((d) => d.name === vsEl('vsDatacenter').value) || vs.ctx.datacenters[0]);
+    const vsHostOf = () => (vsDc().hosts.find((h) => h.name === vsEl('vsHost').value) || vsDc().hosts[0]);
+    function vsFillDatacenter() {
+      const c = vs.ctx, saved = c.saved || {};
+      const sel = vsEl('vsDatacenter'), keep = sel.value || saved.datacenter;
+      sel.replaceChildren(...c.datacenters.map((d) => ntxOption(d.name, `${d.name} (${d.hosts.length} host${d.hosts.length === 1 ? '' : 's'})`)));
+      if (c.datacenters.some((d) => d.name === keep)) sel.value = keep;
+      vsFillHost();
+    }
+    function vsFillHost() {
+      const c = vs.ctx, saved = c.saved || {}, dc = vsDc();
+      const sel = vsEl('vsHost'), keep = sel.value || saved.host;
+      const usable = (h) => h.state === 'CONNECTED' && h.power === 'POWERED_ON';
+      sel.replaceChildren(...(dc.hosts.length ? dc.hosts.map((h) => ntxOption(h.name, `${h.name}${usable(h) ? '' : ` (${h.state.toLowerCase()}, ${h.power.toLowerCase().replace('_', ' ')})`}`, !usable(h)))
+        : [ntxOption('', 'No host in this datacenter', true)]));
+      const pick = dc.hosts.find((h) => usable(h) && h.name === keep) || dc.hosts.find(usable);
+      if (pick) sel.value = pick.name;
+      const folders = vsEl('vsFolders');
+      folders.replaceChildren(...dc.folders.map((f) => ntxOption(f, f)));
+      if (!vsEl('vsFolder').dataset.touched) vsEl('vsFolder').value = saved.folder || (dc.folders.includes('benchmarkle') ? 'benchmarkle' : 'benchmarkle');
+      vsFillForHost();
+    }
+    function vsFillForHost() {
+      const saved = vs.ctx.saved || {}, h = vsHostOf() || { datastores: [], networks: [] };
+      const ds = vsEl('vsDatastore'), keepDs = ds.dataset.touched ? ds.value : saved.datastore;
+      ds.replaceChildren(...(h.datastores.length ? h.datastores.map((d) => ntxOption(d.name, `${d.name} (${d.type}${d.free_bytes != null ? `, ${gb(d.free_bytes)} free` : ''})`))
+        : [ntxOption('', 'No datastore on this host', true)]));
+      const bigger = h.datastores.slice().sort((a, b) => (b.free_bytes || 0) - (a.free_bytes || 0))[0];
+      ds.value = h.datastores.some((d) => d.name === keepDs) ? keepDs : (bigger ? bigger.name : '');
+      const net = vsEl('vsNetwork'), keepNet = net.dataset.touched ? net.value : saved.network;
+      net.replaceChildren(...(h.networks.length ? h.networks.map((n) => ntxOption(n, n)) : [ntxOption('', 'No port group on this host', true)]));
+      net.value = h.networks.includes(keepNet) ? keepNet : (h.networks.includes('VM Network') ? 'VM Network' : (h.networks[0] || ''));
+    }
+    function vsFillIsos() {
+      const c = vs.ctx, saved = (c.saved || {}).isos || {};
+      const rows = VS_ISOS.map(([key, label, slot]) => {
+        const row = document.createElement('div'); row.className = 'iso-pick';
+        const lab = document.createElement('label'); lab.htmlFor = `vsIso_${key}`; lab.textContent = label;
+        const box = document.createElement('div');
+        const sel = document.createElement('select'); sel.id = `vsIso_${key}`; sel.dataset.key = key;
+        const mine = c.appliance_isos[slot] || {};
+        sel.replaceChildren(
+          ntxOption('appliance', mine.present ? `This appliance: ${slot}.iso${mine.size ? ` (${gb(mine.size)})` : ''}` : `This appliance: ${slot}.iso (not added yet)`, !mine.present),
+          ntxOption('datastore', 'A datastore path'),
+          ntxOption('none', 'None (no templates of this version)'));
+        const path = document.createElement('input'); path.type = 'text'; path.id = `vsIsoPath_${key}`; path.spellcheck = false;
+        path.placeholder = `[${vsEl('vsDatastore').value || 'datastore1'}] iso/${slot}.iso`;
+        const want = saved[key] ? saved[key].kind : null;
+        sel.value = [want, mine.present ? 'appliance' : 'none'].find((v) => v && [...sel.options].some((o) => o.value === v && !o.disabled)) || 'none';
+        path.value = (saved[key] && saved[key].path) || '';
+        path.hidden = sel.value !== 'datastore';
+        sel.addEventListener('change', () => { path.hidden = sel.value !== 'datastore'; if (!path.hidden) path.focus(); });
+        box.append(sel, path);
+        row.append(lab, box);
+        return row;
+      });
+      vsEl('vsIsos').replaceChildren(...rows);
+      vsEl('vsAdmin').textContent = c.image_admin || 'goeucadmin';
+    }
+    function vsIsoChoices() {
+      const out = {};
+      VS_ISOS.forEach(([key]) => {
+        const kind = vsEl(`vsIso_${key}`).value || 'none';
+        out[key] = kind === 'datastore' ? { kind, path: vsEl(`vsIsoPath_${key}`).value.trim() } : { kind };
+      });
+      return out;
+    }
+    function vsPayload() {
+      return Object.assign({}, vs.conn, { datacenter: vsEl('vsDatacenter').value, host: vsEl('vsHost').value,
+        datastore: vsEl('vsDatastore').value, network: vsEl('vsNetwork').value, folder: vsEl('vsFolder').value.trim() || 'benchmarkle',
+        isos: vsIsoChoices() });
+    }
+    function vsReview() {
+      const p = vsPayload(), c = vs.ctx;
+      const isoText = (k) => { const x = p.isos[k]; return x.kind === 'appliance' ? `this appliance (${VS_ISOS.find((i) => i[0] === k)[2]}.iso)` : x.kind === 'datastore' ? x.path : 'none'; };
+      kvRows(vsEl('vsReview'), [
+        ['Environment', c.environment],
+        ['vCenter', `${c.server}${p.insecure ? ' (self-signed)' : ''}, user ${p.username}`],
+        ['Datacenter / host', `${p.datacenter} / ${p.host}`],
+        ['Datastore / port group', `${p.datastore} / ${p.network}`],
+        ['Folder', `${p.folder} (research VMs in ${p.folder}/research)`],
+        ...VS_ISOS.map(([k, label]) => [label, isoText(k)]),
+        ['Image failsafe admin', `${c.image_admin || 'goeucadmin'} with this appliance's login password`],
+      ]);
+      vsEl('vsSaveNote').textContent = `benchmarkle's Setup.ps1 runs in the runner image on this appliance: it checks vCenter, the account's privileges, the host, datastore, port group, folder and tags, the ISOs, the image admin and the runner's tools, creates the folder and tags when they are missing, and writes the variables and secrets of environment ${c.environment} only when every check passes. The first time builds the runner image (a few minutes).`;
+      vsEl('vsProgress').hidden = true; vsEl('vsChecks').hidden = true;
+    }
+    function vsShowResult(n) {
+      const job = n.setup;
+      const prog = vsEl('vsProgress');
+      prog.hidden = false;
+      prog.textContent = job.state === 'running' ? `Working: ${lastLine(job.log) || 'starting...'}`
+        : job.state === 'succeeded' ? 'Done: VMware vSphere is set up for your environment.' + ((bm.status && bm.status.runner && bm.status.runner.registered) ? '' : ' Next: start the self-hosted runner under Setup step 5, which runs the vSphere jobs.')
+        : job.state === 'failed' ? `Stopped: ${lastLine(job.log) || 'see Activity'}` : '';
+      const checks = n.checks || [];
+      const list = vsEl('vsChecks');
+      list.hidden = !checks.length || job.state === 'running';
+      const order = { fail: 0, warn: 1, ok: 2 };
+      list.replaceChildren(...checks.slice().sort((a, b) => order[a.status] - order[b.status]).map((c) => {
+        const li = document.createElement('li'); li.className = c.status;
+        const st = document.createElement('span'); st.className = 'st'; st.textContent = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✕';
+        const body = document.createElement('div');
+        const what = document.createElement('div'); what.className = 'what'; what.textContent = c.title;
+        const why = document.createElement('div'); why.className = 'why';
+        why.textContent = (c.detail || '') + (c.status !== 'ok' && c.fix ? `${/[.!?)]$/.test(c.detail || '') ? '' : '.'} Fix: ${c.fix}.` : '');
+        body.append(what, why);
+        const step = c.status === 'fail' && (c.parameters || []).map((p) => VS_STEP_OF[p]).find(Boolean);
+        if (step) {
+          const a = document.createElement('a'); a.href = '#'; a.textContent = `Change in step ${step}`;
+          a.addEventListener('click', (e) => { e.preventDefault(); vs.polling = false; vsGo(step); });
+          body.append(a);
+        }
+        li.append(st, body);
+        return li;
+      }));
+      if (job.state === 'running') { vsEl('vsNext').disabled = true; vsEl('vsBack').disabled = true; return; }
+      vs.polling = false;
+      clearTimeout(vs.timer);
+      vsEl('vsBack').disabled = false;
+      if (job.state === 'succeeded') {
+        vsEl('vsNext').hidden = true; vsEl('vsBack').hidden = true; vsEl('vsClose').textContent = 'Done';
+        const session = vs.session;
+        setTimeout(() => { if (vs.session === session && vsEl('vsWizard').open && !vs.polling) vsCloseWizard(); }, 4000);
+      } else { vsEl('vsNext').disabled = false; vsEl('vsNext').textContent = 'Run checks again'; }
+    }
+    async function vsWatch() {
+      clearTimeout(vs.timer);
+      if (!vs.polling || !vsEl('vsWizard').open) return;
+      try {
+        const s = await bm.get('status');
+        if (s && s.vsphere) { bm.status = s; vsShowResult(s.vsphere); }
+      } catch (err) { /* try again on the next round */ }
+      if (vs.polling) vs.timer = setTimeout(vsWatch, 3000);
+    }
+    async function vsNext() {
+      vsError('');
+      const next = vsEl('vsNext');
+      if (vs.step === 1) {
+        const conn = { server: vsEl('vsServer').value.trim(), username: vsEl('vsUser').value.trim(),
+                       password: vsEl('vsPass').value, insecure: vsEl('vsInsecure').checked };
+        if (!conn.server || !conn.username || !conn.password) { vsError('Enter the address, user name and password.'); return; }
+        next.disabled = true; next.textContent = 'Connecting...';
+        let r;
+        try { r = await bm.call('vsphere-discover', conn); } catch (err) { r = { ok: false, message: String(err) }; }
+        next.disabled = false; next.textContent = 'Connect';
+        if (!r.ok) { vsError(r.message || 'Could not read vCenter.'); return; }
+        vs.ctx = r; vs.conn = Object.assign(conn, { server: r.server });
+        vsEl('vsInfo').textContent = `Connected to ${r.version || 'vCenter'} at ${r.server} as ${r.user}.`;
+        vsEl('vsDatastore').dataset.touched = ''; vsEl('vsNetwork').dataset.touched = ''; vsEl('vsFolder').dataset.touched = '';
+        vsFillDatacenter(); vsFillIsos();
+        vsGo(2);
+      } else if (vs.step === 2) {
+        if (!vsEl('vsHost').value || !vsEl('vsDatastore').value || !vsEl('vsNetwork').value) { vsError('Pick a connected host, a datastore and a port group.'); return; }
+        if (/[\/\[\]]/.test(vsEl('vsFolder').value)) { vsError('The folder name can\'t contain / or brackets.'); return; }
+        vsFillIsos();
+        vsGo(3);
+      } else if (vs.step === 3) {
+        const p = vsIsoChoices();
+        if (!Object.values(p).some((x) => x.kind !== 'none')) { vsError('Pick at least one Windows version.'); return; }
+        const bad = Object.entries(p).find(([, x]) => x.kind === 'datastore' && !/^\[[^\[\]]+\] .+\.iso$/i.test(x.path));
+        if (bad) { vsError('A datastore path looks like [datastore1] iso/windows_11.iso.'); return; }
+        vsGo(4);
+      } else {
+        if (vs.polling) return;
+        next.disabled = true; vsEl('vsBack').disabled = true;
+        const r = await runAction('Setting up VMware vSphere...', '/api/benchmarkle/vsphere-setup', {
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(vsPayload())
+        }, (res, payload) => payload.message || 'The setup could not start.', true);
+        if (!r || !r.res.ok || !r.payload.ok) { vsError((r && r.payload.message) || 'The setup could not start.'); next.disabled = false; vsEl('vsBack').disabled = false; return; }
+        bm.jobs.vsSetup = r.entry;
+        vs.polling = true;
+        vsEl('vsChecks').hidden = true;
+        vsEl('vsProgress').hidden = false; vsEl('vsProgress').textContent = 'Working: starting...';
+        next.disabled = true; vsEl('vsBack').disabled = true;
+        loadTesting();
+        vs.timer = setTimeout(vsWatch, 3000);
+      }
+    }
+    function vsOpen() {
+      const n = (bm.status && bm.status.vsphere) || {};
+      const saved = n.saved || {};
+      vs.ctx = null; vs.conn = null; vs.polling = false; vs.session += 1; clearTimeout(vs.timer);
+      vsEl('vsServer').value = saved.server || '';
+      vsEl('vsUser').value = saved.username || '';
+      vsEl('vsPass').value = '';
+      vsEl('vsInsecure').checked = saved.insecure !== false;
+      vsEl('vsClose').textContent = 'Close';
+      vsGo(1);
+      vsEl('vsWizard').showModal();
+      (vsEl('vsServer').value && vsEl('vsUser').value ? vsEl('vsPass') : vsEl('vsServer')).focus();
+    }
+    function vsCloseWizard() { vs.polling = false; clearTimeout(vs.timer); vsEl('vsPass').value = ''; if (vs.conn) vs.conn.password = ''; vsEl('vsWizard').close(); }
+    vsEl('vsWizardBtn').addEventListener('click', vsOpen);
+    vsEl('vsClose').addEventListener('click', vsCloseWizard);
+    vsEl('vsWizard').addEventListener('cancel', () => { vs.polling = false; vsEl('vsPass').value = ''; });
+    vsEl('vsNext').addEventListener('click', vsNext);
+    vsEl('vsBack').addEventListener('click', () => { vs.polling = false; vsGo(Math.max(1, vs.step - 1)); });
+    vsEl('vsDatacenter').addEventListener('change', vsFillHost);
+    vsEl('vsHost').addEventListener('change', vsFillForHost);
+    vsEl('vsDatastore').addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
+    vsEl('vsNetwork').addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
+    vsEl('vsFolder').addEventListener('input', (e) => { e.target.dataset.touched = '1'; });
+    vsEl('vsPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); vsNext(); } });
+    vsEl('vsIsoLink').addEventListener('click', () => vsCloseWizard());
+    vsEl('vsRemoveBtn').addEventListener('click', async () => {
+      const env = (bm.status && bm.status.environment.slug) || 'your environment';
+      if (!confirm(`Remove the vSphere settings (variables and secrets) of ${env} from GitHub? The runner, templates, VMs, folder, tags and Terraform state stay as they are.`)) return;
+      const r = await runAction('Removing VMware vSphere...', '/api/benchmarkle/vsphere-remove', null,
+        (res, payload) => payload.message || 'The removal could not start.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.vsRemove = r.entry;
+      loadTesting();
+    });
+
+    // Appliance release: the update banner, Maintenance > Appliance release, and the in-place update
+    // (go-euc-release.py, /api/appliance-release); Maintenance > Scheduled updates (go-euc-update-schedule.py).
+    const rel = { status: null, entry: null, timer: null };
+    const relEl = (id) => document.getElementById(id);
+    const relName = (r) => !r || !r.release ? 'a build without a release stamp' : r.release === 'dev' ? 'a development build' : r.release;
+    function renderUpdateBanner() {
+      const s = rel.status, st = (typeof bm !== 'undefined' && bm.status) || {};
+      const missing = st.unsupported_platforms || [];
+      const banner = relEl('updateBanner');
+      const newer = !!(s && s.update_available);
+      const running = !!(s && s.job && s.job.state === 'running');
+      if (!newer && !missing.length && !running) { banner.hidden = true; return; }
+      const parts = [];
+      if (running) parts.push(`The appliance is updating to ${s.job.tag || 'the latest release'}: follow it in Activity. The page may stop answering for a moment while services restart.`);
+      else {
+        if (newer) parts.push(`Appliance release ${s.latest.tag} is available (this appliance runs ${relName(s.installed)}).`);
+        if (missing.length) parts.push(`benchmarkle (${st.ref || 'main'}) supports ${missing.map((m) => m.name).join(', ')}, which this appliance doesn't know yet${newer ? '' : ', and no appliance release has it yet'}.`);
+        parts.push('Testing and the Research Builder may not work as expected until the appliance is updated.');
+      }
+      relEl('updateBannerText').textContent = parts.join(' ');
+      relEl('updateBannerBtn').hidden = !newer || running;
+      const notes = relEl('updateBannerNotes');
+      notes.hidden = !(s && s.latest && s.latest.url && newer); if (!notes.hidden) notes.href = s.latest.url;
+      banner.hidden = false;
+    }
+    function renderRelease() {
+      const s = rel.status;
+      if (!s) return;
+      const inst = s.installed || {}, lat = s.latest || {};
+      setBadge(relEl('relBadge'), s.job && s.job.state === 'running' ? 'updating...' : s.update_available ? `${lat.tag} available` : inst.release ? 'up to date' : 'unknown', s.update_available ? 'err' : inst.release ? 'ok' : '');
+      kvRows(relEl('relSummary'), [
+        ['This appliance', `${relName(inst)}${inst.commit ? ` (${inst.commit.slice(0, 7)})` : ''}${inst.installed ? `, since ${inst.installed.slice(0, 10)}` : ''}`],
+        ['Latest release', lat.tag ? `${lat.tag}, ${(lat.published || '').slice(0, 10)}` : (lat.error || 'unknown')],
+      ]);
+      relEl('relUpdateBtn').hidden = !s.update_available;
+      relEl('relNotes').hidden = !lat.url; if (lat.url) relEl('relNotes').href = lat.url;
+      renderUpdateBanner();
+    }
+    async function loadRelease(check) {
+      try {
+        const r = check ? await fetch('/api/appliance-release/check', { method: 'POST' }) : await fetch('/api/appliance-release', { cache: 'no-store' });
+        const s = await r.json();
+        if (s && s.ok !== false) rel.status = s;
+      } catch (err) { /* the appliance may be restarting a service */ }
+      renderRelease();
+      followRelease();
+    }
+    function followRelease() {
+      const job = rel.status && rel.status.job;
+      if (!job || job.state === 'none') return;
+      if (job.state === 'running' && (!rel.entry || !rel.entry.running)) rel.entry = act.add(`Appliance update to ${job.tag || 'the latest release'}`, true);
+      if (!rel.entry || !rel.entry.running) return;
+      rel.entry.output(job.log || '');
+      if (job.state === 'running') {
+        rel.entry.status(lastLine(job.log) || 'Running...');
+        clearTimeout(rel.timer); rel.timer = setTimeout(() => loadRelease(false), 5000);
+      } else {
+        const ok = job.state === 'succeeded';
+        rel.entry.finish(ok, ok ? `${job.message} Reload the page to use it.` : job.message || 'The update failed.');
+        if (ok) { relEl('updateBannerText').textContent = `${job.message} Reload the page to use it.`; relEl('updateBanner').hidden = false; relEl('updateBannerBtn').hidden = true; }
+      }
+    }
+    async function startReleaseUpdate() {
+      const s = rel.status || {};
+      const tag = (s.latest || {}).tag || 'the latest release';
+      if (!confirm(`Update the appliance to ${tag}? It runs the full update first (Ubuntu packages, containers, dashboards, Telegraf), then installs the release's scripts and pages and restarts the appliance's services. It takes a while; the page may stop answering for a moment. Every replaced file is backed up and put back if a step fails. Best not while a research is running.`)) return;
+      const r = await runAction(`Updating the appliance to ${tag}...`, '/api/appliance-release/install', {}, (res, p) => p.message || 'The update could not start.', true);
+      if (r && r.res.ok && r.payload.ok) { rel.entry = r.entry; setTimeout(() => loadRelease(false), 3000); }
+    }
+    relEl('updateBannerBtn').addEventListener('click', startReleaseUpdate);
+    relEl('relUpdateBtn').addEventListener('click', startReleaseUpdate);
+    relEl('relCheckBtn').addEventListener('click', () => loadRelease(true));
+    loadRelease(false);
+
+    const sched = { status: null };
+    function schedFields() {
+      const f = relEl('schedFreq').value;
+      relEl('schedWeekdayRow').hidden = f !== 'weekly';
+      relEl('schedMonthdayRow').hidden = f !== 'monthly';
+    }
+    function renderSchedule() {
+      const s = sched.status;
+      if (!s) return;
+      const sc = s.schedule;
+      setBadge(relEl('schedBadge'), sc.enabled ? 'on' : 'off', sc.enabled ? 'ok' : '');
+      relEl('schedEnabled').checked = sc.enabled;
+      relEl('schedFreq').value = sc.frequency;
+      relEl('schedWeekday').value = (s.days || []).includes(sc.day) ? sc.day : 'sun';
+      relEl('schedMonthday').value = /^\d+$/.test(sc.day || '') ? sc.day : '1';
+      relEl('schedStart').value = sc.start; relEl('schedEnd').value = sc.end;
+      relEl('schedReboot').checked = sc.reboot;
+      schedFields();
+      const last = s.last;
+      const when = (iso) => iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      kvRows(relEl('schedSummary'), [
+        sc.enabled ? ['Next update', s.next_run ? `${when(s.next_run)} (a random moment in the first half of the window)` : 'not scheduled'] : null,
+        last ? ['Last run', `${when(last.finished || last.started)}: ${last.message || last.state}`] : null,
+        s.reboot_pending ? ['Restart', 'an OS update is waiting for a restart'] : null,
+        !sc.enabled && s.legacy_timer ? ['Daily container update', 'on (the older timer; a schedule replaces it)'] : null,
+      ].filter(Boolean));
+      relEl('schedTz').textContent = s.timezone ? `Times are the appliance's local time (${s.timezone}).` : '';
+    }
+    async function loadSchedule() {
+      try { const s = await (await fetch('/api/update-schedule', { cache: 'no-store' })).json(); if (s && s.ok !== false) sched.status = s; } catch (err) { /* ignore */ }
+      renderSchedule();
+    }
+    relEl('schedFreq').addEventListener('change', schedFields);
+    relEl('schedForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = relEl('schedFreq').value;
+      const body = { enabled: relEl('schedEnabled').checked, frequency: f, day: f === 'weekly' ? relEl('schedWeekday').value : f === 'monthly' ? relEl('schedMonthday').value : '',
+                     start: relEl('schedStart').value, end: relEl('schedEnd').value, reboot: relEl('schedReboot').checked };
+      const r = await runAction('Saving the update schedule...', '/api/update-schedule', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+        (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save the schedule.'));
+      if (r && r.payload && r.payload.ok !== false) sched.status = r.payload;
+      renderSchedule();
+    });
+    loadSchedule();
+
+    // Setup > Internal networks: the appliance's own subnets (information) and the extra ones (APPLIANCE_EXTRA_LOCAL_SUBNETS).
+    const subnets = { extra: [] };
+    async function saveSubnets(list, start) {
+      await runAction(start, '/api/local-subnets', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ extra: list.join(' ') }) },
+        (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save the networks.'));
+      loadSubnets();
+    }
+    async function loadSubnets() {
+      let s = null;
+      try { s = await (await fetch('/api/local-subnets', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      if (!s || s.ok === false) { setBadge(document.getElementById('subnetsBadge'), 'unknown', 'err'); return; }
+      subnets.extra = s.extra;
+      setBadge(document.getElementById('subnetsBadge'), s.extra.length ? `${s.own.length + s.extra.length} networks` : 'own network only', 'ok');
+      const table = document.getElementById('subnetsOwn');
+      const row = (name, value, removable) => {
+        const tr = document.createElement('tr'); const a = document.createElement('td'); const b = document.createElement('td');
+        a.textContent = name; b.textContent = value;
+        if (removable) {
+          const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'small'; btn.textContent = 'Remove';
+          btn.style.marginLeft = '10px';
+          btn.addEventListener('click', () => {
+            if (!confirm(`Stop trusting ${value}? Machines there then need the login for /config.txt, and Google sign-in when it is on.`)) return;
+            saveSubnets(subnets.extra.filter((x) => x !== value), `Removing ${value} from the internal networks...`);
+          });
+          b.append(btn);
+        }
+        tr.append(a, b); return tr;
+      };
+      table.replaceChildren(row('This appliance\'s network', s.own.join(', ') || 'none found', false),
+        ...s.extra.map((x) => row('Also trusted', x, true)));
+      table.hidden = false;
+    }
+    document.getElementById('subnetsForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('subnetsExtra');
+      const add = input.value.trim().split(/[\s,;]+/).filter(Boolean);
+      if (!add.length) return;
+      if (!confirm(`Trust ${add.join(', ')} as internal? Anyone on these networks can read every appliance password in /config.txt without a login, and keeps the appliance login when Google sign-in is on.`)) return;
+      input.value = '';
+      saveSubnets([...subnets.extra, ...add.filter((x) => !subnets.extra.includes(x))], 'Adding to the internal networks...');
+    });
+    loadSubnets();
+
+    // On-Prem Providers > Hypervisor connections > Proxmox VE: card and wizard (go-euc-benchmarkle proxmox-*).
+    const pve = { ctx: null, step: 1, conn: null, polling: false, timer: null, session: 0 };
+    const PVE_STEP_OF = { Endpoint: 1, Insecure: 1, RootUsername: 1, RootPassword: 1, CreateToken: 1, ApiTokenId: 1, ApiToken: 1,
+                          Node: 2, Storage: 2, IsoStorage: 2, Bridge: 2, Vlan: 2, IsoWs2022: 3, IsoWs2025: 3, IsoWin11: 3, VirtioIso: 3 };
+    const PVE_ISOS = [['ws2022', 'Windows Server 2022', 'windows_server_2022'], ['ws2025', 'Windows Server 2025', 'windows_server_2025'],
+                      ['win11', 'Windows 11', 'windows_11'], ['virtio', 'virtio-win drivers', '']];
+    const pveEl = (id) => document.getElementById(id);
+    function renderProxmox(s) {
+      const n = s.proxmox;
+      if (!n) return false;
+      const badge = pveEl('pveBadge');
+      const r = s.runner || {};
+      const online = r.github && r.github.status === 'online';
+      const setupRunning = n.setup.state === 'running', removeRunning = n.remove.state === 'running';
+      followJob('pveSetup', 'Proxmox VE setup', n.setup, null, bm.firstLoad, true);
+      followJob('pveRemove', 'Proxmox VE removal', n.remove, null, bm.firstLoad, true);
+      if (!n.available) setBadge(badge, 'not in benchmarkle yet', '');
+      else if (setupRunning) setBadge(badge, 'setting up...', '');
+      else if (removeRunning) setBadge(badge, 'removing...', '');
+      else if (n.ready && online) setBadge(badge, r.github.busy ? 'set up · runner busy' : 'set up · runner online', 'ok');
+      else if (n.ready) setBadge(badge, r.registered ? 'set up · runner offline' : 'set up · no runner', 'err');
+      else setBadge(badge, 'not set up', '');
+      needsHint('pveNeeds', !n.available ? `${n.unavailable_reason}: Proxmox VE appears here once benchmarkle's configured branch (${s.ref}) has it.`
+        : !s.github.configured ? 'Do Setup step 5 GitHub access first (token, then Set up environment).'
+        : !s.environment.slug ? 'Do Setup step 5 first: Set up environment (Setup.ps1 writes into that environment).'
+        : (n.ready && !r.registered) ? 'Start the self-hosted runner under Setup step 5: it runs the Proxmox VE template builds and researches.'
+        : (n.ready && !r.matches_environment) ? `The runner is registered for environment ${r.environment}, not ${s.environment.slug}: start it again under Setup step 5.`
+        : (n.ready && !online && !setupRunning) ? 'The runner is offline: Proxmox VE template builds and researches wait in GitHub\'s queue until it is back (Setup step 5).'
+        : '');
+      const v = n.values || {};
+      const isoName = (val) => !val ? '' : (val.match(/[/:]([^/:]+\.iso)$/) || [null, val])[1];
+      kvRows(pveEl('pveSummary'), n.ready || Object.keys(v).length ? [
+        ['Proxmox VE', v.PROXMOX_ENDPOINT ? `${v.PROXMOX_ENDPOINT}${v.PROXMOX_INSECURE === 'true' ? ' (self-signed)' : ''}, token ${v.PROXMOX_API_TOKEN_ID || '?'}` : ''],
+        ['Node / bridge', [v.PROXMOX_NODE, v.PROXMOX_BRIDGE + (v.PROXMOX_VLAN ? ` (VLAN ${v.PROXMOX_VLAN})` : '')].filter((x) => x && x !== 'undefined').join(' / ')],
+        ['Storage / ISO storage', [v.PROXMOX_STORAGE, v.PROXMOX_ISO_STORAGE].filter(Boolean).join(' / ')],
+        ['ISOs', ['PROXMOX_ISO_WS2022', 'PROXMOX_ISO_WS2025', 'PROXMOX_ISO_WIN11', 'PROXMOX_VIRTIO_ISO'].map((k) => isoName(v[k])).filter(Boolean).join(', ')],
+      ].filter(([, val]) => val) : []);
+      const runnerText = r.registered ? `Runs on ${r.name}: ${runnerState(r)}.` : '';
+      pveEl('pveRunner').textContent = runnerText; pveEl('pveRunner').hidden = !runnerText;
+      const can = n.available && s.github.configured && !!s.environment.slug;
+      pveEl('pveWizardBtn').textContent = n.ready ? 'Change settings' : 'Set up Proxmox VE';
+      pveEl('pveWizardBtn').disabled = !can || setupRunning || removeRunning;
+      pveEl('pveRemoveBtn').hidden = !n.ready;
+      pveEl('pveRemoveBtn').disabled = setupRunning || removeRunning;
+      if (pve.polling) pveShowResult(n);
+      return setupRunning || removeRunning;
+    }
+    function pveError(text) { const e = pveEl('pveError'); e.textContent = text || ''; e.hidden = !text; }
+    function pveGo(step) {
+      pve.step = step;
+      document.querySelectorAll('#pveWizard section[data-step]').forEach((sec) => { sec.hidden = Number(sec.dataset.step) !== step; });
+      document.querySelectorAll('#pveWizard .wizard__steps li').forEach((li) => {
+        const k = Number(li.dataset.step); li.classList.toggle('on', k === step); li.classList.toggle('done', k < step);
+      });
+      pveEl('pveBack').hidden = step === 1;
+      pveEl('pveBack').disabled = false;
+      pveEl('pveNext').hidden = false;
+      pveEl('pveNext').disabled = false;
+      pveEl('pveNext').textContent = { 1: 'Connect', 2: 'Next', 3: 'Next', 4: 'Run checks and save' }[step];
+      if (step === 4) pveReview();
+      pveError('');
+    }
+    const pveNode = () => (pve.ctx.nodes.find((x) => x.name === pveEl('pveNode').value) || pve.ctx.nodes.find((x) => x.status === 'online'));
+    function pveFillNode() {
+      const c = pve.ctx, saved = c.saved || {};
+      const sel = pveEl('pveNode'), keep = sel.value || saved.node;
+      sel.replaceChildren(...c.nodes.map((x) => ntxOption(x.name, `${x.name}${x.status === 'online' ? ` (${x.cpus} CPUs, ${gb(x.free_memory_bytes)} memory free)` : ` (${x.status})`}`, x.status !== 'online')));
+      const pick = c.nodes.find((x) => x.status === 'online' && x.name === keep) || c.nodes.find((x) => x.status === 'online');
+      if (pick) sel.value = pick.name;
+      pveFillForNode();
+    }
+    function pveFillForNode() {
+      const saved = pve.ctx.saved || {}, node = pveNode() || { storages: [], bridges: [] };
+      const fill = (id, list, keep, empty) => {
+        const sel = pveEl(id), want = sel.dataset.touched ? sel.value : keep;
+        sel.replaceChildren(...(list.length ? list.map((x) => ntxOption(x.name, `${x.name} (${x.type}${x.shared ? ', shared' : ''}${x.free_bytes != null ? `, ${gb(x.free_bytes)} free` : ''})`))
+          : [ntxOption('', empty, true)]));
+        const bigger = list.slice().sort((a, b) => (b.free_bytes || 0) - (a.free_bytes || 0))[0];
+        sel.value = list.some((x) => x.name === want) ? want : (bigger ? bigger.name : '');
+      };
+      fill('pveStorage', node.storages.filter((x) => x.images), saved.storage, 'No storage for VM disks on this node');
+      fill('pveIsoStorage', node.storages.filter((x) => x.iso), saved.iso_storage, 'No storage for ISOs on this node');
+      const br = pveEl('pveBridge'), keepBr = br.dataset.touched ? br.value : saved.bridge;
+      br.replaceChildren(...(node.bridges.length ? node.bridges.map((b) => ntxOption(b, b)) : [ntxOption('', 'No bridge on this node', true)]));
+      br.value = node.bridges.includes(keepBr) ? keepBr : (node.bridges.includes('vmbr0') ? 'vmbr0' : (node.bridges[0] || ''));
+      pveEl('pveNodeInfo').textContent = 'Builds the templates, and runs every research that doesn\'t name a node of its own.';
+    }
+    function pveFillIsos() {
+      const c = pve.ctx, saved = (c.saved || {}).isos || {};
+      const rows = PVE_ISOS.map(([key, label, slot]) => {
+        const row = document.createElement('div'); row.className = 'iso-pick';
+        const lab = document.createElement('label'); lab.htmlFor = `pveIso_${key}`; lab.textContent = label;
+        const box = document.createElement('div');
+        const sel = document.createElement('select'); sel.id = `pveIso_${key}`; sel.dataset.key = key;
+        const mine = slot ? (c.appliance_isos[slot] || {}) : {};
+        const opts = slot
+          ? [ntxOption('appliance', mine.present ? `This appliance: ${slot}.iso${mine.size ? ` (${gb(mine.size)})` : ''}` : `This appliance: ${slot}.iso (not added yet)`, !mine.present),
+             ntxOption('volume', 'A volume on the node'), ntxOption('none', 'None (no templates of this version)')]
+          : [ntxOption('fedora', 'Fedora virtio-win (stable), downloaded by the node'), ntxOption('volume', 'A volume on the node')];
+        sel.replaceChildren(...opts);
+        const path = document.createElement('input'); path.type = 'text'; path.id = `pveIsoPath_${key}`; path.spellcheck = false;
+        path.placeholder = `${pveEl('pveIsoStorage').value || 'local'}:iso/${slot || 'virtio-win'}.iso`;
+        const want = saved[key] ? saved[key].kind : null;
+        const def = slot ? (mine.present ? 'appliance' : 'none') : 'fedora';
+        sel.value = [want, def].find((x) => x && [...sel.options].some((o) => o.value === x && !o.disabled)) || def;
+        path.value = (saved[key] && saved[key].path) || '';
+        path.hidden = sel.value !== 'volume';
+        sel.addEventListener('change', () => { path.hidden = sel.value !== 'volume'; if (!path.hidden) path.focus(); });
+        box.append(sel, path);
+        row.append(lab, box);
+        return row;
+      });
+      pveEl('pveIsos').replaceChildren(...rows);
+      pveEl('pveAdmin').textContent = c.image_admin || 'goeucadmin';
+    }
+    function pveIsoChoices() {
+      const out = {};
+      PVE_ISOS.forEach(([key]) => {
+        const kind = pveEl(`pveIso_${key}`).value || 'none';
+        out[key] = kind === 'volume' ? { kind, path: pveEl(`pveIsoPath_${key}`).value.trim() } : { kind };
+      });
+      return out;
+    }
+    function pvePayload() {
+      return Object.assign({}, pve.conn, { node: pveEl('pveNode').value, storage: pveEl('pveStorage').value,
+        iso_storage: pveEl('pveIsoStorage').value, bridge: pveEl('pveBridge').value, vlan: pveEl('pveVlan').value.trim(), isos: pveIsoChoices() });
+    }
+    function pveReview() {
+      const p = pvePayload(), c = pve.ctx;
+      const isoText = (k) => { const x = p.isos[k]; const slot = PVE_ISOS.find((i) => i[0] === k)[2]; return x.kind === 'appliance' ? `this appliance (${slot}.iso)` : x.kind === 'volume' ? x.path : x.kind === 'fedora' ? 'Fedora virtio-win (stable)' : 'none'; };
+      kvRows(pveEl('pveReview'), [
+        ['Environment', c.environment],
+        ['Proxmox VE', `${c.endpoint}${p.insecure ? ' (self-signed)' : ''}, ${c.cluster ? `cluster ${c.cluster}, ` : ''}version ${c.version}`],
+        ['Node / bridge', `${p.node} / ${p.bridge}${p.vlan ? ` (VLAN ${p.vlan})` : ''}`],
+        ['Storage / ISO storage', `${p.storage} / ${p.iso_storage}`],
+        ...PVE_ISOS.map(([k, label]) => [label, isoText(k)]),
+        ['Tokens', 'benchmarkle@pve!benchmarkle (GitHub), goeuc-monitor@pve!appliance (read-only, this appliance)'],
+        ['Image failsafe admin', `${c.image_admin || 'goeucadmin'} with this appliance's login password`],
+      ]);
+      pveEl('pveSaveNote').textContent = `benchmarkle's Setup.ps1 runs in the runner image on this appliance: it makes the benchmarkle@pve user, role and token, checks the node, storages, bridge, ISOs, the image admin and the runner's tools, has the node download the ISOs (several minutes), and writes the variables and secrets of environment ${c.environment} only when every check passes. Monitoring starts with the read-only token.`;
+      pveEl('pveProgress').hidden = true; pveEl('pveChecks').hidden = true;
+    }
+    function pveShowResult(n) {
+      const job = n.setup;
+      const prog = pveEl('pveProgress');
+      prog.hidden = false;
+      prog.textContent = job.state === 'running' ? `Working: ${lastLine(job.log) || 'starting...'}`
+        : job.state === 'succeeded' ? 'Done: Proxmox VE is set up for your environment.' + ((bm.status && bm.status.runner && bm.status.runner.registered) ? '' : ' Next: start the self-hosted runner under Setup step 5, which runs the Proxmox VE jobs.')
+        : job.state === 'failed' ? `Stopped: ${lastLine(job.log) || 'see Activity'}` : '';
+      const checks = n.checks || [];
+      const list = pveEl('pveChecks');
+      list.hidden = !checks.length || job.state === 'running';
+      const order = { fail: 0, warn: 1, ok: 2 };
+      list.replaceChildren(...checks.slice().sort((a, b) => order[a.status] - order[b.status]).map((c) => {
+        const li = document.createElement('li'); li.className = c.status;
+        const st = document.createElement('span'); st.className = 'st'; st.textContent = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✕';
+        const body = document.createElement('div');
+        const what = document.createElement('div'); what.className = 'what'; what.textContent = c.title;
+        const why = document.createElement('div'); why.className = 'why';
+        why.textContent = (c.detail || '') + (c.status !== 'ok' && c.fix ? `${/[.!?)]$/.test(c.detail || '') ? '' : '.'} Fix: ${c.fix}.` : '');
+        body.append(what, why);
+        const step = c.status === 'fail' && (c.parameters || []).map((p) => PVE_STEP_OF[p]).find(Boolean);
+        if (step) {
+          const a = document.createElement('a'); a.href = '#'; a.textContent = `Change in step ${step}`;
+          a.addEventListener('click', (e) => { e.preventDefault(); pve.polling = false; pveGo(step); });
+          body.append(a);
+        }
+        li.append(st, body);
+        return li;
+      }));
+      if (job.state === 'running') { pveEl('pveNext').disabled = true; pveEl('pveBack').disabled = true; return; }
+      pve.polling = false;
+      clearTimeout(pve.timer);
+      pveEl('pveBack').disabled = false;
+      if (job.state === 'succeeded') {
+        pveEl('pveNext').hidden = true; pveEl('pveBack').hidden = true; pveEl('pveClose').textContent = 'Done';
+        const session = pve.session;
+        setTimeout(() => { if (pve.session === session && pveEl('pveWizard').open && !pve.polling) pveCloseWizard(); }, 4000);
+      } else { pveEl('pveNext').disabled = false; pveEl('pveNext').textContent = 'Run checks again'; }
+    }
+    async function pveWatch() {
+      clearTimeout(pve.timer);
+      if (!pve.polling || !pveEl('pveWizard').open) return;
+      try {
+        const s = await bm.get('status');
+        if (s && s.proxmox) { bm.status = s; pveShowResult(s.proxmox); }
+      } catch (err) { /* try again on the next round */ }
+      if (pve.polling) pve.timer = setTimeout(pveWatch, 3000);
+    }
+    async function pveNext() {
+      pveError('');
+      const next = pveEl('pveNext');
+      if (pve.step === 1) {
+        const conn = { endpoint: pveEl('pveEndpoint').value.trim(), username: pveEl('pveUser').value.trim() || 'root@pam',
+                       password: pveEl('pvePass').value, insecure: pveEl('pveInsecure').checked };
+        if (!conn.endpoint || !conn.password) { pveError('Enter the address and the root password.'); return; }
+        next.disabled = true; next.textContent = 'Connecting...';
+        let r;
+        try { r = await bm.call('proxmox-discover', conn); } catch (err) { r = { ok: false, message: String(err) }; }
+        next.disabled = false; next.textContent = 'Connect';
+        if (!r.ok) { pveError(r.message || 'Could not read Proxmox VE.'); return; }
+        pve.ctx = r; pve.conn = Object.assign(conn, { endpoint: r.endpoint });
+        pveEl('pveInfo').textContent = `Connected to Proxmox VE ${r.version}${r.cluster ? `, cluster ${r.cluster} (${r.nodes.length} nodes)` : ''} as ${r.user}.`;
+        ['pveStorage', 'pveIsoStorage', 'pveBridge'].forEach((id) => { pveEl(id).dataset.touched = ''; });
+        pveEl('pveVlan').value = (r.saved || {}).vlan || '';
+        pveFillNode(); pveFillIsos();
+        pveGo(2);
+      } else if (pve.step === 2) {
+        if (!pveEl('pveNode').value || !pveEl('pveStorage').value || !pveEl('pveIsoStorage').value || !pveEl('pveBridge').value) { pveError('Pick an online node, a storage for VM disks, a storage for ISOs and a bridge.'); return; }
+        const vlan = pveEl('pveVlan').value.trim();
+        if (vlan && !(Number(vlan) >= 1 && Number(vlan) <= 4094)) { pveError('A VLAN tag is 1-4094, or empty for none.'); return; }
+        pveFillIsos();
+        pveGo(3);
+      } else if (pve.step === 3) {
+        const p = pveIsoChoices();
+        if (!['ws2022', 'ws2025', 'win11'].some((k) => p[k].kind !== 'none')) { pveError('Pick at least one Windows version.'); return; }
+        const bad = Object.values(p).find((x) => x.kind === 'volume' && !/^[A-Za-z][A-Za-z0-9._-]*:iso\/.+\.iso$/i.test(x.path));
+        if (bad) { pveError('A volume id looks like local:iso/windows_11.iso.'); return; }
+        pveGo(4);
+      } else {
+        if (pve.polling) return;
+        next.disabled = true; pveEl('pveBack').disabled = true;
+        const r = await runAction('Setting up Proxmox VE...', '/api/benchmarkle/proxmox-setup', {
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pvePayload())
+        }, (res, payload) => payload.message || 'The setup could not start.', true);
+        if (!r || !r.res.ok || !r.payload.ok) { pveError((r && r.payload.message) || 'The setup could not start.'); next.disabled = false; pveEl('pveBack').disabled = false; return; }
+        bm.jobs.pveSetup = r.entry;
+        pve.polling = true;
+        pveEl('pveChecks').hidden = true;
+        pveEl('pveProgress').hidden = false; pveEl('pveProgress').textContent = 'Working: starting...';
+        next.disabled = true; pveEl('pveBack').disabled = true;
+        loadTesting();
+        pve.timer = setTimeout(pveWatch, 3000);
+      }
+    }
+    function pveOpen() {
+      const n = (bm.status && bm.status.proxmox) || {};
+      const saved = n.saved || {};
+      pve.ctx = null; pve.conn = null; pve.polling = false; pve.session += 1; clearTimeout(pve.timer);
+      pveEl('pveEndpoint').value = saved.endpoint || '';
+      pveEl('pveUser').value = saved.username || 'root@pam';
+      pveEl('pvePass').value = '';
+      pveEl('pveInsecure').checked = saved.insecure !== false;
+      pveEl('pveClose').textContent = 'Close';
+      pveGo(1);
+      pveEl('pveWizard').showModal();
+      (pveEl('pveEndpoint').value ? pveEl('pvePass') : pveEl('pveEndpoint')).focus();
+    }
+    function pveCloseWizard() { pve.polling = false; clearTimeout(pve.timer); pveEl('pvePass').value = ''; if (pve.conn) pve.conn.password = ''; pveEl('pveWizard').close(); }
+    pveEl('pveWizardBtn').addEventListener('click', pveOpen);
+    pveEl('pveClose').addEventListener('click', pveCloseWizard);
+    pveEl('pveWizard').addEventListener('cancel', () => { pve.polling = false; pveEl('pvePass').value = ''; });
+    pveEl('pveNext').addEventListener('click', pveNext);
+    pveEl('pveBack').addEventListener('click', () => { pve.polling = false; pveGo(Math.max(1, pve.step - 1)); });
+    pveEl('pveNode').addEventListener('change', pveFillForNode);
+    ['pveStorage', 'pveIsoStorage', 'pveBridge'].forEach((id) => pveEl(id).addEventListener('change', (e) => { e.target.dataset.touched = '1'; }));
+    pveEl('pvePass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); pveNext(); } });
+    pveEl('pveIsoLink').addEventListener('click', () => pveCloseWizard());
+    pveEl('pveRemoveBtn').addEventListener('click', async () => {
+      const env = (bm.status && bm.status.environment.slug) || 'your environment';
+      if (!confirm(`Remove the Proxmox VE settings (variables and secrets) of ${env} from GitHub? The runner, templates, VMs, tokens, monitoring and Terraform state stay as they are.`)) return;
+      const r = await runAction('Removing Proxmox VE...', '/api/benchmarkle/proxmox-remove', null,
+        (res, payload) => payload.message || 'The removal could not start.', true);
+      if (r && r.res.ok && r.payload.ok) bm.jobs.pveRemove = r.entry;
+      loadTesting();
+    });
+
     function renderRunner(s) {
       const r = s.runner;
       if (!r) return false;
@@ -2853,6 +3961,14 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
       document.getElementById('azSubscription').textContent = '';
       setTimeout(loadTesting, 2000);
     });
+    // Sign out of a cloud: the sign-in is only needed for Setup.ps1 and the Research Builder's check (docs/security.md)
+    for (const [btn, cloud, name] of [['azSignOutBtn', 'azure', 'Azure'], ['awsSignOutBtn', 'aws', 'AWS'], ['gcpSignOutBtn', 'gcp', 'Google Cloud']]) {
+      document.getElementById(btn).addEventListener('click', async () => {
+        if (!confirm(`Sign the appliance out of ${name}? Research keeps running: GitHub signs in to ${name} itself. Sign in again to run Setup.ps1 or the Research Builder's ${name} check.`)) return;
+        await bm.post('cloud-signout', { cloud }, `Signing out of ${name}...`, 'Signed out.');
+        loadTesting();
+      });
+    }
     document.getElementById('azCancelBtn').addEventListener('click', async () => {
       await bm.post('azure-cancel', {}, 'Stopping the Azure sign-in or setup...', 'Stopped.'); loadTesting();
     });
@@ -3244,7 +4360,7 @@ pveum acl modify / -role PVEAuditor -token 'telegraf@pve!monitoring'</pre>
 
     document.querySelectorAll('.collector').forEach((card) => {
       const type = card.dataset.collector;
-      const label = card.querySelector('h3').firstChild.textContent.trim();
+      const label = card.dataset.label || card.querySelector('h3, h4').firstChild.textContent.trim();
       const form = card.querySelector('form');
 
       form.addEventListener('submit', async (event) => {

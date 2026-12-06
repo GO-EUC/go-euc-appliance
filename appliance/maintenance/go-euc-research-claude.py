@@ -5,7 +5,7 @@ Called by go-euc-benchmarkle (command "claude-research") with JSON on stdin; the
 environment (ANTHROPIC_API_KEY), never on the command line. Runs in the appliance's own Python environment
 (/opt/go-euc/python, created by go-euc-install-test-tools.sh), which has the Anthropic SDK.
 
-stdin:  {"mode": "design" | "repair", "cloud": "azure" | "aws" | "gcp", "prompt": str, "docs": {repo path: text}, "context": {...},
+stdin:  {"mode": "design" | "repair", "cloud": "azure" | "aws" | "gcp" | "nutanix" | "vsphere" | "proxmox", "prompt": str, "docs": {repo path: text}, "context": {...},
          "current": research-dict-or-null, "problems": [str]}
 stdout: {"ok": true, "research": {...}, "explanation": str, "caveats": [str], "usage": {...}}
         or {"ok": false, "message": str}
@@ -32,7 +32,7 @@ OUTPUT_SCHEMA = {
     },
 }
 
-COMMON = """Follow the documents below exactly: "designing-a-research.md" is the method (shared by both clouds), the \
+COMMON = """Follow the documents below exactly: "designing-a-research.md" is the method (shared by every platform), the \
 cloud's README.md has the settings reference, its "test-scenario-catalogue.md" has a worked example for every test \
 type, the two "framework-limits.md" files say what the framework cannot do, and the schema is enforced. In particular:
 - One question with one variable where possible; put the question in research.description.
@@ -84,6 +84,58 @@ INSTRUCTIONS = {
                         "type (C4/N4 only Hyperdisk, N2/N2D only pd-*).\n"
                         "- Prefer machine types, image families and regions that the documents show working; mention any you "
                         "are unsure exist."),
+    "nutanix": "You design research files for Benchmarkle, the GO-EUC framework that benchmarks Windows VMs with OBUX. "
+               "This research runs on-prem on Nutanix CE (AHV): set \"cloud\": \"nutanix\" in the research block.\n\n" + COMMON.format(
+                   pinned="vm_count, vm_size (<vCPUs>vcpu-<memory>gb such as 4vcpu-16gb), image_sku (windows-server-2022, "
+                          "windows-server-2025 or windows-desktop-11, optionally with a -suffix for an own build), "
+                          "os_disk_size_gb, nutanix.cores_per_socket, obux.timeout_minutes",
+                   specific="- Use the Nutanix schema (research/config.nutanix.schema.json) and the Nutanix documents only: no "
+                            "Azure, AWS or GCP settings. Leave location out unless the person names clusters: without it the "
+                            "environment's NUTANIX_CLUSTER is used. The storage container and the subnet are environment "
+                            "settings, never research settings.\n"
+                            "- Shape rules after merging: the vCPUs of vm_size must be divisible by nutanix.cores_per_socket; "
+                            "windows-desktop-11 needs at least 2 vCPUs, 4 GB memory and a 64 GB OS disk.\n"
+                            "- The VMs of a scenario share the person's hardware: keep vm_count the same in every scenario "
+                            "(it is the load as well as the sample size), mind that vm_count x memory must fit the "
+                            "cluster's free memory, and say in the caveats that results are only comparable within one "
+                            "environment. Suggest recording the hardware in research.description."),
+    "vsphere": "You design research files for Benchmarkle, the GO-EUC framework that benchmarks Windows VMs with OBUX. "
+               "This research runs on-prem on VMware vSphere (an ESXi host managed by vCenter): set \"cloud\": \"vsphere\" in "
+               "the research block.\n\n" + COMMON.format(
+                   pinned="vm_count, vm_size (<vCPUs>vcpu-<memory>gb such as 4vcpu-16gb), image_sku (windows-server-2022, "
+                          "windows-server-2025 or windows-desktop-11, optionally with a -suffix for an own build), "
+                          "os_disk_size_gb, every key of the vsphere block you rely on, obux.timeout_minutes",
+                   specific="- Use the vSphere schema (research/config.vsphere.schema.json) and the vSphere documents only: no "
+                            "Azure, AWS, GCP or Nutanix settings. Leave location (the ESXi host) and vsphere.datastore out unless "
+                            "the person names them: without them the environment's VSPHERE_HOST and VSPHERE_DATASTORE are used.\n"
+                            "- Rules after merging: the vCPUs of vm_size must be divisible by vsphere.cores_per_socket; "
+                            "windows-desktop-11 needs at least 2 vCPUs, 4 GB memory and a 64 GB OS disk; "
+                            "vsphere.disk_provisioning thick or eager_zeroed needs vsphere.clone full; latency_sensitivity high "
+                            "needs memory_reservation true; cpu_reservation_mhz must not be above a cpu_limit_mhz that is set "
+                            "(-1 = unlimited, 0 is not allowed). A linked clone (the default) keeps the template's disk: "
+                            "os_disk_size_gb must be 128 for Windows Server and 64 for Windows 11, and the template's datastore; "
+                            "any other size or datastore needs vsphere.clone full.\n"
+                            "- Non-default vsphere settings become part of the recorded labels (sku, disk_sku); make sure no two "
+                            "scenarios end up with the same labels. Keep vm_count the same in every scenario (it is the load on "
+                            "the host as well as the sample size), mind that vm_count x memory must fit the host, and say in "
+                            "the caveats that results are only comparable within one environment."),
+    "proxmox": "You design research files for Benchmarkle, the GO-EUC framework that benchmarks Windows VMs with OBUX. "
+               "This research runs on-prem on Proxmox VE: set \"cloud\": \"proxmox\" in the research block.\n\n" + COMMON.format(
+                   pinned="vm_count, vm_size (<vCPUs>vcpu-<memory>gb such as 4vcpu-16gb), image_sku (windows-server-2022, "
+                          "windows-server-2025 or windows-desktop-11, optionally with a -suffix for an own build), "
+                          "os_disk_size_gb, every key of the proxmox block you rely on, obux.timeout_minutes",
+                   specific="- Use the Proxmox VE schema (research/config.proxmox.schema.json) and the Proxmox VE documents only: "
+                            "no Azure, AWS, GCP, Nutanix or vSphere settings. Leave location (the node) and proxmox.storage out "
+                            "unless the person names them: without them the environment's PROXMOX_NODE and PROXMOX_STORAGE are used.\n"
+                            "- Rules after merging: the vCPUs of vm_size must be divisible by proxmox.cores_per_socket; "
+                            "windows-desktop-11 needs at least 2 vCPUs, 4 GB memory and a 64 GB OS disk; proxmox.balloon_min_gb "
+                            "must be below the memory of vm_size; proxmox.cpu_limit must not be above its vCPUs. A linked clone "
+                            "(the default) stays on the template's storage: another proxmox.storage needs proxmox.clone full; "
+                            "Windows 11 linked clones need block storage (LVM-thin, ZFS, Ceph).\n"
+                            "- Non-default proxmox settings become part of the recorded labels (sku, disk_sku); make sure no two "
+                            "scenarios end up with the same labels. Keep vm_count the same in every scenario (it is the load on "
+                            "the node as well as the sample size), mind that vm_count x memory must fit the node, and say in the "
+                            "caveats that results are only comparable within one environment."),
 }
 
 
@@ -110,13 +162,13 @@ def user_message(req):
         lines += ["What the person wants to test:", req.get("prompt", ""), ""]
         if req.get("current"):
             lines += ["Start from their current draft and change it as asked:", json.dumps(req["current"], indent=2), ""]
-    label = {"aws": "AWS", "gcp": "Google Cloud"}.get(cloud, "Azure")
+    label = {"aws": "AWS", "gcp": "Google Cloud", "nutanix": "Nutanix CE", "vsphere": "VMware vSphere", "proxmox": "Proxmox VE"}.get(cloud, "Azure")
     lines += ["", f"Cloud: {label}",
               f"Existing research ids (don't reuse): {', '.join(ctx.get('existing_ids') or []) or 'none'}"]
     if ctx.get("locations"):
-        lines.append(f"{label} regions available to them: {', '.join(ctx['locations'])}")
+        lines.append(f"{label} {'clusters' if cloud == 'nutanix' else 'ESXi hosts' if cloud == 'vsphere' else 'nodes' if cloud == 'proxmox' else 'regions'} available to them: {', '.join(ctx['locations'])}")
     if ctx.get("account"):
-        where = {"aws": "AWS account", "gcp": "GCP project"}.get(cloud, "Azure subscription")
+        where = {"aws": "AWS account", "gcp": "GCP project", "nutanix": "Nutanix environment", "vsphere": "vSphere environment", "proxmox": "Proxmox VE environment"}.get(cloud, "Azure subscription")
         lines.append(f"Their {where}: {ctx['account']}")
     return "\n".join(lines)
 

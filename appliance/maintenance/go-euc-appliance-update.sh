@@ -112,6 +112,14 @@ if [[ -x /usr/local/bin/go-euc-grafana-dashboards.py ]]; then
   /usr/local/bin/go-euc-grafana-dashboards.py "${DASHBOARDS_DIR}" || echo "[full-update] WARN: dashboard normalisation failed."
 fi
 
+# Data source query timeout (seconds): the OBUX score panels take over a minute for a 10-run
+# test, past Grafana's default of 30 s. Added once to older appliances' provisioning file.
+DATASOURCE_FILE="${STACK_DIR}/grafana/provisioning/datasources/influxdb.yml"
+if [[ -f "${DATASOURCE_FILE}" ]] && ! grep -q '^      timeout:' "${DATASOURCE_FILE}"; then
+  echo "[full-update] Setting the InfluxDB data source timeout to 180 s..."
+  sed -i 's/^\(      defaultBucket: .*\)$/\1\n      timeout: 180/' "${DATASOURCE_FILE}" || true
+fi
+
 if [[ -f "${STACK_FILE}" ]]; then
   echo "[full-update] Restarting Grafana to reload dashboards..."
   docker compose -f "${STACK_FILE}" restart grafana || true
