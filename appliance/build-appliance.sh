@@ -188,9 +188,15 @@ growpart:
   ignore_growroot_disabled: false
 resize_rootfs: true
 EOF" \
+  --run-command "# The OVA boots from a VMware Paravirtual SCSI controller: its driver must be in the initramfs.
+grep -qx vmw_pvscsi /etc/initramfs-tools/modules || echo vmw_pvscsi >> /etc/initramfs-tools/modules" \
+  --run-command "update-initramfs -u -k all" \
+  --run-command "for i in /boot/initrd.img-*; do v=\"\${i#/boot/initrd.img-}\"; grep -q '/vmw_pvscsi\\.ko' \"/lib/modules/\$v/modules.builtin\" 2>/dev/null || lsinitramfs \"\$i\" | grep -q '/vmw_pvscsi\\.ko' || { echo \"vmw_pvscsi missing from \$i\" >&2; exit 1; }; done" \
   --run-command "truncate -s 0 /etc/machine-id" 2>&1 | tee "${VIRT_CUSTOMIZE_LOG}"
 
 echo "Converting disk to VMDK for OVA..."
+# The OVF gives the disk a VMware Paravirtual (pvscsi) controller. qemu-img has no pvscsi adapter type; the VMDK's
+# adapter type is only a hint and vSphere attaches the disk to the controller the OVF names.
 qemu-img convert -O vmdk -o adapter_type=lsilogic,subformat=streamOptimized "${QCOW2_PATH}" "${VMDK_PATH}"
 
 echo "Converting disk to VHD for Hyper-V..."
@@ -262,20 +268,20 @@ cat > "${OVF_PATH}" <<EOF
         <rasd:ResourceType>17</rasd:ResourceType>
       </Item>
       <Item>
-        <rasd:Description>SCSI Controller</rasd:Description>
+        <rasd:Description>VMware Paravirtual SCSI Controller</rasd:Description>
         <rasd:ElementName>SCSI Controller 0</rasd:ElementName>
         <rasd:InstanceID>4</rasd:InstanceID>
-        <rasd:ResourceSubType>lsilogic</rasd:ResourceSubType>
+        <rasd:ResourceSubType>VirtualSCSI</rasd:ResourceSubType>
         <rasd:ResourceType>6</rasd:ResourceType>
       </Item>
       <Item>
         <rasd:AddressOnParent>7</rasd:AddressOnParent>
         <rasd:AutomaticAllocation>true</rasd:AutomaticAllocation>
         <rasd:Connection>VM Network</rasd:Connection>
-        <rasd:Description>E1000 Ethernet adapter</rasd:Description>
+        <rasd:Description>VMXNET3 Ethernet adapter</rasd:Description>
         <rasd:ElementName>Ethernet 1</rasd:ElementName>
         <rasd:InstanceID>5</rasd:InstanceID>
-        <rasd:ResourceSubType>E1000</rasd:ResourceSubType>
+        <rasd:ResourceSubType>VmxNet3</rasd:ResourceSubType>
         <rasd:ResourceType>10</rasd:ResourceType>
       </Item>
     </VirtualHardwareSection>
