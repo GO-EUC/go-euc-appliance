@@ -7,7 +7,7 @@ routes = [{ pattern = "auth.go-euc.com", custom_domain = true }]
 
 [vars]
 # The Google OAuth client (Web application) whose only redirect URI is https://auth.go-euc.com/callback.
-GOOGLE_CLIENT_ID = ""
+GOOGLE_CLIENT_ID = "537666517642-vj22tvg5s6t90ev0qfsgpuhbunhoalco.apps.googleusercontent.com"
 
 # Secrets (npx wrangler secret put <NAME>), never in this file:
 #   GOOGLE_CLIENT_SECRET  the Google OAuth client's secret

@@ -24,3 +24,6 @@ __pycache__/
 
 
 *.env
+# Cloudflare Wrangler local state (account details)
+.wrangler/
+node_modules/

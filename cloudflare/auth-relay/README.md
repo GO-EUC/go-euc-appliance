@@ -8,7 +8,7 @@ A Cloudflare Worker at `https://auth.go-euc.com` that gives every GO-EUC applian
 2. The browser goes to `https://auth.go-euc.com/start?return=<appliance origin>&nonce=<code>`. The relay signs both into the OAuth `state` (HMAC, 10 minutes) and sends the browser to Google (`openid email`).
 3. Google returns to `https://auth.go-euc.com/callback`. The relay checks the state, exchanges the code with the client secret, and checks the ID token's issuer, audience, expiry and `email_verified`.
 4. The relay sends the browser to `<appliance origin>/login/google/callback?note=<note>`. The note says `{email, hd, aud: appliance origin, nonce, iat, exp}` (valid for 2 minutes) and is signed with the relay's **Ed25519** key.
-5. The appliance (`go-euc-webfiles.py`) checks the signature with the public key built into it (`GOOGLE_RELAY_KEY`), that the note is for its own origin and this browser's unused code, and that the address is on its allow-list: an address, or a Google Workspace domain confirmed by Google's `hd` claim. Then it starts the same session as the password.
+5. The appliance (`go-euc-webfiles.py`) checks the signature with the public key built into it (`GOOGLE_RELAY_KEY`), that the note is for its own origin and this browser's unused code, and that the address is on its allow-list: an address, or a Google Workspace domain confirmed by Google's `hd` claim. Then it starts the same session as the password. GO-EUC members (`go-euc.com` Workspace accounts) are on every appliance's list out of the box; its owner can switch that off.
 
 The relay stores nothing and has no logging of its own. A note is useless on any other appliance or in any other browser, and only once. The appliance password keeps working when the relay or Google is down.
 

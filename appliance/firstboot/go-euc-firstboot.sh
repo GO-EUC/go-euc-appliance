@@ -1527,9 +1527,12 @@ EOF
           <button id="ssoForgetBtn" type="button" hidden>Remove</button>
           <div class="monitor" id="googleLogin">
             <h4>Continue with Google on the sign-in page <span id="googleLoginBadge" class="badge">checking...</span></h4>
-            <p class="hint">A Google button on this appliance's sign-in page, next to the password, on your local network too. It needs no DNS name or Google client of your own: Google signs in through GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>), which sends you back to this appliance with a signed note. Only the accounts below get in: addresses (<code>name@example.com</code>) or whole Google Workspace domains (<code>@example.com</code>), one per line. Empty hides the button.</p>
-            <label for="googleLoginAllow">Allowed Google accounts</label>
+            <p class="hint">A Google button on this appliance's sign-in page, next to the password, on your local network too. It needs no DNS name or Google client of your own: Google signs in through GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>), which sends you back to this appliance with a signed note. Only the accounts allowed here get in.</p>
+            <label class="check"><input type="checkbox" id="googleLoginGoeuc"> GO-EUC members (go-euc.com Google Workspace accounts) can sign in, with full access</label>
+            <p class="hint">On by default, so the GO-EUC team can help on any appliance. Switch it off if only your own people should get in.</p>
+            <label for="googleLoginAllow">Also allowed</label>
             <textarea id="googleLoginAllow" rows="3" placeholder="you@example.com&#10;@example.org" spellcheck="false"></textarea>
+            <p class="hint">Addresses (<code>name@example.com</code>) or whole Google Workspace domains (<code>@example.com</code>), one per line. With nobody allowed, the button is hidden.</p>
             <button id="googleLoginSave" class="primary" type="button">Save</button>
           </div>
         </div>
@@ -2433,16 +2436,19 @@ EOF
       try {
         const g = await (await fetch('/api/google-login', { cache: 'no-store' })).json();
         document.getElementById('googleLoginAllow').value = (g.allow || []).join('\n');
+        document.getElementById('googleLoginGoeuc').checked = g.goeuc !== false;
         document.getElementById('googleLoginRelay').textContent = (g.relay || '').replace(/^https:\/\//, '');
-        setBadge(document.getElementById('googleLoginBadge'), g.allow && g.allow.length ? 'on' : 'off', g.allow && g.allow.length ? 'ok' : '');
+        const on = g.goeuc !== false || (g.allow && g.allow.length);
+        setBadge(document.getElementById('googleLoginBadge'), on ? 'on' : 'off', on ? 'ok' : '');
       } catch (err) {
         setBadge(document.getElementById('googleLoginBadge'), 'unavailable', 'err');
       }
     }
     document.getElementById('googleLoginSave').addEventListener('click', async () => {
       const allow = document.getElementById('googleLoginAllow').value;
+      const goeuc = document.getElementById('googleLoginGoeuc').checked;
       await runAction('Saving the Google accounts for the sign-in page...', '/api/google-login', {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow })
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow, goeuc })
       }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
       loadGoogleLogin();
     });

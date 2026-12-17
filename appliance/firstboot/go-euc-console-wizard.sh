@@ -59,6 +59,8 @@ APPLIANCE_DNS="${APPLIANCE_DNS:-${DEFAULT_DNS:-1.1.1.1,8.8.8.8}}"
 echo
 echo "Appliance login user is: goeucadmin"
 echo "This account is also the login for the appliance web page (https://<appliance>/)."
+echo "GO-EUC members (go-euc.com Google accounts) can also sign in to the web page with Google;"
+echo "switch that off under Setup > 6 Google sign-in if only your own people should get in."
 echo "The default password must be replaced (minimum 8 characters)."
 while true; do
   read -r -s -p "Enter new goeucadmin password: " APPLIANCE_LOGIN_PASSWORD
