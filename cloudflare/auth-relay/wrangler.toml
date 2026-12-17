@@ -12,11 +12,11 @@ GOOGLE_CLIENT_ID = "537666517642-vj22tvg5s6t90ev0qfsgpuhbunhoalco.apps.googleuse
 MEMBER_DOMAIN = "go-euc.com"
 TUNNEL_DOMAIN = "go-euc.com"
 # GO-EUC's Cloudflare account and the go-euc.com zone (dashboard: the zone's Overview, right column). Empty: no tunnels.
-CF_ACCOUNT_ID = ""
-CF_ZONE_ID = ""
+CF_ACCOUNT_ID = "de6f257ea8cf341c9520bcb604f9d677"
+CF_ZONE_ID = "ad1a1875443167a27719bdedb0c335df"
 # Cloudflare Access in front of every tunnel name: the Zero Trust team domain (<team>.cloudflareaccess.com) and the
 # Google Workspace login's ID (Zero Trust > Settings > Authentication). Empty team domain: no Access.
-ACCESS_TEAM_DOMAIN = ""
+ACCESS_TEAM_DOMAIN = "spring-tooth-7f6f.cloudflareaccess.com"
 ACCESS_IDP_ID = ""
 
 # Secrets (npx wrangler secret put <NAME>), never in this file:
