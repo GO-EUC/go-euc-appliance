@@ -529,8 +529,11 @@ def _match_collector_route(path):
 # from the /login page lets it through, and so does an HTTP basic auth header with the same login (scripts, curl -u).
 # Sessions live in SESSION_FILE (root-only) and end when the password changes (the htpasswd line is part of them).
 # /telegraf/ keeps nginx's own basic auth: Windows clients download from it with a username and password.
-# Google: /login/google (nginx asks the sign-in container, goeuc-oauth2, which only signs in the allowed addresses)
-# passes the Google address in X-GOEUC-Google-Email to /api/session/google, which starts the same kind of session.
+# Continue with Google: GO-EUC's sign-in relay (GOOGLE_RELAY, a Cloudflare Worker, cloudflare/auth-relay) is the one fixed
+# Google OAuth callback for every appliance, so it works on a private IP too. /api/session/google/start gives the browser
+# a one-time code (cookie, 10 minutes) and sends it to the relay; the relay returns it to /login/google/callback with a
+# note signed by its Ed25519 key (GOOGLE_RELAY_KEY): the Google address, this appliance's origin and that code, valid
+# for two minutes. Only addresses and Google Workspace domains in GOOGLE_LOGIN_FILE get a session.
 HTPASSWD_FILE = "/opt/influx-grafana/nginx/auth/htpasswd"
 SESSION_FILE = "/var/lib/go-euc/web-sessions.json"
 SESSION_COOKIE = "goeuc_session"
@@ -541,6 +544,12 @@ LOGIN_PAUSE = 60              # seconds
 BASIC_CACHE_SECONDS = 300
 SSO_SETTINGS_FILE = "/etc/go-euc/sso.env"
 RELEASE_FILE = "/etc/go-euc/release"
+GOOGLE_RELAY = "https://auth.go-euc.com"
+GOOGLE_RELAY_KEY = "rzREBZHCbp3MJZ2SBZhKJuReSRff3t1eLj3LGTTDbSs"  # the relay's Ed25519 public key (raw, base64url)
+GOOGLE_LOGIN_FILE = "/etc/go-euc/google-login.env"  # GOOGLE_LOGIN_ALLOW=name@example.com,@example.org
+GOOGLE_COOKIE = "goeuc_google"
+GOOGLE_PENDING_SECONDS = 600
+_google_pending = {}         # one-time code -> {"origin", "next", "remember", "exp"}
 _session_lock = threading.Lock()
 _login_fails = {}             # client address -> [failures, paused until]
 _basic_ok = {}                # sha256 of an Authorization header -> (valid until, htpasswd fingerprint)
@@ -672,9 +681,68 @@ def _basic_valid(headers, addr):
     return False
 
 
+def _google_allow():
+    """The allow-list: (addresses, domains), lower case."""
+    raw = _read_env_file(GOOGLE_LOGIN_FILE).get("GOOGLE_LOGIN_ALLOW", "")
+    emails, domains = set(), set()
+    for item in re.split(r"[\s,;]+", raw.lower()):
+        if item.startswith("@") and _is_valid_domain(item[1:]):
+            domains.add(item[1:])
+        elif re.fullmatch(r"[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}", item):
+            emails.add(item)
+    return emails, domains
+
+
+def _google_allowed(email, hd):
+    """An allowed address, or a Google Workspace account of an allowed domain (Google's own hd claim, not just the
+    address: anyone can make a Google account with any address they can receive mail on)."""
+    emails, domains = _google_allow()
+    email, hd = (email or "").lower(), (hd or "").lower()
+    return email in emails or (bool(hd) and hd in domains and email.endswith("@" + hd))
+
+
+def _save_google_allow(raw_body):
+    try:
+        data = json.loads(raw_body.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"ok": False, "message": "Send JSON: {\"allow\": \"name@example.com, @example.org\"}."}
+    items = [i for i in re.split(r"[\s,;]+", str(data.get("allow", "")).strip().lower()) if i]
+    bad = [i for i in items if not ((i.startswith("@") and _is_valid_domain(i[1:]))
+                                    or re.fullmatch(r"[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}", i))]
+    if bad:
+        return 400, {"ok": False, "message": f"Not an address or @domain: {', '.join(bad[:5])}."}
+    if len(items) > 200:
+        return 400, {"ok": False, "message": "At most 200 addresses and domains."}
+    os.makedirs(os.path.dirname(GOOGLE_LOGIN_FILE), exist_ok=True)
+    fd = os.open(GOOGLE_LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("# Continue with Google on the sign-in page: allowed addresses and @domains (go-euc-webfiles.py).\n")
+        fh.write(f"GOOGLE_LOGIN_ALLOW={shlex.quote(','.join(items))}\n")
+    return 200, {"ok": True, "allow": items, "relay": GOOGLE_RELAY,
+                 "message": "Saved." if items else "Saved: Continue with Google is hidden (nothing allowed)."}
+
+
+def _verify_relay_note(note):
+    """The relay's note as a dict when its Ed25519 signature is valid, else None."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    def unb64(value):
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+    try:
+        body, sig = str(note).split(".")
+        Ed25519PublicKey.from_public_bytes(unb64(GOOGLE_RELAY_KEY)).verify(unb64(sig), body.encode())
+        data = json.loads(unb64(body))
+    except (ValueError, InvalidSignature, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _session_status(external):
     sso = _read_env_file(SSO_SETTINGS_FILE).get("SSO_STATE", "off")
-    out = {"ok": True, "local": not external, "google": sso in ("testing", "on")}
+    emails, domains = _google_allow()
+    out = {"ok": True, "local": not external, "google": bool(emails or domains) and not external}
     out["login_page"] = os.path.exists(os.path.join(PUBLIC_DIR, "login", "index.html"))
     if not external:  # the appliance's name and release only for its own network
         out["hostname"] = socket.gethostname()
@@ -816,28 +884,86 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _session_google(self):
-        """After a Google sign-in: nginx reached this only past the sign-in container, and set the header itself."""
-        email = (self.headers.get("X-GOEUC-Google-Email") or "").strip()
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        target = _safe_next((query.get("next") or ["/"])[0])
-        if self.headers.get("X-GOEUC-External") == "1" or not re.match(r"^[^@\s]+@[^@\s]+$", email):
-            self.send_response(302)
-            self.send_header("Location", "/login?google=failed")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        remember = (query.get("remember") or ["0"])[0] == "1"
-        token = _new_session(email, remember, self._client_addr())
-        cookie = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Lax"
-        if remember:
-            cookie += f"; Max-Age={SESSION_LONG}"
+    def _redirect(self, location, cookies=()):
         self.send_response(302)
-        self.send_header("Location", target)
+        self.send_header("Location", location)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Set-Cookie", cookie)
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _session_google_start(self, raw_body):
+        """Continue with Google: a one-time code for this browser, and the relay link."""
+        if self.headers.get("X-GOEUC-External") == "1":
+            self._send_json(403, {"ok": False, "message": "From outside the appliance's network, sign in with Google sign-in."})
+            return
+        emails, domains = _google_allow()
+        if not (emails or domains):
+            self._send_json(404, {"ok": False, "message": "Continue with Google isn't set up on this appliance."})
+            return
+        try:
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        origin = str(data.get("origin", ""))
+        if not re.fullmatch(r"https://[A-Za-z0-9.\-]+(:[0-9]{1,5})?|https://\[[0-9a-fA-F:]+\](:[0-9]{1,5})?", origin):
+            self._send_json(400, {"ok": False, "message": "Open the sign-in page over https."})
+            return
+        nonce = secrets.token_urlsafe(32)
+        now = time.time()
+        with _session_lock:
+            for key in [k for k, v in _google_pending.items() if v["exp"] < now]:
+                _google_pending.pop(key, None)
+            if len(_google_pending) >= 500:
+                self._send_json(429, {"ok": False, "message": "Too many sign-ins in progress: try again in a few minutes."})
+                return
+            _google_pending[nonce] = {"origin": origin, "next": _safe_next(data.get("next")),
+                                      "remember": bool(data.get("remember")), "exp": now + GOOGLE_PENDING_SECONDS}
+        query = urllib.parse.urlencode({"return": origin, "nonce": nonce})
+        body = json.dumps({"ok": True, "url": f"{GOOGLE_RELAY}/start?{query}"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", f"{GOOGLE_COOKIE}={nonce}; Path=/login/google; HttpOnly; Secure; SameSite=Lax; "
+                                       f"Max-Age={GOOGLE_PENDING_SECONDS}")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _session_google_callback(self):
+        """Back from the relay: check the note, this browser's one-time code and the allow-list, then sign in."""
+        clear = f"{GOOGLE_COOKIE}=; Path=/login/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        note = _verify_relay_note((query.get("note") or [""])[0])
+        try:
+            jar = http.cookies.SimpleCookie(self.headers.get("Cookie") or "")
+            nonce = jar[GOOGLE_COOKIE].value if GOOGLE_COOKIE in jar else ""
+        except http.cookies.CookieError:
+            nonce = ""
+        with _session_lock:
+            pending = _google_pending.pop(nonce, None) if nonce else None
+        now = time.time()
+        why = ""
+        if not note:
+            why = "note"
+        elif not pending or pending["exp"] < now or not hmac.compare_digest(str(note.get("nonce", "")), nonce):
+            why = "expired"
+        elif note.get("v") != 1 or note.get("aud") != pending["origin"] or not (note.get("iat", 0) - 60 <= now < note.get("exp", 0)):
+            why = "note"
+        elif self.headers.get("X-GOEUC-External") == "1":
+            why = "external"
+        elif not _google_allowed(note.get("email"), note.get("hd")):
+            why = "not-allowed"
+        if why:
+            self._redirect(f"/login?google=failed&why={why}", [clear])
+            return
+        token = _new_session(note["email"], pending["remember"], self._client_addr())
+        cookie = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Lax"
+        if pending["remember"]:
+            cookie += f"; Max-Age={SESSION_LONG}"
+        self._redirect(pending["next"], [cookie, clear])
 
     def _session_logout(self):
         _end_session(_cookie_token(self.headers))
@@ -854,8 +980,12 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/session/check":
             self._session_check()
             return
-        if path == "/api/session/google":
-            self._session_google()
+        if path == "/api/session/google/callback":
+            self._session_google_callback()
+            return
+        if path == "/api/google-login":
+            emails, domains = _google_allow()
+            self._send_json(200, {"ok": True, "allow": sorted(emails) + sorted("@" + d for d in domains), "relay": GOOGLE_RELAY})
             return
         if path == "/api/session/status":
             self._send_json(200, _session_status(self.headers.get("X-GOEUC-External") == "1"))
@@ -1007,18 +1137,23 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 return
             self._send_json(*_iso_upload_chunk(urllib.parse.urlsplit(self.path).query, self.rfile.read(content_length)))
             return
-        if urllib.parse.urlsplit(self.path).path in ("/api/session/login", "/api/session/logout"):
+        if urllib.parse.urlsplit(self.path).path in ("/api/session/login", "/api/session/logout", "/api/session/google/start"):
             if content_length > 8192:
                 self.send_error(413, "Request too large")
                 return
             raw = self.rfile.read(content_length) if content_length > 0 else b""
             if self.path == "/api/session/login":
                 self._session_login(raw)
+            elif self.path == "/api/session/google/start":
+                self._session_google_start(raw)
             else:
                 self._session_logout()
             return
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
 
+        if self.path == "/api/google-login":
+            self._send_json(*_save_google_allow(raw_body))
+            return
         if self.path == "/api/appliance-release/check":
             self._send_json(*_json_cmd([RELEASE_CMD, "check"], timeout=60))
             return

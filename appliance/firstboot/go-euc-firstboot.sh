@@ -1168,7 +1168,7 @@ EOF
     label { display: block; font-weight: 700; font-size: 14px; margin: 14px 0 6px; color: #fff; }
     label.check { font-weight: 500; display: flex; gap: .55rem; align-items: center; color: var(--text); }
     input[type=radio], input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
-    input[type=text], input[type=email], input[type=password] { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500;
+    input[type=text], input[type=email], input[type=password], textarea { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500;
       color: var(--text); background: var(--bg-deep); border: 2px solid transparent; border-radius: 8px; outline: none; transition: border-color .2s ease-in-out; }
     select { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500; color: var(--text);
              background: var(--bg-deep); border: 2px solid transparent; border-radius: 8px; outline: none; }
@@ -1525,6 +1525,13 @@ EOF
           <button id="ssoSetupBtn" class="primary" type="button">Set up Google sign-in...</button>
           <button id="ssoOffBtn" type="button" hidden>Switch off</button>
           <button id="ssoForgetBtn" type="button" hidden>Remove</button>
+          <div class="monitor" id="googleLogin">
+            <h4>Continue with Google on the sign-in page <span id="googleLoginBadge" class="badge">checking...</span></h4>
+            <p class="hint">A Google button on this appliance's sign-in page, next to the password, on your local network too. It needs no DNS name or Google client of your own: Google signs in through GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>), which sends you back to this appliance with a signed note. Only the accounts below get in: addresses (<code>name@example.com</code>) or whole Google Workspace domains (<code>@example.com</code>), one per line. Empty hides the button.</p>
+            <label for="googleLoginAllow">Allowed Google accounts</label>
+            <textarea id="googleLoginAllow" rows="3" placeholder="you@example.com&#10;@example.org" spellcheck="false"></textarea>
+            <button id="googleLoginSave" class="primary" type="button">Save</button>
+          </div>
         </div>
       </div>
 
@@ -2420,6 +2427,26 @@ EOF
       }
     }
     loadHostname();
+
+    // Setup step 6, Continue with Google on the sign-in page: the allow-list (go-euc-webfiles.py, /api/google-login).
+    async function loadGoogleLogin() {
+      try {
+        const g = await (await fetch('/api/google-login', { cache: 'no-store' })).json();
+        document.getElementById('googleLoginAllow').value = (g.allow || []).join('\n');
+        document.getElementById('googleLoginRelay').textContent = (g.relay || '').replace(/^https:\/\//, '');
+        setBadge(document.getElementById('googleLoginBadge'), g.allow && g.allow.length ? 'on' : 'off', g.allow && g.allow.length ? 'ok' : '');
+      } catch (err) {
+        setBadge(document.getElementById('googleLoginBadge'), 'unavailable', 'err');
+      }
+    }
+    document.getElementById('googleLoginSave').addEventListener('click', async () => {
+      const allow = document.getElementById('googleLoginAllow').value;
+      await runAction('Saving the Google accounts for the sign-in page...', '/api/google-login', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow })
+      }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
+      loadGoogleLogin();
+    });
+    loadGoogleLogin();
 
     // Setup step 6: Google sign-in for everything opened from outside (go-euc-sso.py, /api/sso/...).
     const sso = { status: null, step: 1, poll: null };
