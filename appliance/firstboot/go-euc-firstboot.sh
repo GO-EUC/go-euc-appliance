@@ -3700,6 +3700,7 @@ EOF
       }
       if (p && p.applied) await confirmNetwork();
       else if (p) netEl('netInfo').textContent = 'Applying the network change...';
+      else if (s.configured && s.configured !== s.mode) netEl('netInfo').textContent = `The saved settings say ${s.configured === 'dhcp' ? 'DHCP' : 'a static address'}, but the appliance uses ${s.mode === 'dhcp' ? 'DHCP' : 'a static address'}: Apply once to make them match.`;
       if (p) netTimer = setTimeout(loadNetwork, 3000);
     }
     netEl('netModeDhcp').addEventListener('change', netShowStatic);

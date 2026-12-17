@@ -529,11 +529,11 @@ def _network_status():
     route = _run_text(["ip", "route", "show", "default"]).split()
     iface = route[route.index("dev") + 1] if "dev" in route else ""
     gateway = route[route.index("via") + 1] if "via" in route else ""
-    address = ""
+    address, dynamic = "", False
     for line in _run_text(["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"]).splitlines() if iface else []:
         parts = line.split()
         if len(parts) > 3:
-            address = parts[3]
+            address, dynamic = parts[3], "dynamic" in parts  # a DHCP lease is "dynamic"
             break
     dns = []
     for line in _run_text(["resolvectl", "dns", iface] if iface else ["true"]).splitlines():
@@ -543,8 +543,11 @@ def _network_status():
         mac = open(f"/sys/class/net/{iface}/address", encoding="utf-8").read().strip() if iface else ""
     except OSError:
         mac = ""
-    mode = config.get("APPLIANCE_NET_MODE") or ("static" if config.get("APPLIANCE_STATIC_IP_CIDR") else "dhcp")
-    return {"ok": True, "mode": mode, "iface": iface, "address": address, "gateway": gateway, "dns": dns, "mac": mac,
+    # What is in effect (the address itself) and what is saved (config.env): they differ when a netplan file was
+    # changed by hand, for example.
+    configured = config.get("APPLIANCE_NET_MODE") or ("static" if config.get("APPLIANCE_STATIC_IP_CIDR") else "dhcp")
+    mode = "dhcp" if dynamic else ("static" if address else configured)
+    return {"ok": True, "mode": mode, "configured": configured, "iface": iface, "address": address, "gateway": gateway, "dns": dns, "mac": mac,
             "https_port": _web_ports()["https"], "pending": _network_pending(), "try_seconds": NETWORK_TRY_SECONDS}
 
 
@@ -582,7 +585,7 @@ def _set_network(raw_body):
             return 400, {"ok": False, "message": "DNS servers: IPv4 addresses, separated by commas."}
         if not dns:
             return 400, {"ok": False, "message": "Enter at least one DNS server."}
-        if str(iface) == now["address"] and str(gateway) == now["gateway"] and now["mode"] == "static" \
+        if str(iface) == now["address"] and str(gateway) == now["gateway"] and now["mode"] == now["configured"] == "static" \
                 and dns == now["dns"][:len(dns)]:
             return 200, {"ok": True, "changed": False, "message": "These are the current settings already."}
         if str(iface.ip) != now["address"].split("/")[0] and subprocess.run(
@@ -591,7 +594,7 @@ def _set_network(raw_body):
         args, target = [str(iface), str(gateway), ",".join(dns)], str(iface.ip)
     else:
         return 400, {"ok": False, "message": "mode: dhcp or static."}
-    if mode == "dhcp" and now["mode"] == "dhcp":
+    if mode == "dhcp" and now["mode"] == "dhcp" and now["configured"] == "dhcp":
         return 200, {"ok": True, "changed": False, "message": "The appliance uses DHCP already."}
     # Applying the change can cut this very connection: run it a few seconds later as its own systemd unit, so this
     # response reaches the browser first.
