@@ -212,6 +212,8 @@ Things to know before forwarding:
 | `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
 | `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter (your lab) and its ESXi hosts | 443 | On-Prem Providers → VMware vSphere: the wizard (REST, read-only) and benchmarkle's `Setup.ps1` / `Test-Environment.ps1` in the runner image; Packer uploads ISOs to the datastore through the hosts |
+| `region1.v2.argotunnel.com`, `region2.v2.argotunnel.com` | 7844 (TCP and UDP) | GO-EUC tunnel: `cloudflared` (container `goeuc-cloudflared`) connects to Cloudflare |
+| `auth.go-euc.com` | 443 | GO-EUC tunnel: the appliance asks GO-EUC's relay for its tunnel, and to remove it |
 | `auth.go-euc.com`, `accounts.google.com` | 443 | *Continue with Google*: the browser (not the appliance) goes to GO-EUC's sign-in relay and Google; the appliance checks the relay's note offline |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
 | Prism Central | 9440 | On-Prem Providers → Nutanix CE: the wizard's look-ups and `scripts/nutanix/Setup.ps1`; the runner's image builds, deploys and cleanup |

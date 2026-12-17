@@ -13,6 +13,8 @@ You need:
 
 Pick one of the three setups below. The first is the default.
 
+**GO-EUC members don't need any of this:** the [GO-EUC tunnel](#go-euc-tunnel-no-public-ip-needed) gives the appliance `https://<your first name>.go-euc.com` with a Google sign-in, without a public IP, DNS name, port forwarding or certificate.
+
 ## What's exposed, and what protects it
 
 Forwarding 80 and 443 exposes the appliance's web server (nginx). Everything behind it has a login:
@@ -153,6 +155,18 @@ Everything that contains the appliance's address follows the switch automaticall
 **Certificates on the alternative ports.** Let's Encrypt always checks a domain on port **80**, and that can't be changed. With port 80 in use by something else, the appliance can't get a certificate by itself. You have two options:
 - **Keep the self-signed certificate.** Browsers show a warning, and Telegraf skips verification (as in the lab). This is the simplest.
 - **Pass the check through.** If whatever answers port 80 is a web server you control, have it send `http://goeuc.example.com/.well-known/acme-challenge/` to `http://<appliance-ip>:8080`. The appliance's *Let's Encrypt setup* then works, renewals included. If it's a reverse proxy anyway, setup 2 is simpler.
+
+## GO-EUC tunnel: no public IP needed
+
+For GO-EUC members (go-euc.com Google accounts). *Setup → Access → GO-EUC tunnel* → **Set up with Google**: you sign in with your GO-EUC Google account, GO-EUC's sign-in relay (`auth.go-euc.com`) creates a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) in GO-EUC's Cloudflare account, and the appliance starts `cloudflared` (container `goeuc-cloudflared`) with it. Within a minute the appliance answers at `https://<your first name>.go-euc.com`, with Cloudflare's certificate.
+
+- **The address** is your Google account's first name, without accents (`José` → `jose`). When another member already has it: first name and your last name's initial (`ryan-v`), then the full last name, then a number. GO-EUC's own names (`www`, `auth` and the like) are never handed out.
+- **One tunnel per member.** Setting one up on another appliance (or again on this one) moves your address there; the previous appliance's tunnel stops. *Remove* on the card deletes the tunnel and its address.
+- **Who gets in:** through the tunnel only GO-EUC members, whatever *From outside, only Google* says: the landing page, `/api/`, the Research Builder, Grafana, Portainer and GO-EUC Web. They sign in with their GO-EUC Google account at **Cloudflare Access**, before anything reaches the appliance, and the appliance accepts that sign-in (nobody signs in twice; Grafana signs you in as your Google address). *Sign out* ends both. The password works on the local network only. `/config.txt` is never served through the tunnel.
+- **Machines keep their own access** (Cloudflare Access lets these paths through): the InfluxDB API with a token (`https://<name>.go-euc.com/influx` or `/api/v2/`, see below), for test machines in the cloud, and the Telegraf downloads (`/telegraf/`, basic auth). To have the Telegraf configs and `config.txt` use the tunnel's address, set it as the *public host name* (*Setup → 1*).
+- **Only the web server (443) goes through it:** not the InfluxDB UI (8086), Portainer's own port (9443) or SSH.
+- **Needs:** *Continue with Google* on (*Setup → 6*), and outbound access from the appliance to Cloudflare on **port 7844** (TCP and UDP; `region1.v2.argotunnel.com`, `region2.v2.argotunnel.com`) and to `auth.go-euc.com` on 443. Nothing inbound.
+- **Traffic passes through Cloudflare:** HTTPS ends at Cloudflare's edge and is encrypted again on the way to the appliance (`cloudflared`, then nginx's tunnel-only port 8443 on the Docker network). The tunnel lives in GO-EUC's Cloudflare account, under GO-EUC's name: use it for lab work, within [Cloudflare's terms](https://www.cloudflare.com/website-terms/).
 
 ## Using the appliance's InfluxDB from outside
 

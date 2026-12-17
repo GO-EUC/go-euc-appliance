@@ -1188,7 +1188,8 @@ server {
   # if it is missing, the glob matches nothing and everyone is denied.
   location = /config.txt {
     auth_basic off;
-    # A reverse proxy's requests come from its own (often local) address: anything that passed through one
+    if ($goeuc_tunnel) { return 403; }
+    # Never through the GO-EUC tunnel (above), and a reverse proxy's requests come from its own (often local) address: anything that passed through one
     # (it adds X-Forwarded-For or Forwarded) is refused, so the file never reaches the internet that way.
     if ($http_x_forwarded_for) { return 403; }
     if ($http_forwarded) { return 403; }
@@ -1612,6 +1613,16 @@ EOF
         </form>
         <p class="hint">Safe to try: unless you reach this page at the new address within 5 minutes (it confirms by itself once it loads there), the appliance goes back to its current settings. Telegraf configs and <code>config.txt</code> follow the new address; Telegraf already installed on Windows machines needs the new config, unless a public host name is set (step 1).</p>
         <p class="hint" id="netInfo"></p>
+      </div>
+      <div class="card step" id="tunnelCard">
+        <h3>GO-EUC tunnel <span id="tunnelBadge" class="badge">checking...</span></h3>
+        <p>Open this appliance from anywhere at <strong>https://&lt;your first name&gt;.go-euc.com</strong>: no public IP, port forwarding or certificate needed. Sign in with your GO-EUC Google account and GO-EUC's sign-in relay creates a Cloudflare Tunnel for you; the appliance only connects out, to Cloudflare.</p>
+        <p class="hint" id="tunnelLinkLine" hidden>Address: <a id="tunnelLink" target="_blank" rel="noopener"></a></p>
+        <table class="kv" id="tunnelNow" hidden></table>
+        <p class="hint">Through the tunnel only GO-EUC members get in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web): they sign in with Google at Cloudflare (Cloudflare Access) before anything reaches the appliance, once. The password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. One tunnel per member: setting one up on another appliance moves your address there.</p>
+        <p class="hint" id="tunnelInfo"></p>
+        <button id="tunnelStartBtn" class="primary" type="button">Set up with Google</button>
+        <button id="tunnelRemoveBtn" type="button" hidden>Remove</button>
       </div>
       </div>
 
@@ -2223,14 +2234,16 @@ EOF
         return res;
       };
       const signOut = document.getElementById('signOut');
+      let viaAccess = false;  // signed in at Cloudflare Access (GO-EUC tunnel)
       nativeFetch('/api/session/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : {}).then((s) => {
         if (s.login_page) signOut.hidden = false;
+        viaAccess = Boolean(s.access);
       }).catch(() => {});
       signOut.addEventListener('click', async (e) => {
         e.preventDefault();
         leaving = true;
         try { await nativeFetch('/api/session/logout', { method: 'POST' }); } catch (err) { /* signed out below anyway */ }
-        location.href = '/login';
+        location.href = viaAccess ? '/cdn-cgi/access/logout' : '/login';
       });
     })();
     // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
@@ -3699,6 +3712,79 @@ EOF
       netTimer = setTimeout(loadNetwork, 5000);
     });
     loadNetwork();
+
+    // Setup > Access > GO-EUC tunnel (go-euc-tunnel.py, /api/tunnel): set up with a GO-EUC member's Google sign-in
+    // through the relay, which comes back to /api/tunnel/callback and lands here (?tunnel=ok|failed#tunnelCard).
+    const tunEl = (id) => document.getElementById(id);
+    let tunTimer = null;
+    async function loadTunnel() {
+      clearTimeout(tunTimer);
+      let s = null;
+      try { s = await (await fetch('/api/tunnel', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      const info = tunEl('tunnelInfo');
+      if (!s || s.ok === false) {
+        setBadge(tunEl('tunnelBadge'), 'unavailable', 'err');
+        info.textContent = (s && s.message) || 'Not available on this appliance.';
+        tunEl('tunnelStartBtn').disabled = true;
+        return;
+      }
+      const connected = s.on && s.running && s.connections > 0;
+      if (!s.on) setBadge(tunEl('tunnelBadge'), 'off', '');
+      else if (connected) setBadge(tunEl('tunnelBadge'), 'on', 'ok');
+      else if (s.running) setBadge(tunEl('tunnelBadge'), 'connecting...', '');
+      else setBadge(tunEl('tunnelBadge'), 'stopped', 'err');
+      tunEl('tunnelLinkLine').hidden = !s.on;
+      tunEl('tunnelLink').href = s.url || '#';
+      tunEl('tunnelLink').textContent = (s.url || '').replace(/\/$/, '');
+      kvRows(tunEl('tunnelNow'), s.on ? [
+        ['Set up by', s.email || 'unknown'],
+        ['Since', s.since ? new Date(s.since).toLocaleString() : 'unknown'],
+        ['Sign-in', s.access ? `Cloudflare Access (${s.access})` : 'Continue with Google on the appliance'],
+        ['cloudflared', s.running ? `running, ${s.connections} connection${s.connections === 1 ? '' : 's'} to Cloudflare` : 'not running'],
+      ] : []);
+      if (s.last && s.last.ok === false) info.textContent = s.last.message || 'Setting up the tunnel didn\'t work.';
+      else if (!s.google) info.textContent = 'Switch Continue with Google on first (step 6): the tunnel is set up, and opened, with a GO-EUC member\'s Google sign-in.';
+      else if (s.on && !s.running) info.textContent = 'cloudflared isn\'t running: Set up again, or Remove.';
+      else if (s.on && !connected) info.textContent = 'Connecting to Cloudflare: this takes up to a minute.';
+      else if (s.on) info.textContent = 'Open the address and sign in with Continue with Google.';
+      else info.textContent = '';
+      tunEl('tunnelStartBtn').hidden = s.on && s.running;
+      tunEl('tunnelStartBtn').textContent = s.on ? 'Set up again' : 'Set up with Google';
+      tunEl('tunnelStartBtn').disabled = !s.google;
+      tunEl('tunnelRemoveBtn').hidden = !s.on;
+      if (s.on && !connected) tunTimer = setTimeout(loadTunnel, 5000);
+    }
+    tunEl('tunnelStartBtn').addEventListener('click', async () => {
+      if (!confirm('Set up a GO-EUC tunnel? You sign in with your GO-EUC Google account; the appliance then gets https://<your first name>.go-euc.com, and a tunnel you set up elsewhere moves here.')) return;
+      const entry = act.add('Setting up the GO-EUC tunnel');
+      let r = null;
+      try { r = await (await fetch('/api/tunnel/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ origin: location.origin }) })).json(); } catch (err) { r = null; }
+      if (!r || r.ok === false || !r.url) { entry.finish(false, (r && r.message) || 'Could not start.'); return; }
+      entry.finish(true, 'Signing in with Google...');
+      location.href = r.url;
+    });
+    tunEl('tunnelRemoveBtn').addEventListener('click', async () => {
+      if (!confirm('Remove the GO-EUC tunnel? Its address stops working right away.')) return;
+      await runAction('Removing the GO-EUC tunnel...', '/api/tunnel/remove', {}, (res, p) => p.message || (res.ok ? 'Removed.' : 'Could not remove it.'));
+      loadTunnel();
+    });
+    (() => {
+      const q = new URLSearchParams(location.search);
+      const t = q.get('tunnel');
+      if (!t) return;
+      const entry = act.add('GO-EUC tunnel');
+      if (t === 'ok') entry.finish(true, 'Set up: Cloudflare connects within a minute.');
+      else entry.finish(false, ({
+        cancelled: 'You cancelled the Google sign-in.',
+        google: 'Google didn\'t complete the sign-in: try again.',
+        unverified: 'Google didn\'t confirm that account.',
+        'not-member': 'Only GO-EUC members (go-euc.com Google accounts) can set up a GO-EUC tunnel.',
+        expired: 'That took too long, or started in another browser: try again.',
+        note: 'The relay\'s answer wasn\'t valid for this appliance.',
+      })[q.get('why')] || 'Setting up the tunnel didn\'t work: see the GO-EUC tunnel card.');
+      history.replaceState(null, '', location.pathname + location.hash);
+    })();
+    loadTunnel();
 
     // On-Prem Providers > Hypervisor connections > Proxmox VE: card and wizard (go-euc-benchmarkle proxmox-*).
     const pve = { ctx: null, step: 1, conn: null, polling: false, timer: null, session: 0 };
