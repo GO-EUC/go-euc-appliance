@@ -340,7 +340,7 @@ sequenceDiagram
 
 | Through the tunnel | Access |
 |---|---|
-| Landing page, `/api/`, Research Builder, Grafana, Portainer, GO-EUC Web | *Continue with Google* by a GO-EUC member; the password works only on the local network |
+| Landing page, `/api/`, Research Builder, Grafana, Portainer, GO-EUC Web | *Continue with Google* by the tunnel's owner (default), the GO-EUC members they list, or every GO-EUC member (a choice on the card); the password works only on the local network |
 | InfluxDB API (`/influx`, `/api/v2/`) | InfluxDB token |
 | InfluxDB web UI (`/influx/`) | InfluxDB's own login |
 | `/telegraf/` | a signed-in browser, or the appliance password (Windows machines) |

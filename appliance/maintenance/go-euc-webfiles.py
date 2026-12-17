@@ -410,6 +410,13 @@ def _sso(command, payload=b""):
 # behind the note's "claim" stays here, and go-euc-tunnel.py sends it straight to the relay, which returns the tunnel.
 TUNNEL_CMD = "/usr/local/bin/go-euc-tunnel.py"
 TUNNEL_COOKIE = "goeuc_tunnel"
+TUNNEL_SETTINGS = "/etc/go-euc/tunnel.env"         # go-euc-tunnel.py: TUNNEL_HOSTNAME, TUNNEL_EMAIL (who set it up)
+# Who may open the appliance through the tunnel (Continue with Google): TUNNEL_ACCESS = owner (only who set it up, the
+# default), list (the owner and TUNNEL_ALLOW, comma-separated go-euc.com addresses) or members (every GO-EUC member).
+# Its own file, so setting the tunnel up again keeps it. The local network is not affected.
+TUNNEL_ACCESS_FILE = "/etc/go-euc/tunnel-access.env"
+TUNNEL_ACCESS_MODES = ("owner", "list", "members")
+TUNNEL_ALLOW_MAX = 50
 _tunnel_pending = {}   # one-time code -> {"origin", "secret", "exp"}
 _tunnel_last = {}      # the last setup's outcome, for the card: {"ok", "message", "at"}
 
@@ -426,8 +433,67 @@ def _tunnel(command, payload=b"", timeout=120):
     return (200 if body.get("ok") else 400), body
 
 
+def _tunnel_access():
+    """{"mode", "allow", "owner"}: who may open the appliance through the tunnel."""
+    s = _read_env_file(TUNNEL_ACCESS_FILE)
+    mode = s.get("TUNNEL_ACCESS", "owner")
+    allow = [a for a in (x.strip().lower() for x in s.get("TUNNEL_ALLOW", "").split(",")) if a]
+    owner = _read_env_file(TUNNEL_SETTINGS).get("TUNNEL_EMAIL", "").strip().lower()
+    return {"mode": mode if mode in TUNNEL_ACCESS_MODES else "owner", "allow": allow, "owner": owner}
+
+
+def _tunnel_allows(email):
+    """May this (already checked) GO-EUC member open the appliance through the tunnel? Without a recorded owner
+    only "members" lets anyone in."""
+    email = (email or "").strip().lower()
+    access = _tunnel_access()
+    if access["mode"] == "members":
+        return True
+    if email and email == access["owner"]:
+        return True
+    return access["mode"] == "list" and email in access["allow"]
+
+
+def _save_tunnel_access(raw_body):
+    try:
+        data = json.loads(raw_body.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        data = None
+    if not isinstance(data, dict) or data.get("mode") not in TUNNEL_ACCESS_MODES:
+        return 400, {"ok": False, "message": "Send JSON: {\"mode\": \"owner\" | \"list\" | \"members\", \"allow\": [...]}."}
+    raw = data.get("allow", [])
+    if isinstance(raw, str):
+        raw = re.split(r"[\s,;]+", raw)
+    if not isinstance(raw, list):
+        return 400, {"ok": False, "message": "allow: a list of go-euc.com addresses."}
+    allow = []
+    for item in raw:
+        email = str(item).strip().lower()
+        if not email:
+            continue
+        if not re.fullmatch(r"[a-z0-9._%+\-]{1,64}@" + re.escape(GOEUC_DOMAIN), email):
+            return 400, {"ok": False, "message": f"{email[:80]} isn't a GO-EUC (@{GOEUC_DOMAIN}) address."}
+        if email not in allow:
+            allow.append(email)
+    if len(allow) > TUNNEL_ALLOW_MAX:
+        return 400, {"ok": False, "message": f"At most {TUNNEL_ALLOW_MAX} addresses."}
+    mode = data["mode"]  # the addresses are kept with every mode, so switching back to "list" brings them back
+    os.makedirs(os.path.dirname(TUNNEL_ACCESS_FILE), exist_ok=True)
+    tmp = TUNNEL_ACCESS_FILE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("# Who may open this appliance through the GO-EUC tunnel (go-euc-webfiles.py, Setup > Access).\n")
+        fh.write(f"TUNNEL_ACCESS={mode}\nTUNNEL_ALLOW={','.join(allow)}\n")
+    os.replace(tmp, TUNNEL_ACCESS_FILE)
+    message = {"owner": "Saved: only you can open it through the tunnel.",
+               "list": f"Saved: you and {len(allow)} other{'' if len(allow) == 1 else 's'} can open it through the tunnel.",
+               "members": "Saved: every GO-EUC member can open it through the tunnel."}[mode]
+    return 200, {"ok": True, "message": message, "access": _tunnel_access()}
+
+
 def _tunnel_status():
     status, body = _tunnel("status", timeout=60)
+    body["access"] = _tunnel_access()
     body["google"] = _goeuc_members_allowed()
     body["relay"] = GOOGLE_RELAY
     if _tunnel_last:
@@ -1006,6 +1072,9 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         entry = _session_entry(_cookie_token(self.headers))
         if self.headers.get("X-GOEUC-External") == "1":
             ok = bool(entry) and entry.get("method") == "google"
+            if ok and self.headers.get("X-GOEUC-Tunnel") == "1" and not _tunnel_allows(entry.get("user")):
+                _end_session(_cookie_token(self.headers))  # the tunnel's access changed since it signed in
+                ok = False
         else:
             ok = bool(entry) or _basic_valid(self.headers, addr)
         self.send_response(204 if ok else 401)
@@ -1122,6 +1191,8 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             why = "note"
         elif not _google_allowed(note.get("email"), note.get("hd")):
             why = "not-allowed"
+        elif self.headers.get("X-GOEUC-Tunnel") == "1" and not _tunnel_allows(note.get("email")):
+            why = "tunnel-owner"
         if why:
             self._redirect(f"/login?google=failed&why={why}", [clear])
             return
@@ -1229,7 +1300,12 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         if path == "/api/session/status":
             status = _session_status(self.headers.get("X-GOEUC-External") == "1")
-            status["signed_in"] = _session_valid(_cookie_token(self.headers))
+            entry = _session_entry(_cookie_token(self.headers))
+            if entry and self.headers.get("X-GOEUC-External") == "1":  # the same rules as the session check
+                entry = entry if entry.get("method") == "google" else None
+                if entry and self.headers.get("X-GOEUC-Tunnel") == "1" and not _tunnel_allows(entry.get("user")):
+                    entry = None
+            status["signed_in"] = entry is not None
             self._send_json(200, status)
             return
         route = _match_collector_route(self.path)
@@ -1425,6 +1501,9 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         if self.path == "/api/tunnel/start":
             self._tunnel_start(raw_body)
+            return
+        if self.path == "/api/tunnel/access":
+            self._send_json(*_save_tunnel_access(raw_body))
             return
         if self.path == "/api/tunnel/remove":
             _tunnel_last.clear()

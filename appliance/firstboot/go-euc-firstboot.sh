@@ -1637,7 +1637,17 @@ EOF
         <p>Open this appliance from anywhere at <strong>https://&lt;your first name&gt;.go-euc.com</strong>: no public IP, port forwarding or certificate needed. Sign in with your GO-EUC Google account and GO-EUC's sign-in relay creates a Cloudflare Tunnel for you; the appliance only connects out, to Cloudflare.</p>
         <p class="hint" id="tunnelLinkLine" hidden>Address: <a id="tunnelLink" target="_blank" rel="noopener"></a></p>
         <table class="kv" id="tunnelNow" hidden></table>
-        <p class="hint">Through the tunnel only <strong>Continue with Google</strong> by a GO-EUC member gets in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web); the password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. The address becomes the <a href="#hostnameCard">public host name</a>, so the Telegraf configs use it. One tunnel per member: setting one up on another appliance moves your address there.</p>
+        <form id="tunnelAccessForm" hidden>
+          <label>Who can open it through the tunnel</label>
+          <label class="check"><input type="radio" name="tunnelAccess" value="owner"> Only <span id="tunnelOwner">the person who set it up</span></label>
+          <label class="check"><input type="radio" name="tunnelAccess" value="list"> The owner and these GO-EUC members</label>
+          <div id="tunnelAllowPart" hidden>
+            <input id="tunnelAllow" type="text" placeholder="alice@go-euc.com, bob@go-euc.com" autocomplete="off" spellcheck="false">
+          </div>
+          <label class="check"><input type="radio" name="tunnelAccess" value="members"> Every GO-EUC member</label>
+          <button class="primary" type="submit">Save</button>
+        </form>
+        <p class="hint">Through the tunnel only <strong>Continue with Google</strong> by the people chosen above gets in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web); the password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. The address becomes the <a href="#hostnameCard">public host name</a>, so the Telegraf configs use it. One tunnel per member: setting one up on another appliance moves your address there.</p>
         <p class="hint" id="tunnelInfo"></p>
         <button id="tunnelStartBtn" class="primary" type="button">Set up with Google</button>
         <button id="tunnelRemoveBtn" type="button" hidden>Remove</button>
@@ -3731,6 +3741,7 @@ EOF
     // through the relay, which comes back to /api/tunnel/callback and lands here (?tunnel=ok|failed#tunnelCard).
     const tunEl = (id) => document.getElementById(id);
     let tunTimer = null;
+    let tunAccessDirty = false;  // the owner is editing the access choice: a refresh doesn't overwrite it
     async function loadTunnel() {
       clearTimeout(tunTimer);
       let s = null;
@@ -3755,6 +3766,14 @@ EOF
         ['Since', s.since ? new Date(s.since).toLocaleString() : 'unknown'],
         ['cloudflared', s.running ? `running, ${s.connections} connection${s.connections === 1 ? '' : 's'} to Cloudflare` : 'not running'],
       ] : []);
+      const access = s.access || { mode: 'owner', allow: [], owner: '' };
+      tunEl('tunnelAccessForm').hidden = !s.on;
+      if (!tunAccessDirty) {
+        tunEl('tunnelOwner').textContent = access.owner ? `the owner (${access.owner})` : 'the person who set it up';
+        document.querySelectorAll('input[name="tunnelAccess"]').forEach((r) => { r.checked = r.value === access.mode; });
+        tunEl('tunnelAllow').value = (access.allow || []).join(', ');
+        tunEl('tunnelAllowPart').hidden = access.mode !== 'list';
+      }
       if (s.last && s.last.ok === false) info.textContent = s.last.message || 'Setting up the tunnel didn\'t work.';
       else if (!s.google) info.textContent = 'Switch Continue with Google on first (step 6): the tunnel is set up, and opened, with a GO-EUC member\'s Google sign-in.';
       else if (s.on && !s.running) info.textContent = 'cloudflared isn\'t running: Set up again, or Remove.';
@@ -3775,6 +3794,20 @@ EOF
       if (!r || r.ok === false || !r.url) { entry.finish(false, (r && r.message) || 'Could not start.'); return; }
       entry.finish(true, 'Signing in with Google...');
       location.href = r.url;
+    });
+    tunEl('tunnelAccessForm').addEventListener('input', () => {
+      tunAccessDirty = true;
+      const mode = (document.querySelector('input[name="tunnelAccess"]:checked') || {}).value;
+      tunEl('tunnelAllowPart').hidden = mode !== 'list';
+    });
+    tunEl('tunnelAccessForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const mode = (document.querySelector('input[name="tunnelAccess"]:checked') || {}).value || 'owner';
+      const allow = tunEl('tunnelAllow').value.split(/[\s,;]+/).filter(Boolean);
+      const { res } = await runAction('Saving who can open the tunnel...', '/api/tunnel/access',
+        { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, allow }) },
+        (r, p) => p.message || (r.ok ? 'Saved.' : 'Could not save it.'));
+      if (res && res.ok) { tunAccessDirty = false; loadTunnel(); }
     });
     tunEl('tunnelRemoveBtn').addEventListener('click', async () => {
       if (!confirm('Remove the GO-EUC tunnel? Its address stops working right away.')) return;
