@@ -105,17 +105,17 @@ flowchart LR
 
 | Path on 443 | Goes to | Access control |
 |---|---|---|
-| `/` | Landing page (static files) | appliance login (`goeucadmin`): the sign-in page `/login` (session cookie, checked by `go-euc-webfiles.py`), or HTTP basic auth from scripts; from outside, Google sign-in instead when it is on ([Security](security.md#google-sign-in-for-access-from-outside)) |
+| `/` | Landing page (static files) | appliance login (`goeucadmin`): the sign-in page `/login` (session cookie, checked by `go-euc-webfiles.py`), or HTTP basic auth from scripts; or *Continue with Google* through the sign-in relay; from outside, only Google when that is on ([Security](security.md#google-sign-in)) |
 | `/login` | The sign-in page, its logo and favicon; `/api/session/login`, `logout`, `status` | none (the login itself; five wrong passwords pause sign-in for a minute) |
 | `/telegraf/` | Telegraf package and configs, with a file listing | appliance login (HTTP basic auth) |
 | `/config.txt` | All appliance credentials | **no login, local subnet only** (allow-list from `go-euc-local-access.sh`), never through a reverse proxy; everyone else gets 403 |
-| `/api/` | API backend: collectors, full update, Let's Encrypt, Telegraf refresh, web ports (`/api/v2/` is InfluxDB, see below) | appliance login; from outside, Google sign-in instead when it is on |
-| `/oauth2/` | Google sign-in (oauth2-proxy, container `goeuc-oauth2`) while it is being tested or on | – |
-| `/grafana/` | Grafana | Grafana's own login; from outside, Google sign-in first when it is on |
+| `/api/` | API backend: collectors, full update, Let's Encrypt, Telegraf refresh, web ports (`/api/v2/` is InfluxDB, see below) | appliance login; from outside, only Google when that is on |
+| `/login/google/callback` | Back from *Continue with Google*: the sign-in relay's signed note (`go-euc-webfiles.py` checks it) | none (the note is the login) |
+| `/grafana/` | Grafana | Grafana's own login; from outside, Google first when *only Google* is on (then signed in as the Google address) |
 | `/influx/` | InfluxDB API (the `/influx` prefix is stripped; InfluxDB has no base-path setting) | InfluxDB token |
 | `/api/v2/` | InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries) | InfluxDB token |
-| `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google sign-in first when it is on |
-| `/goeucweb/` | GO-EUC Web | none; from outside, Google sign-in when it is on |
+| `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
+| `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 
 The InfluxDB **web UI** only works at the root of a host:port, so it's on `https://<appliance>:8086/`. The `/influx` path carries the API only.
 
@@ -212,7 +212,7 @@ Things to know before forwarding:
 | `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
 | `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter (your lab) and its ESXi hosts | 443 | On-Prem Providers → VMware vSphere: the wizard (REST, read-only) and benchmarkle's `Setup.ps1` / `Test-Environment.ps1` in the runner image; Packer uploads ISOs to the datastore through the hosts |
-| `quay.io`, `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | 443 | Setup → Google sign-in: the oauth2-proxy image, and the sign-in itself (code exchange and the user's address) |
+| `auth.go-euc.com`, `accounts.google.com` | 443 | *Continue with Google*: the browser (not the appliance) goes to GO-EUC's sign-in relay and Google; the appliance checks the relay's note offline |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
 | Prism Central | 9440 | On-Prem Providers → Nutanix CE: the wizard's look-ups and `scripts/nutanix/Setup.ps1`; the runner's image builds, deploys and cleanup |
 | Research and Packer build VMs (on the Nutanix subnet) | 5985, 3389 | the self-hosted runner: WinRM and the OBUX RDP session |

@@ -390,11 +390,11 @@ def _json_cmd(cmd, payload=b"", timeout=120):
 
 
 SSO_CMD = "/usr/local/bin/go-euc-sso.py"
-SSO_POST = ("save", "enable", "disable", "forget")
+SSO_POST = ("enable", "disable")
 
 
 def _sso(command, payload=b""):
-    """Runs go-euc-sso.py (Google sign-in for external requests). Returns (http status, json)."""
+    """Runs go-euc-sso.py (from outside, only Google). Returns (http status, json)."""
     try:
         result = subprocess.run([SSO_CMD, command], input=payload, capture_output=True, timeout=360)
         body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
@@ -543,7 +543,6 @@ SESSION_LONG = 7 * 86400      # "Keep me signed in on this device"
 LOGIN_MAX_FAILS = 5           # wrong passwords from one address before sign-in pauses
 LOGIN_PAUSE = 60              # seconds
 BASIC_CACHE_SECONDS = 300
-SSO_SETTINGS_FILE = "/etc/go-euc/sso.env"
 RELEASE_FILE = "/etc/go-euc/release"
 GOOGLE_RELAY = "https://auth.go-euc.com"
 GOOGLE_RELAY_KEY = "rzREBZHCbp3MJZ2SBZhKJuReSRff3t1eLj3LGTTDbSs"  # the relay's Ed25519 public key (raw, base64url)
@@ -551,6 +550,7 @@ GOOGLE_LOGIN_FILE = "/etc/go-euc/google-login.env"  # GOOGLE_LOGIN_ALLOW=name@ex
 GOEUC_DOMAIN = "go-euc.com"   # GO-EUC members: allowed out of the box, the owner can switch it off (Setup > 6)
 GOOGLE_COOKIE = "goeuc_google"
 GOOGLE_PENDING_SECONDS = 600
+GOOGLE_LAST_OK = "/var/lib/go-euc/google-last-ok.json"  # Setup > 6: "from outside, only Google" needs one first
 _google_pending = {}         # one-time code -> {"origin", "next", "remember", "exp"}
 _session_lock = threading.Lock()
 _login_fails = {}             # client address -> [failures, paused until]
@@ -625,13 +625,13 @@ def _token_key(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _new_session(user, remember, addr):
+def _new_session(user, remember, addr, method="password"):
     token = secrets.token_urlsafe(32)
     now = time.time()
     with _session_lock:
         sessions = {k: v for k, v in _load_sessions().items() if v.get("exp", 0) > now}
         sessions[_token_key(token)] = {"user": user, "exp": now + (SESSION_LONG if remember else SESSION_SHORT),
-                                       "fp": _htpasswd_entry()[2], "created": int(now), "addr": addr}
+                                       "fp": _htpasswd_entry()[2], "created": int(now), "addr": addr, "method": method}
         _save_sessions(sessions)
     return token
 
@@ -645,11 +645,18 @@ def _end_session(token):
             _save_sessions(sessions)
 
 
-def _session_valid(token):
+def _session_entry(token):
+    """The session for a cookie token, or None (expired, signed out, or the password changed since)."""
     if not token or len(token) > 100:
-        return False
+        return None
     entry = _load_sessions().get(_token_key(token))
-    return bool(entry) and entry.get("exp", 0) > time.time() and entry.get("fp") == _htpasswd_entry()[2]
+    if entry and entry.get("exp", 0) > time.time() and entry.get("fp") == _htpasswd_entry()[2]:
+        return entry
+    return None
+
+
+def _session_valid(token):
+    return _session_entry(token) is not None
 
 
 def _cookie_token(headers):
@@ -742,6 +749,17 @@ def _save_google_allow(raw_body):
     return 200, {"ok": True, "allow": items, "goeuc": goeuc, "relay": GOOGLE_RELAY, "message": message}
 
 
+def _record_google_ok(email):
+    try:
+        os.makedirs(os.path.dirname(GOOGLE_LAST_OK), exist_ok=True)
+        tmp = GOOGLE_LAST_OK + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"email": email, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, fh)
+        os.replace(tmp, GOOGLE_LAST_OK)
+    except OSError:
+        pass
+
+
 def _verify_relay_note(note):
     """The relay's note as a dict when its Ed25519 signature is valid, else None."""
     from cryptography.exceptions import InvalidSignature
@@ -760,10 +778,9 @@ def _verify_relay_note(note):
 
 
 def _session_status(external):
-    sso = _read_env_file(SSO_SETTINGS_FILE).get("SSO_STATE", "off")
     emails, domains = _google_allow()
-    out = {"ok": True, "local": not external, "google": bool(emails or domains) and not external,
-           "goeuc_members": _goeuc_members_allowed() and not external}
+    out = {"ok": True, "local": not external, "google": bool(emails or domains), "password": not external,
+           "goeuc_members": _goeuc_members_allowed()}
     out["login_page"] = os.path.exists(os.path.join(PUBLIC_DIR, "login", "index.html"))
     if not external:  # the appliance's name and release only for its own network
         out["hostname"] = socket.gethostname()
@@ -856,17 +873,25 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         return self.headers.get("X-Real-IP") or "local"
 
     def _session_check(self):
-        """nginx auth_request: 204 lets the request through, 401 sends the browser to /login."""
+        """nginx auth_request: 204 lets the request through, 401 sends the browser to /login. From outside (only when
+        "from outside, only Google" is on) only a session started with Google counts. A Google session answers its
+        address in X-Auth-Request-Email, for Grafana's single sign-on."""
         addr = self._client_addr()
-        ok = _session_valid(_cookie_token(self.headers)) or _basic_valid(self.headers, addr)
+        entry = _session_entry(_cookie_token(self.headers))
+        if self.headers.get("X-GOEUC-External") == "1":
+            ok = bool(entry) and entry.get("method") == "google"
+        else:
+            ok = bool(entry) or _basic_valid(self.headers, addr)
         self.send_response(204 if ok else 401)
+        if ok and entry and entry.get("method") == "google":
+            self.send_header("X-Auth-Request-Email", entry.get("user", ""))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def _session_login(self, raw_body):
         addr = self._client_addr()
         if self.headers.get("X-GOEUC-External") == "1":
-            self._send_json(403, {"ok": False, "message": "From outside the appliance's network, sign in with Google."})
+            self._send_json(403, {"ok": False, "message": "From outside the appliance's network, only Continue with Google works."})
             return
         wait = _login_paused(addr)
         if wait:
@@ -916,9 +941,6 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
 
     def _session_google_start(self, raw_body):
         """Continue with Google: a one-time code for this browser, and the relay link."""
-        if self.headers.get("X-GOEUC-External") == "1":
-            self._send_json(403, {"ok": False, "message": "From outside the appliance's network, sign in with Google sign-in."})
-            return
         emails, domains = _google_allow()
         if not (emails or domains):
             self._send_json(404, {"ok": False, "message": "Continue with Google isn't set up on this appliance."})
@@ -973,14 +995,13 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             why = "expired"
         elif note.get("v") != 1 or note.get("aud") != pending["origin"] or not (note.get("iat", 0) - 60 <= now < note.get("exp", 0)):
             why = "note"
-        elif self.headers.get("X-GOEUC-External") == "1":
-            why = "external"
         elif not _google_allowed(note.get("email"), note.get("hd")):
             why = "not-allowed"
         if why:
             self._redirect(f"/login?google=failed&why={why}", [clear])
             return
-        token = _new_session(note["email"], pending["remember"], self._client_addr())
+        token = _new_session(note["email"], pending["remember"], self._client_addr(), method="google")
+        _record_google_ok(note["email"])
         cookie = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Lax"
         if pending["remember"]:
             cookie += f"; Max-Age={SESSION_LONG}"

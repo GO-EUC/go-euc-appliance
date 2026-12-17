@@ -1272,7 +1272,7 @@ EOF
     .iso-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px; }
     .iso-foot .hint { flex: 1; margin: 0; }
     .runner-box { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 2px; }
-    /* Wizard pop-ups (Nutanix CE, VMware vSphere, Google sign-in) */
+    /* Wizard pop-ups (Nutanix CE, VMware vSphere, Proxmox VE) */
     dialog.wizard { width: min(780px, 94vw); max-height: 90vh; padding: 0; border: none; border-radius: 16px; background: var(--panel);
                     color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.6); flex-direction: column; }
     dialog.wizard[open] { display: flex; }
@@ -1455,7 +1455,7 @@ EOF
       </div>
       <div class="card step" id="subnetsCard">
         <h3>Internal networks <span id="subnetsBadge" class="badge">checking...</span></h3>
-        <p>Networks the appliance trusts as internal. On them <code>/config.txt</code> (every appliance password) answers without a login, and, with Google sign-in on, the appliance login keeps working instead of Google. Requests through a reverse proxy never count as internal.</p>
+        <p>Networks the appliance trusts as internal. On them <code>/config.txt</code> (every appliance password) answers without a login, and, with <em>From outside, only Google</em> on (step 6), the password keeps working. Requests through a reverse proxy never count as internal.</p>
         <table class="kv" id="subnetsOwn"></table>
         <form id="subnetsForm">
           <label for="subnetsExtra">Trust another network</label>
@@ -1519,21 +1519,21 @@ EOF
           </div>
         </div>
         <div class="card step" id="ssoCard">
-          <h3><span class="step__no">6</span> Google sign-in <span id="ssoBadge" class="badge">checking...</span></h3>
-          <p>Everything people open from outside your network (through your reverse proxy or port forwarding) asks for a Google sign-in by an address you allow, with Google's 2-step verification, instead of the appliance password: this page, the Research Builder, Grafana, Portainer and GO-EUC Web. Your local network keeps the appliance login, so a Google problem can't lock you out. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads.</p>
-          <p class="hint" id="ssoInfo"></p>
-          <button id="ssoSetupBtn" class="primary" type="button">Set up Google sign-in...</button>
-          <button id="ssoOffBtn" type="button" hidden>Switch off</button>
-          <button id="ssoForgetBtn" type="button" hidden>Remove</button>
-          <div class="monitor" id="googleLogin">
-            <h4>Continue with Google on the sign-in page <span id="googleLoginBadge" class="badge">checking...</span></h4>
-            <p class="hint">A Google button on this appliance's sign-in page, next to the password, on your local network too. It needs no DNS name or Google client of your own: Google signs in through GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>), which sends you back to this appliance with a signed note. Only the accounts allowed here get in.</p>
-            <label class="check"><input type="checkbox" id="googleLoginGoeuc"> GO-EUC members (go-euc.com Google Workspace accounts) can sign in, with full access</label>
-            <p class="hint">On by default, so the GO-EUC team can help on any appliance. Switch it off if only your own people should get in.</p>
-            <label for="googleLoginAllow">Also allowed</label>
-            <textarea id="googleLoginAllow" rows="3" placeholder="you@example.com&#10;@example.org" spellcheck="false"></textarea>
-            <p class="hint">Addresses (<code>name@example.com</code>) or whole Google Workspace domains (<code>@example.com</code>), one per line. With nobody allowed, the button is hidden.</p>
-            <button id="googleLoginSave" class="primary" type="button">Save</button>
+          <h3><span class="step__no">6</span> Google sign-in <span id="googleLoginBadge" class="badge">checking...</span></h3>
+          <p>Sign in with a Google account instead of the appliance password: <strong>Continue with Google</strong> on the sign-in page, on your local network and, if you want, as the only way in from outside. Nothing to set up at Google and no DNS name needed: GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>) handles Google and sends you back to this appliance with a signed note.</p>
+          <h4>Who can sign in</h4>
+          <label class="check"><input type="checkbox" id="googleLoginGoeuc"> GO-EUC members (go-euc.com Google Workspace accounts), with full access</label>
+          <p class="hint">On by default, so the GO-EUC team can help on any appliance. Switch it off if only your own people should get in.</p>
+          <label for="googleLoginAllow">Also allowed</label>
+          <textarea id="googleLoginAllow" rows="3" placeholder="you@example.com&#10;@example.org" spellcheck="false"></textarea>
+          <p class="hint">Addresses (<code>name@example.com</code>) or whole Google Workspace domains (<code>@example.com</code>), one per line. With nobody allowed, the button is hidden.</p>
+          <button id="googleLoginSave" class="primary" type="button">Save</button>
+          <div class="monitor">
+            <h4>From outside, only Google <span id="ssoBadge" class="badge">checking...</span></h4>
+            <p class="hint">Only for an appliance you open up from outside your network (reverse proxy, port forwarding). From outside, only Continue with Google by the accounts above gets in: this page, the Research Builder, Grafana (signed in as your Google address), Portainer and GO-EUC Web. The password isn't accepted there. Your local network keeps the password, so a Google problem can't lock you out. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads.</p>
+            <p class="hint" id="ssoInfo"></p>
+            <button id="ssoOnBtn" class="primary" type="button">Switch on</button>
+            <button id="ssoOffBtn" type="button" hidden>Switch off</button>
           </div>
         </div>
       </div>
@@ -1901,55 +1901,6 @@ EOF
       <div id="activityLog"></div>
     </aside>
   </main>
-  <dialog id="ssoWizard" class="wizard" aria-labelledby="ssoTitle">
-    <div class="wizard__head">
-      <h2 id="ssoTitle">Set up Google sign-in</h2>
-      <button id="ssoClose" class="small" type="button">Close</button>
-    </div>
-    <ol class="wizard__steps">
-      <li data-step="1">1 Google client</li><li data-step="2">2 Save</li><li data-step="3">3 Test</li><li data-step="4">4 Switch on</li>
-    </ol>
-    <div class="wizard__body">
-      <section data-step="1">
-        <p class="error" id="ssoProblem" hidden></p>
-        <p>Create a sign-in client for the appliance in the Google Cloud Console, in any project of yours (it costs nothing). Google doesn't let the appliance create it for you.</p>
-        <ol>
-          <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> and click <strong>Get started</strong> if it asks: app name <em>GO-EUC Appliance</em>, your email, and the audience: <strong>Internal</strong> with Google Workspace (your organisation's accounts only), otherwise <strong>External</strong>. With External, add the allowed addresses under <em>Audience &rarr; Test users</em>.</li>
-          <li><a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Create a client</a>: application type <strong>Web application</strong>, with
-            <table class="kv">
-              <tr><td>Authorized JavaScript origin</td><td><code id="ssoOrigin"></code></td></tr>
-              <tr><td>Authorized redirect URI</td><td><code id="ssoRedirect"></code></td></tr>
-            </table>
-          </li>
-          <li>Copy the client ID and the client secret into the next step.</li>
-        </ol>
-        <p class="hint">2-step verification is Google's to enforce. With Google Workspace an admin can require it for everyone (Admin console &rarr; Security &rarr; 2-Step Verification &rarr; Enforcement); with a personal account, turn it on at myaccount.google.com &rarr; Security. The appliance can't see whether it was used.</p>
-      </section>
-      <section data-step="2" hidden>
-        <label for="ssoClientId">Client ID</label>
-        <input id="ssoClientId" type="text" placeholder="123456789-abc.apps.googleusercontent.com" autocomplete="off" spellcheck="false">
-        <label for="ssoSecret">Client secret</label>
-        <input id="ssoSecret" type="password" placeholder="GOCSPX-..." autocomplete="new-password">
-        <label for="ssoEmails">Allowed Google addresses</label>
-        <textarea id="ssoEmails" rows="3" placeholder="you@example.com, colleague@example.com" spellcheck="false"></textarea>
-        <p class="hint">Only these addresses get in. The secret is kept root-only on the appliance; leave it empty to keep the saved one.</p>
-      </section>
-      <section data-step="3" hidden>
-        <p>Open the test sign-in and sign in with one of the allowed addresses. It ends on a short page that shows your address. Nothing is enforced yet.</p>
-        <p><button id="ssoTestBtn" class="primary" type="button">Open the test sign-in</button></p>
-        <p class="hint" id="ssoTestState">Waiting for a sign-in...</p>
-      </section>
-      <section data-step="4" hidden>
-        <p>Google sign-in is on. Everything opened from outside your network now needs a Google sign-in by an allowed address; your local network keeps the appliance login.</p>
-        <p class="hint" id="ssoOnInfo"></p>
-      </section>
-      <p class="error" id="ssoError" hidden></p>
-    </div>
-    <div class="wizard__foot">
-      <button id="ssoBack" type="button">Back</button>
-      <button id="ssoNext" class="primary" type="button">Next</button>
-    </div>
-  </dialog>
   <dialog id="vsWizard" class="wizard" aria-labelledby="vsTitle">
     <div class="wizard__head">
       <h2 id="vsTitle">Set up VMware vSphere</h2>
@@ -2263,7 +2214,7 @@ EOF
     }
 
     function setBusyState(disabled) {
-      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard, #vsWizard, #pveWizard, #ssoWizard')) button.disabled = disabled; });
+      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard, #vsWizard, #pveWizard')) button.disabled = disabled; });
     }
 
     // Run an API call as an Activity entry and return { res, payload, entry }. keepOpen: on success the
@@ -2431,133 +2382,61 @@ EOF
     }
     loadHostname();
 
-    // Setup step 6, Continue with Google on the sign-in page: the allow-list (go-euc-webfiles.py, /api/google-login).
+    // Setup step 6: Google sign-in. Who can sign in (go-euc-webfiles.py, /api/google-login) and "from outside, only
+    // Google" (go-euc-sso.py, /api/sso/...).
+    const ssoEl = (id) => document.getElementById(id);
     async function loadGoogleLogin() {
       try {
         const g = await (await fetch('/api/google-login', { cache: 'no-store' })).json();
-        document.getElementById('googleLoginAllow').value = (g.allow || []).join('\n');
-        document.getElementById('googleLoginGoeuc').checked = g.goeuc !== false;
-        document.getElementById('googleLoginRelay').textContent = (g.relay || '').replace(/^https:\/\//, '');
+        ssoEl('googleLoginAllow').value = (g.allow || []).join('\n');
+        ssoEl('googleLoginGoeuc').checked = g.goeuc !== false;
+        ssoEl('googleLoginRelay').textContent = (g.relay || '').replace(/^https:\/\//, '');
         const on = g.goeuc !== false || (g.allow && g.allow.length);
-        setBadge(document.getElementById('googleLoginBadge'), on ? 'on' : 'off', on ? 'ok' : '');
+        setBadge(ssoEl('googleLoginBadge'), on ? 'on' : 'off', on ? 'ok' : '');
       } catch (err) {
-        setBadge(document.getElementById('googleLoginBadge'), 'unavailable', 'err');
+        setBadge(ssoEl('googleLoginBadge'), 'unavailable', 'err');
       }
     }
-    document.getElementById('googleLoginSave').addEventListener('click', async () => {
-      const allow = document.getElementById('googleLoginAllow').value;
-      const goeuc = document.getElementById('googleLoginGoeuc').checked;
-      await runAction('Saving the Google accounts for the sign-in page...', '/api/google-login', {
+    ssoEl('googleLoginSave').addEventListener('click', async () => {
+      const allow = ssoEl('googleLoginAllow').value;
+      const goeuc = ssoEl('googleLoginGoeuc').checked;
+      await runAction('Saving who can sign in with Google...', '/api/google-login', {
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow, goeuc })
       }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
-      loadGoogleLogin();
+      loadGoogleLogin(); loadSso();
     });
-    loadGoogleLogin();
-
-    // Setup step 6: Google sign-in for everything opened from outside (go-euc-sso.py, /api/sso/...).
-    const sso = { status: null, step: 1, poll: null };
-    const ssoEl = (id) => document.getElementById(id);
     async function loadSso() {
       let s = null;
       try { s = await (await fetch('/api/sso/status', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      const info = ssoEl('ssoInfo');
       if (!s || s.ok === false) {
         setBadge(ssoEl('ssoBadge'), 'unavailable', 'err');
-        ssoEl('ssoInfo').textContent = (s && s.message) || 'This appliance has no Google sign-in yet.';
-        ssoEl('ssoSetupBtn').disabled = true;
+        info.textContent = (s && s.message) || 'Not available on this appliance.';
+        ssoEl('ssoOnBtn').disabled = true;
         return null;
       }
-      sso.status = s;
-      const badge = { on: ['on', 'ok'], testing: ['testing: not enforced yet', ''], off: ['off', ''] }[s.state] || [s.state, ''];
-      setBadge(ssoEl('ssoBadge'), badge[0], badge[1]);
-      const info = ssoEl('ssoInfo');
-      info.textContent = '';
-      if (s.state === 'on') {
-        info.append(`Allowed: ${s.emails.join(', ')}. Local networks (appliance login): ${s.local_networks.join(', ') || 'none'}. `,
-          link(`${s.public_base}/oauth2/sign_out`, 'Sign out of Google sign-in'));
-      } else if (s.state === 'testing') info.textContent = 'Saved but not enforced: finish the test in the setup to switch it on.';
-      else info.textContent = s.problem || `Uses ${s.public_base}.`;
-      ssoEl('ssoSetupBtn').textContent = s.client_id ? (s.state === 'testing' ? 'Continue the setup...' : 'Change Google sign-in...') : 'Set up Google sign-in...';
-      ssoEl('ssoOffBtn').hidden = s.state === 'off';
-      ssoEl('ssoForgetBtn').hidden = !s.client_id;
+      const on = s.state === 'on';
+      setBadge(ssoEl('ssoBadge'), on ? 'on' : 'off', on ? 'ok' : '');
+      if (on) info.textContent = `On. Your local networks keep the password: ${s.local_networks.join(', ') || 'none'}.`;
+      else if (!s.allowed) info.textContent = 'Allow someone to sign in with Google first (Who can sign in).';
+      else if (!s.last_google) info.textContent = 'Before you switch it on: sign in once with Continue with Google on this appliance (Sign out, then use the button on the sign-in page), so you know it works.';
+      else info.textContent = `Ready: ${s.last_google.email} signed in with Google on ${new Date(s.last_google.at).toLocaleString()}.`;
+      ssoEl('ssoOnBtn').hidden = on;
+      ssoEl('ssoOnBtn').disabled = !s.ready;
+      ssoEl('ssoOffBtn').hidden = !on;
       return s;
     }
-    function ssoShow(step) {
-      sso.step = step;
-      const s = sso.status || {};
-      document.querySelectorAll('#ssoWizard section[data-step]').forEach((sec) => { sec.hidden = Number(sec.dataset.step) !== step; });
-      document.querySelectorAll('#ssoWizard .wizard__steps li').forEach((li) => {
-        const n = Number(li.dataset.step);
-        li.classList.toggle('on', n === step); li.classList.toggle('done', n < step);
-      });
-      ssoEl('ssoError').hidden = true;
-      ssoEl('ssoBack').hidden = step === 1 || step === 4;
-      const next = ssoEl('ssoNext');
-      next.disabled = false;
-      if (step === 1) { next.textContent = 'Next'; next.disabled = !!s.problem; }
-      if (step === 2) next.textContent = 'Save and test';
-      if (step === 3) { next.textContent = 'Switch on'; ssoTestState(); ssoWatch(); }
-      if (step === 4) next.textContent = 'Done';
-    }
-    function ssoTestState() {
-      const s = sso.status || {};
-      ssoEl('ssoTestState').textContent = s.test ? `Signed in as ${s.test.email}: it works. Switch it on.` : 'Waiting for a sign-in by an allowed address...';
-      ssoEl('ssoNext').disabled = !s.test;
-    }
-    function ssoWatch() {
-      clearTimeout(sso.poll);
-      if (!ssoEl('ssoWizard').open || sso.step !== 3) return;
-      sso.poll = setTimeout(async () => { await loadSso(); if (sso.step === 3) ssoTestState(); ssoWatch(); }, 3000);
-    }
-    function ssoError(text) { const e = ssoEl('ssoError'); e.textContent = text; e.hidden = !text; }
-    ssoEl('ssoSetupBtn').addEventListener('click', async () => {
-      const s = await loadSso();
-      if (!s) return;
-      ssoEl('ssoOrigin').textContent = s.origin || '(no public address)';
-      ssoEl('ssoRedirect').textContent = s.redirect_uri || '(no public address)';
-      ssoEl('ssoProblem').textContent = s.problem || ''; ssoEl('ssoProblem').hidden = !s.problem;
-      ssoEl('ssoClientId').value = s.client_id || '';
-      ssoEl('ssoSecret').value = '';
-      ssoEl('ssoSecret').placeholder = s.client_secret_set ? 'saved: leave empty to keep it' : 'GOCSPX-...';
-      ssoEl('ssoEmails').value = (s.emails || []).join(', ');
-      ssoEl('ssoWizard').showModal();
-      ssoShow(s.state === 'testing' ? 3 : 1);
-    });
-    ssoEl('ssoClose').addEventListener('click', () => { clearTimeout(sso.poll); ssoEl('ssoWizard').close(); loadSso(); });
-    ssoEl('ssoBack').addEventListener('click', () => ssoShow(Math.max(1, sso.step - 1)));
-    ssoEl('ssoTestBtn').addEventListener('click', () => { if (sso.status && sso.status.test_url) window.open(sso.status.test_url, '_blank', 'noopener'); });
-    ssoEl('ssoNext').addEventListener('click', async () => {
-      const next = ssoEl('ssoNext');
-      if (sso.step === 1) { ssoShow(2); return; }
-      if (sso.step === 4) { ssoEl('ssoWizard').close(); loadSso(); return; }
-      next.disabled = true;
-      if (sso.step === 2) {
-        const r = await runAction('Saving Google sign-in...', '/api/sso/save', { headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ client_id: ssoEl('ssoClientId').value.trim(), client_secret: ssoEl('ssoSecret').value.trim(), emails: ssoEl('ssoEmails').value }) },
-          (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
-        next.disabled = false;
-        if (!r || r.payload.ok === false) { ssoError((r && r.payload.message) || 'Could not save.'); return; }
-        ssoEl('ssoSecret').value = '';
-        await loadSso();
-        if (r.payload.state === 'on') { ssoEl('ssoOnInfo').textContent = r.payload.message; ssoShow(4); } else ssoShow(3);
-        return;
-      }
-      const r = await runAction('Switching on Google sign-in...', '/api/sso/enable', {}, (res, p) => p.message || (res.ok ? 'On.' : 'Could not switch it on.'));
-      next.disabled = false;
-      if (!r || r.payload.ok === false) { ssoError((r && r.payload.message) || 'Could not switch it on.'); return; }
-      await loadSso();
-      ssoEl('ssoOnInfo').textContent = `Allowed: ${(sso.status.emails || []).join(', ')}. To check from outside, open ${sso.status.public_base}/ on a phone without Wi-Fi.`;
-      ssoShow(4);
+    ssoEl('ssoOnBtn').addEventListener('click', async () => {
+      if (!confirm('From outside, only Google? Everything opened from outside then needs Continue with Google by an allowed account; the password only works on your local network.')) return;
+      await runAction('Switching on: from outside, only Google...', '/api/sso/enable', {}, (res, p) => p.message || (res.ok ? 'On.' : 'Could not switch it on.'));
+      loadSso();
     });
     ssoEl('ssoOffBtn').addEventListener('click', async () => {
-      if (!confirm('Switch Google sign-in off? Everything opened from outside then asks for the appliance password again. The Google settings are kept.')) return;
-      await runAction('Switching off Google sign-in...', '/api/sso/disable', {}, (res, p) => p.message || 'Done.');
+      if (!confirm('Switch off? From outside, the sign-in page then accepts the password again.')) return;
+      await runAction('Switching off: from outside, only Google...', '/api/sso/disable', {}, (res, p) => p.message || 'Done.');
       loadSso();
     });
-    ssoEl('ssoForgetBtn').addEventListener('click', async () => {
-      if (!confirm('Remove Google sign-in and delete its settings on the appliance? Delete the client in the Google Cloud Console as well.')) return;
-      await runAction('Removing Google sign-in...', '/api/sso/forget', {}, (res, p) => p.message || 'Done.');
-      loadSso();
-    });
+    loadGoogleLogin();
     loadSso();
 
     async function saveHostname(value) {
@@ -3576,7 +3455,7 @@ EOF
           const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'small'; btn.textContent = 'Remove';
           btn.style.marginLeft = '10px';
           btn.addEventListener('click', () => {
-            if (!confirm(`Stop trusting ${value}? Machines there then need the login for /config.txt, and Google sign-in when it is on.`)) return;
+            if (!confirm(`Stop trusting ${value}? Machines there then need the login for /config.txt, and Google when From outside, only Google is on.`)) return;
             saveSubnets(subnets.extra.filter((x) => x !== value), `Removing ${value} from the internal networks...`);
           });
           b.append(btn);
@@ -3592,7 +3471,7 @@ EOF
       const input = document.getElementById('subnetsExtra');
       const add = input.value.trim().split(/[\s,;]+/).filter(Boolean);
       if (!add.length) return;
-      if (!confirm(`Trust ${add.join(', ')} as internal? Anyone on these networks can read every appliance password in /config.txt without a login, and keeps the appliance login when Google sign-in is on.`)) return;
+      if (!confirm(`Trust ${add.join(', ')} as internal? Anyone on these networks can read every appliance password in /config.txt without a login, and keeps the password when From outside, only Google is on.`)) return;
       input.value = '';
       saveSubnets([...subnets.extra, ...add.filter((x) => !subnets.extra.includes(x))], 'Adding to the internal networks...');
     });

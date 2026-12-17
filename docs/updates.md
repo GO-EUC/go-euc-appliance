@@ -30,7 +30,7 @@ It runs in the background (systemd unit `go-euc-release-install`); Activity show
 3. **Back up** every file it is about to replace, to `/var/backups/go-euc/release-<from>-<time>/`.
 4. **Install** exactly the files the image build installs (the `--copy-in` list of `appliance/build-appliance.sh`), with the build's links. The dashboard bundle and Telegraf come from step 1.
 5. **Pages:** the landing page (from the release's `go-euc-firstboot.sh`), its assets and the Research Builder.
-6. **Configuration:** the idempotent steps that bring an older appliance's settings in line: the nginx allow-lists (`go-euc-local-access.sh`) and Google sign-in, nginx and Grafana (`go-euc-sso.py apply`). Your settings, certificates, passwords and data are kept.
+6. **Configuration:** the idempotent steps that bring an older appliance's settings in line: the nginx allow-lists (`go-euc-local-access.sh`) and the sign-in page, Google sign-in, nginx and Grafana (`go-euc-sso.py apply`, which also moves a v5.0 Google sign-in to the sign-in relay). Your settings, certificates, passwords and data are kept.
 7. **Services:** `systemd` reloads, a service the release adds is enabled, the appliance's services restart, and the runner image is rebuilt when its Dockerfile changed (a registered runner restarts).
 8. **Stamp** `/etc/go-euc/release` with the new release.
 
