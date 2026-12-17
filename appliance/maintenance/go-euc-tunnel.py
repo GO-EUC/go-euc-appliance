@@ -13,6 +13,8 @@ connector token; the appliance runs cloudflared (container goeuc-cloudflared on 
 sends the tunnel's traffic to nginx's tunnel-only port 8443 (go-euc-sso.py renders it): every request there counts as
 from outside, so only a session started with Continue with Google gets in (the password works on the local network
 only), /config.txt is refused, and machines keep their own access (InfluxDB tokens, /telegraf/ basic auth).
+The tunnel's address becomes the appliance's public host name (go-euc-set-hostname, Setup > 1), so the Telegraf
+configs, config.txt and Grafana's links use it; Remove puts the previous one back (when it is still the tunnel's).
 Settings: /etc/go-euc/tunnel.env (address, member) and /etc/go-euc/tunnel-token.env (the token), both root-only.
 """
 import json
@@ -31,6 +33,8 @@ NETWORK = "monitoring_net"
 SETTINGS = "/etc/go-euc/tunnel.env"
 TOKEN_FILE = "/etc/go-euc/tunnel-token.env"  # cloudflared's --env-file: TUNNEL_TOKEN only
 SSO_CMD = "/usr/local/bin/go-euc-sso.py"     # renders nginx's tunnel port, checks and reloads nginx
+SET_HOSTNAME_CMD = "/usr/local/bin/go-euc-set-hostname.sh"  # the public host name: Telegraf configs, config.txt
+CONFIG_FILE = "/etc/go-euc/config.env"
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.go-euc\.com$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=]{40,2048}$")
 
@@ -96,6 +100,17 @@ def container_state():
     return True, len(up - down)
 
 
+def public_hostname():
+    """APPLIANCE_PUBLIC_HOSTNAME from config.env (go-euc-set-hostname writes it shell-quoted)."""
+    return read_env(CONFIG_FILE).get("APPLIANCE_PUBLIC_HOSTNAME", "").strip().strip("'\"")
+
+
+def set_public_hostname(value):
+    """go-euc-set-hostname: also re-publishes the Telegraf configs and Grafana's URL. Returns an error, or ""."""
+    r = run(SET_HOSTNAME_CMD, value or "--clear", timeout=300)
+    return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-200:] or "go-euc-set-hostname failed."
+
+
 def nginx_apply():
     r = run(SSO_CMD, "apply", timeout=360)
     if r.returncode != 0:
@@ -139,22 +154,34 @@ def claim():
     if not HOST_RE.match(host) or not TOKEN_RE.match(token):
         out(False, message="The relay's answer wasn't a tunnel.")
     email = str(res.get("email") or data.get("email") or "")
+    # The public host name before the tunnel, put back by Remove (a tunnel set up again keeps the first one's).
+    old = read_env(SETTINGS)
+    current = public_hostname()
+    previous = old.get("TUNNEL_PREV_PUBLIC_HOSTNAME", "") if old.get("TUNNEL_HOSTNAME") and \
+        current == f"{old['TUNNEL_HOSTNAME']}:443" else current
     write_private(TOKEN_FILE, f"TUNNEL_TOKEN={token}\n")
-    write_private(SETTINGS, "# GO-EUC tunnel (go-euc-tunnel.py): the address, and the GO-EUC member who set it up.\n"
+    write_private(SETTINGS, "# GO-EUC tunnel (go-euc-tunnel.py): the address, the GO-EUC member who set it up, and the public\n"
+                            "# host name before it (Remove puts that back).\n"
                             f"TUNNEL_HOSTNAME={host}\nTUNNEL_EMAIL={email}\n"
-                            f"TUNNEL_SINCE={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n")
+                            f"TUNNEL_SINCE={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+                            f"TUNNEL_PREV_PUBLIC_HOSTNAME={previous}\n")
     try:
         nginx_apply()
         start_container()
     except (RuntimeError, OSError, subprocess.SubprocessError) as err:
         out(False, hostname=host, message=f"The tunnel {host} exists, but: {err} Try Start again on the card.")
+    # Port 443 explicitly: the tunnel's address has no port, whatever the appliance's own web ports are.
+    error = set_public_hostname(f"{host}:443")
+    note = (f" It is the public host name now: Telegraf configs and config.txt use https://{host}/." if not error else
+            f" Setting it as the public host name didn't work ({error}): set it under Setup > 1.")
     out(True, hostname=host, url=f"https://{host}/", replaced=bool(res.get("replaced")),
-        message=f"https://{host}/ is on its way: Cloudflare connects within a minute.")
+        message=f"https://{host}/ is on its way: Cloudflare connects within a minute.{note}")
 
 
 def remove():
     token = read_env(TOKEN_FILE).get("TUNNEL_TOKEN", "")
-    host = read_env(SETTINGS).get("TUNNEL_HOSTNAME", "")
+    settings = read_env(SETTINGS)
+    host = settings.get("TUNNEL_HOSTNAME", "")
     note = ""
     if token:
         code, res = relay("/tunnel/remove", {"token": token})
@@ -167,6 +194,12 @@ def remove():
             os.remove(path)
         except FileNotFoundError:
             pass
+    # The public host name goes back to what it was, unless someone changed it since.
+    if host and public_hostname() == f"{host}:443":
+        previous = settings.get("TUNNEL_PREV_PUBLIC_HOSTNAME", "")
+        error = set_public_hostname(previous)
+        note += (f" Set the public host name yourself (Setup > 1): {error}" if error else
+                 f" The public host name is {previous} again." if previous else " The public host name is cleared.")
     try:
         nginx_apply()
     except (RuntimeError, OSError, subprocess.SubprocessError) as err:
@@ -175,8 +208,14 @@ def remove():
 
 
 def apply():
-    if not (read_env(SETTINGS).get("TUNNEL_HOSTNAME") and os.path.exists(TOKEN_FILE)):
+    settings = read_env(SETTINGS)
+    if not (settings.get("TUNNEL_HOSTNAME") and os.path.exists(TOKEN_FILE)):
         out(True, message="No tunnel set up.")
+    if "TUNNEL_PREV_PUBLIC_HOSTNAME" not in settings:  # set up before the tunnel set the public host name
+        host = settings["TUNNEL_HOSTNAME"]
+        with open(SETTINGS, "a", encoding="utf-8") as fh:
+            fh.write(f"TUNNEL_PREV_PUBLIC_HOSTNAME={public_hostname()}\n")
+        set_public_hostname(f"{host}:443")
     r = run("docker", "inspect", "-f", "{{.Config.Image}}", CONTAINER, timeout=30)
     if r.returncode == 0 and r.stdout.strip() == IMAGE:
         run("docker", "start", CONTAINER, timeout=60)

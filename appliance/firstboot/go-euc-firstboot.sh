@@ -1619,7 +1619,7 @@ EOF
         <p>Open this appliance from anywhere at <strong>https://&lt;your first name&gt;.go-euc.com</strong>: no public IP, port forwarding or certificate needed. Sign in with your GO-EUC Google account and GO-EUC's sign-in relay creates a Cloudflare Tunnel for you; the appliance only connects out, to Cloudflare.</p>
         <p class="hint" id="tunnelLinkLine" hidden>Address: <a id="tunnelLink" target="_blank" rel="noopener"></a></p>
         <table class="kv" id="tunnelNow" hidden></table>
-        <p class="hint">Through the tunnel only <strong>Continue with Google</strong> by a GO-EUC member gets in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web); the password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. One tunnel per member: setting one up on another appliance moves your address there.</p>
+        <p class="hint">Through the tunnel only <strong>Continue with Google</strong> by a GO-EUC member gets in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web); the password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. The address becomes the <a href="#hostnameCard">public host name</a>, so the Telegraf configs use it. One tunnel per member: setting one up on another appliance moves your address there.</p>
         <p class="hint" id="tunnelInfo"></p>
         <button id="tunnelStartBtn" class="primary" type="button">Set up with Google</button>
         <button id="tunnelRemoveBtn" type="button" hidden>Remove</button>
