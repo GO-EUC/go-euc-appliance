@@ -546,8 +546,9 @@ BASIC_CACHE_SECONDS = 300
 RELEASE_FILE = "/etc/go-euc/release"
 GOOGLE_RELAY = "https://auth.go-euc.com"
 GOOGLE_RELAY_KEY = "rzREBZHCbp3MJZ2SBZhKJuReSRff3t1eLj3LGTTDbSs"  # the relay's Ed25519 public key (raw, base64url)
-GOOGLE_LOGIN_FILE = "/etc/go-euc/google-login.env"  # GOOGLE_LOGIN_ALLOW=name@example.com,@example.org, GOOGLE_LOGIN_GOEUC=off
-GOEUC_DOMAIN = "go-euc.com"   # GO-EUC members: allowed out of the box, the owner can switch it off (Setup > 6)
+GOOGLE_LOGIN_FILE = "/etc/go-euc/google-login.env"  # GOOGLE_LOGIN_GOEUC=off switches Continue with Google off
+GOEUC_DOMAIN = "go-euc.com"   # GO-EUC members (the relay's Google client is internal to this Workspace): on out of
+                              # the box, the owner can switch it off (Setup > 6)
 GOOGLE_COOKIE = "goeuc_google"
 GOOGLE_PENDING_SECONDS = 600
 GOOGLE_LAST_OK = "/var/lib/go-euc/google-last-ok.json"  # Setup > 6: "from outside, only Google" needs one first
@@ -694,59 +695,29 @@ def _goeuc_members_allowed():
     return _read_env_file(GOOGLE_LOGIN_FILE).get("GOOGLE_LOGIN_GOEUC", "on") != "off"
 
 
-def _own_google_allow():
-    """The owner's own entries (without the built-in GO-EUC domain), as shown in Setup > 6."""
-    raw = _read_env_file(GOOGLE_LOGIN_FILE).get("GOOGLE_LOGIN_ALLOW", "")
-    return [i for i in re.split(r"[\s,;]+", raw.lower()) if i]
-
-
-def _google_allow():
-    """The allow-list: (addresses, domains), lower case."""
-    raw = _read_env_file(GOOGLE_LOGIN_FILE).get("GOOGLE_LOGIN_ALLOW", "")
-    emails, domains = set(), set()
-    if _goeuc_members_allowed():
-        domains.add(GOEUC_DOMAIN)
-    for item in re.split(r"[\s,;]+", raw.lower()):
-        if item.startswith("@") and _is_valid_domain(item[1:]):
-            domains.add(item[1:])
-        elif re.fullmatch(r"[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}", item):
-            emails.add(item)
-    return emails, domains
-
-
 def _google_allowed(email, hd):
-    """An allowed address, or a Google Workspace account of an allowed domain (Google's own hd claim, not just the
-    address: anyone can make a Google account with any address they can receive mail on)."""
-    emails, domains = _google_allow()
+    """A GO-EUC member: a Google Workspace account of GOEUC_DOMAIN (Google's own hd claim, not just the address).
+    The relay's Google client is internal to that Workspace, so nobody else gets through it anyway."""
     email, hd = (email or "").lower(), (hd or "").lower()
-    return email in emails or (bool(hd) and hd in domains and email.endswith("@" + hd))
+    return _goeuc_members_allowed() and hd == GOEUC_DOMAIN and email.endswith("@" + hd)
 
 
-def _save_google_allow(raw_body):
+def _save_google_login(raw_body):
     try:
         data = json.loads(raw_body.decode("utf-8") or "{}")
     except (ValueError, UnicodeDecodeError):
-        return 400, {"ok": False, "message": "Send JSON: {\"allow\": \"name@example.com, @example.org\"}."}
-    items = [i for i in re.split(r"[\s,;]+", str(data.get("allow", "")).strip().lower()) if i]
-    bad = [i for i in items if not ((i.startswith("@") and _is_valid_domain(i[1:]))
-                                    or re.fullmatch(r"[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}", i))]
-    if bad:
-        return 400, {"ok": False, "message": f"Not an address or @domain: {', '.join(bad[:5])}."}
-    if len(items) > 200:
-        return 400, {"ok": False, "message": "At most 200 addresses and domains."}
-    goeuc = data.get("goeuc")
-    goeuc = _goeuc_members_allowed() if goeuc is None else bool(goeuc)
+        return 400, {"ok": False, "message": "Send JSON: {\"goeuc\": true}."}
+    if not isinstance(data, dict) or not isinstance(data.get("goeuc"), bool):
+        return 400, {"ok": False, "message": "Send JSON: {\"goeuc\": true} or {\"goeuc\": false}."}
+    goeuc = data["goeuc"]
     os.makedirs(os.path.dirname(GOOGLE_LOGIN_FILE), exist_ok=True)
     fd = os.open(GOOGLE_LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("# Continue with Google on the sign-in page: allowed addresses and @domains (go-euc-webfiles.py).\n")
-        fh.write(f"GOOGLE_LOGIN_ALLOW={shlex.quote(','.join(items))}\n")
+        fh.write("# Continue with Google on the sign-in page for GO-EUC members (go-euc-webfiles.py): on or off.\n")
         fh.write(f"GOOGLE_LOGIN_GOEUC={'on' if goeuc else 'off'}\n")
-    if items or goeuc:
-        message = "Saved." if goeuc else "Saved: GO-EUC members can no longer sign in with Google."
-    else:
-        message = "Saved: Continue with Google is hidden (nobody allowed)."
-    return 200, {"ok": True, "allow": items, "goeuc": goeuc, "relay": GOOGLE_RELAY, "message": message}
+    message = ("Saved: GO-EUC members can sign in with Google." if goeuc else
+               "Saved: Continue with Google is off, and hidden on the sign-in page.")
+    return 200, {"ok": True, "goeuc": goeuc, "relay": GOOGLE_RELAY, "message": message}
 
 
 def _record_google_ok(email):
@@ -778,8 +749,7 @@ def _verify_relay_note(note):
 
 
 def _session_status(external):
-    emails, domains = _google_allow()
-    out = {"ok": True, "local": not external, "google": bool(emails or domains), "password": not external,
+    out = {"ok": True, "local": not external, "google": _goeuc_members_allowed(), "password": not external,
            "goeuc_members": _goeuc_members_allowed()}
     out["login_page"] = os.path.exists(os.path.join(PUBLIC_DIR, "login", "index.html"))
     if not external:  # the appliance's name and release only for its own network
@@ -941,9 +911,8 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
 
     def _session_google_start(self, raw_body):
         """Continue with Google: a one-time code for this browser, and the relay link."""
-        emails, domains = _google_allow()
-        if not (emails or domains):
-            self._send_json(404, {"ok": False, "message": "Continue with Google isn't set up on this appliance."})
+        if not _goeuc_members_allowed():
+            self._send_json(404, {"ok": False, "message": "Continue with Google is off on this appliance."})
             return
         try:
             data = json.loads(raw_body.decode("utf-8") or "{}")
@@ -1026,7 +995,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             self._session_google_callback()
             return
         if path == "/api/google-login":
-            self._send_json(200, {"ok": True, "allow": _own_google_allow(), "goeuc": _goeuc_members_allowed(),
+            self._send_json(200, {"ok": True, "goeuc": _goeuc_members_allowed(),
                                   "goeuc_domain": GOEUC_DOMAIN, "relay": GOOGLE_RELAY})
             return
         if path == "/api/session/status":
@@ -1196,7 +1165,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
 
         if self.path == "/api/google-login":
-            self._send_json(*_save_google_allow(raw_body))
+            self._send_json(*_save_google_login(raw_body))
             return
         if self.path == "/api/appliance-release/check":
             self._send_json(*_json_cmd([RELEASE_CMD, "check"], timeout=60))

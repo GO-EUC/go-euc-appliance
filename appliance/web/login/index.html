@@ -283,7 +283,7 @@
   });
   if (params.get("google") === "failed") {
     const why = {
-      "not-allowed": "That Google account isn't allowed on this appliance. Use an allowed account, or sign in with the password.",
+      "not-allowed": "Only GO-EUC members (go-euc.com Google accounts) can continue with Google.",
       "cancelled": "Google sign-in was cancelled.",
       "expired": "The Google sign-in took too long or was started in another browser. Try again.",
       "unverified": "Google didn't confirm that account's email address.",
@@ -305,9 +305,9 @@
     if (s.password === false) {
       // From outside with "only Google" on: the password isn't accepted here, so only the Google button.
       $("password-part").hidden = true; $("google-or").hidden = true;
-      $("lead").textContent = "From outside the appliance's network, sign in with an allowed Google account.";
+      $("lead").textContent = "From outside the appliance's network, sign in with your GO-EUC (go-euc.com) Google account.";
       $("help").hidden = true; $("help-link").hidden = true;
-      if (!s.google) showError("Nobody can sign in from outside yet: ask the appliance's owner.");
+      if (!s.google) showError("Signing in from outside is switched off on this appliance: ask its owner.");
     }
     if (s.google && s.goeuc_members) $("goeuc-note").hidden = false;
     if (!s.local) { $("where").classList.add("external"); $("where-text").textContent = "External address"; }

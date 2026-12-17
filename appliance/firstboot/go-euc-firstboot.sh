@@ -225,7 +225,7 @@ write_web_auth() {
   printf '%s:%s\n' "${APPLIANCE_LOGIN_USER_RESOLVED}" "${hash}" > "${NGINX_HTPASSWD_FILE}"
   # nginx workers (non-root inside the container) must be able to read the hash file.
   chmod 644 "${NGINX_HTPASSWD_FILE}"
-  # Google sign-in's nginx includes (sso-http.conf, sso-server.conf): default.conf needs them; "off" until set up.
+  # The sign-in nginx includes (sso-http.conf, sso-server.conf): default.conf needs them. From outside, only Google.
   /usr/local/bin/go-euc-sso.py render >/dev/null || echo "[firstboot] WARN: go-euc-sso.py render failed" >&2
 }
 
@@ -1520,17 +1520,13 @@ EOF
         </div>
         <div class="card step" id="ssoCard">
           <h3><span class="step__no">6</span> Google sign-in <span id="googleLoginBadge" class="badge">checking...</span></h3>
-          <p>Sign in with a Google account instead of the appliance password: <strong>Continue with Google</strong> on the sign-in page, on your local network and, if you want, as the only way in from outside. Nothing to set up at Google and no DNS name needed: GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>) handles Google and sends you back to this appliance with a signed note.</p>
-          <h4>Who can sign in</h4>
-          <label class="check"><input type="checkbox" id="googleLoginGoeuc"> GO-EUC members (go-euc.com Google Workspace accounts), with full access</label>
-          <p class="hint">On by default, so the GO-EUC team can help on any appliance. Switch it off if only your own people should get in.</p>
-          <label for="googleLoginAllow">Also allowed</label>
-          <textarea id="googleLoginAllow" rows="3" placeholder="you@example.com&#10;@example.org" spellcheck="false"></textarea>
-          <p class="hint">Addresses (<code>name@example.com</code>) or whole Google Workspace domains (<code>@example.com</code>), one per line. With nobody allowed, the button is hidden.</p>
+          <p><strong>Continue with Google</strong> on the sign-in page, for GO-EUC members (go-euc.com Google Workspace accounts), with full access: so the GO-EUC team can help on any appliance. Nothing to set up at Google and no DNS name needed: GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>) handles Google and sends you back to this appliance with a signed note. Its Google sign-in is for the GO-EUC Workspace only, so other Google accounts can't get in.</p>
+          <label class="check"><input type="checkbox" id="googleLoginGoeuc"> Continue with Google for GO-EUC members</label>
+          <p class="hint">On by default. Switch it off if only your own people should get in: the button is then hidden, and with <em>From outside, only Google</em> on, nobody gets in from outside.</p>
           <button id="googleLoginSave" class="primary" type="button">Save</button>
           <div class="monitor">
             <h4>From outside, only Google <span id="ssoBadge" class="badge">checking...</span></h4>
-            <p class="hint">Only for an appliance you open up from outside your network (reverse proxy, port forwarding). From outside, only Continue with Google by the accounts above gets in: this page, the Research Builder, Grafana (signed in as your Google address), Portainer and GO-EUC Web. The password isn't accepted there. Your local network keeps the password, so a Google problem can't lock you out. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads.</p>
+            <p class="hint">On by default. From outside your network (a reverse proxy, port forwarding, or a client outside the <a href="#subnetsCard">internal networks</a>), only Continue with Google gets in: this page, the Research Builder, Grafana (signed in as your Google address), Portainer and GO-EUC Web. The password isn't accepted there. The internal networks keep the password, so a Google problem can't lock you out; add your own other subnets there. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads.</p>
             <p class="hint" id="ssoInfo"></p>
             <button id="ssoOnBtn" class="primary" type="button">Switch on</button>
             <button id="ssoOffBtn" type="button" hidden>Switch off</button>
@@ -2382,26 +2378,24 @@ EOF
     }
     loadHostname();
 
-    // Setup step 6: Google sign-in. Who can sign in (go-euc-webfiles.py, /api/google-login) and "from outside, only
-    // Google" (go-euc-sso.py, /api/sso/...).
+    // Setup step 6: Google sign-in. Continue with Google for GO-EUC members (go-euc-webfiles.py, /api/google-login)
+    // and "from outside, only Google" (go-euc-sso.py, /api/sso/...), both on by default.
     const ssoEl = (id) => document.getElementById(id);
     async function loadGoogleLogin() {
       try {
         const g = await (await fetch('/api/google-login', { cache: 'no-store' })).json();
-        ssoEl('googleLoginAllow').value = (g.allow || []).join('\n');
         ssoEl('googleLoginGoeuc').checked = g.goeuc !== false;
         ssoEl('googleLoginRelay').textContent = (g.relay || '').replace(/^https:\/\//, '');
-        const on = g.goeuc !== false || (g.allow && g.allow.length);
-        setBadge(ssoEl('googleLoginBadge'), on ? 'on' : 'off', on ? 'ok' : '');
+        setBadge(ssoEl('googleLoginBadge'), g.goeuc !== false ? 'on' : 'off', g.goeuc !== false ? 'ok' : '');
       } catch (err) {
         setBadge(ssoEl('googleLoginBadge'), 'unavailable', 'err');
       }
     }
     ssoEl('googleLoginSave').addEventListener('click', async () => {
-      const allow = ssoEl('googleLoginAllow').value;
       const goeuc = ssoEl('googleLoginGoeuc').checked;
-      await runAction('Saving who can sign in with Google...', '/api/google-login', {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow, goeuc })
+      if (!goeuc && !confirm('Switch Continue with Google off? GO-EUC members can then no longer sign in, and while From outside, only Google is on, nobody gets in from outside.')) return;
+      await runAction(goeuc ? 'Switching Continue with Google on...' : 'Switching Continue with Google off...', '/api/google-login', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goeuc })
       }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
       loadGoogleLogin(); loadSso();
     });
@@ -2416,23 +2410,24 @@ EOF
         return null;
       }
       const on = s.state === 'on';
-      setBadge(ssoEl('ssoBadge'), on ? 'on' : 'off', on ? 'ok' : '');
-      if (on) info.textContent = `On. Your local networks keep the password: ${s.local_networks.join(', ') || 'none'}.`;
-      else if (!s.allowed) info.textContent = 'Allow someone to sign in with Google first (Who can sign in).';
-      else if (!s.last_google) info.textContent = 'Before you switch it on: sign in once with Continue with Google on this appliance (Sign out, then use the button on the sign-in page), so you know it works.';
-      else info.textContent = `Ready: ${s.last_google.email} signed in with Google on ${new Date(s.last_google.at).toLocaleString()}.`;
+      setBadge(ssoEl('ssoBadge'), on ? (s.google ? 'on' : 'on · nobody from outside') : 'off', on ? (s.google ? 'ok' : 'err') : '');
+      const nets = (s.local_networks || []).join(', ') || 'none';
+      if (on && !s.google) info.textContent = `Continue with Google is off, so nobody gets in from outside. The internal networks keep the password: ${nets}.`;
+      else if (on) info.textContent = `The internal networks keep the password: ${nets}.`;
+      else info.textContent = 'Off: from outside, the password works too.';
+      if (s.last_google) info.textContent += ` Last Google sign-in: ${s.last_google.email}, ${new Date(s.last_google.at).toLocaleString()}.`;
       ssoEl('ssoOnBtn').hidden = on;
-      ssoEl('ssoOnBtn').disabled = !s.ready;
+      ssoEl('ssoOnBtn').disabled = s.login_page === false;
       ssoEl('ssoOffBtn').hidden = !on;
       return s;
     }
     ssoEl('ssoOnBtn').addEventListener('click', async () => {
-      if (!confirm('From outside, only Google? Everything opened from outside then needs Continue with Google by an allowed account; the password only works on your local network.')) return;
+      if (!confirm('From outside, only Google? Everything opened from outside then needs Continue with Google by a GO-EUC member; the password only works on the internal networks.')) return;
       await runAction('Switching on: from outside, only Google...', '/api/sso/enable', {}, (res, p) => p.message || (res.ok ? 'On.' : 'Could not switch it on.'));
       loadSso();
     });
     ssoEl('ssoOffBtn').addEventListener('click', async () => {
-      if (!confirm('Switch off? From outside, the sign-in page then accepts the password again.')) return;
+      if (!confirm('Switch off? From outside, the sign-in page then accepts the appliance password too.')) return;
       await runAction('Switching off: from outside, only Google...', '/api/sso/disable', {}, (res, p) => p.message || 'Done.');
       loadSso();
     });
@@ -4443,6 +4438,8 @@ done
 install -m 600 /dev/null "${LOG_FILE}"
 DASHBOARDS_ZIP_URL="${INSTALLER_DASHBOARDS_ZIP_URL}" "${INSTALLER}" | tee "${LOG_FILE}"
 add_login_user_to_docker_group
+# From outside, only Google (on by default): now that nginx and Grafana run, Grafana can sign in the Google user.
+/usr/local/bin/go-euc-sso.py apply >/dev/null || echo "[firstboot] WARN: go-euc-sso.py apply failed" >&2
 "${LE_RENEW_SCRIPT}" auto || true
 publish_final_summary
 

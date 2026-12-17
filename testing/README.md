@@ -73,10 +73,16 @@ $SSH "sudo EXPECTED_IP=$IP EXPECTED_HOST=$VM bash -s" < testing/checks/remote_ch
 $SSH 'sudo bash -s' < testing/checks/wizard_check.sh
 $SSH 'sudo bash -s' < testing/checks/public_address_checks.sh
 testing/checks/http_checks.sh "$IP" 403     # 403: client NOT on the appliance subnet; use 200 if it is
+testing/checks/public_checks.sh goeuc.example.com "$IP"   # only when a public name points at the appliance
+# From outside the appliance's subnet only Google gets in (the default), and the first run above checks just that.
+# The checks below log in with the password from this client: switch it off for them, and back on at the end.
+$SSH 'sudo go-euc-sso.py disable'
+testing/checks/http_checks.sh "$IP" 403
 testing/checks/collector_checks.sh "$IP"
 testing/checks/ports_checks.sh "$IP"          # standard -> alternative (8080/4443) -> standard
-testing/checks/public_checks.sh goeuc.example.com "$IP"   # only when a public name points at the appliance
+testing/checks/public_checks.sh goeuc.example.com "$IP"   # again, with the password
 testing/checks/maintenance_checks.sh "$IP" "$VM"   # long: full update upgrades Ubuntu packages, then reboots
+$SSH 'sudo go-euc-sso.py enable'
 
 # Moving data: back up a source appliance, restore it onto this one
 $SSH_OLD 'sudo go-euc-backup.sh'      # then copy /var/backups/go-euc/*.tar.gz to the client

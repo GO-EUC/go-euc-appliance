@@ -6,6 +6,10 @@
 # expect-config-txt: HTTP status expected for /config.txt from THIS client:
 #   403 (default) when the client is NOT on the appliance's subnet, 200 when it is.
 # The goeucadmin password is read from $GOEUC_TEST_DIR/goeucadmin.password (default ~/.goeuc-test).
+#
+# From outside the appliance's internal networks with "from outside, only Google" on (the default), the password
+# doesn't work from this client: the script then checks just that and stops. For the full run, switch it off
+# (sudo go-euc-sso.py disable) or add this client's subnet under Setup > Internal networks, and run it again.
 
 set -u
 IP="${1:?usage: $0 <appliance-ip> [expect-config-txt]}"
@@ -24,6 +28,28 @@ trap 'rm -f "${AUTH_CFG}" "${BODY}"' EXIT
 code()      { curl -sk -o "${BODY}" -w '%{http_code}' --connect-timeout 5 --max-time 60 "$@"; }
 code_auth() { code -K "${AUTH_CFG}" "$@"; }
 expect() { local desc="$1" want="$2" got="$3"; [[ "${got}" =~ ^(${want})$ ]] && ok "${desc} -> ${got}" || bad "${desc} -> ${got} (want ${want})"; }
+
+if curl -sk --max-time 15 "${BASE}/api/session/status" | grep -q '"password": *false'; then
+  echo "===== from outside, only Google (this client is outside the internal networks)"
+  expect "landing page without login (to the sign-in page)" "302" "$(code "${BASE}/")"
+  expect "landing page with the password (basic auth)" "302" "$(code_auth "${BASE}/")"
+  expect "/builder/ with the password" "302" "$(code_auth "${BASE}/builder/")"
+  expect "/api/ports with the password" "401" "$(code_auth "${BASE}/api/ports")"
+  expect "/grafana/ without a Google session (to the sign-in page)" "302" "$(code "${BASE}/grafana/")"
+  expect "/portainer/ without a Google session" "302" "$(code "${BASE}/portainer/")"
+  expect "/goeucweb/ without a Google session" "302" "$(code "${BASE}/goeucweb/")"
+  expect "/login without login" "200" "$(code "${BASE}/login")"
+  LOGIN_JSON="$(mktemp)"
+  python3 -c 'import json,sys; print(json.dumps({"username":"goeucadmin","password":open(sys.argv[1]).read().strip(),"next":"/"}))' "${DIR}/goeucadmin.password" > "${LOGIN_JSON}"
+  expect "sign in with the password refused" "403" "$(code -X POST -H 'Content-Type: application/json' --data @"${LOGIN_JSON}" "${BASE}/api/session/login")"
+  rm -f "${LOGIN_JSON}"
+  expect "/telegraf/ with login (machines: still basic auth)" "200" "$(code_auth "${BASE}/telegraf/")"
+  expect "/influx/health (tokens, not Google)" "200" "$(code "${BASE}/influx/health")"
+  expect "/config.txt from this client" "${EXPECT_CONFIG_TXT}" "$(code "${BASE}/config.txt")"
+  info "the password doesn't work from this client: for the full run, sudo go-euc-sso.py disable and run again"
+  echo "===== result: ${pass} passed, ${fail} failed"
+  [[ "${fail}" -eq 0 ]]; exit
+fi
 
 echo "===== redirects, TLS and login"
 expect "http://${IP}/ redirects to HTTPS" "301" "$(code "http://${IP}/")"
