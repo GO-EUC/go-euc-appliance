@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **DHCP by default:** a new appliance asks DHCP for an address as soon as it boots, before the console wizard, and the console's login screen shows the address live. The wizard's network question is now *dhcp or static* (Enter keeps DHCP and shows the address it got); gateway and DNS are only asked for a static address, and its DNS default is the network's DNS servers instead of the local stub `127.0.0.53`. The appliance identifies itself to DHCP by its MAC address, so a DHCP reservation keeps its address. Unattended deployments without `APPLIANCE_STATIC_IP_CIDR` use DHCP; with it, a static address as before.
+- **When the DHCP address changes,** the appliance refreshes everything that embeds it by itself (`go-euc-address-changed.sh`, run by `networkd-dispatcher`): the `config.txt` subnet list and internal networks, the Telegraf downloads, `config.txt`, the install summary and the console banner. Windows machines still need Telegraf configs from the new address, unless a public host name is set (*Setup → 1*).
+- **`go-euc-change-ip dhcp`** switches an appliance back to DHCP; a static address (the wizard or `go-euc-change-ip <ip/prefix>`) removes the DHCP configuration, because netplan would otherwise keep DHCP on the interface and ignore the static address.
+
 ## v5.0 (2026-12-06)
 
 ### Added

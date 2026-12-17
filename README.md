@@ -53,7 +53,8 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - `go-euc-grafana-dashboards.py` (wraps bare Grafana v2 dashboard exports so file provisioning accepts them)
   - `go-euc-status` (one-command health check and troubleshooting pointers)
   - `go-euc-migrate` (copy all data and hand-made dashboards from an old appliance, over the network)
-  - `go-euc-change-ip` (change the static IP address after setup, e.g. to take over an old appliance's address)
+  - `go-euc-change-ip` (change the IP address after setup: a static one, e.g. to take over an old appliance's address, or `dhcp`)
+  - `go-euc-address-changed.sh` (run by `networkd-dispatcher` when the address changes, e.g. a new DHCP lease: refreshes the `config.txt` subnet list, the Telegraf downloads and the console banner)
   - `go-euc-set-ports` (web server on the standard ports 80/443 or the alternative 8080/4443)
   - `go-euc-set-hostname` (public host name clients are given, with or without a Let's Encrypt certificate)
   - `go-euc-benchmarkle` (the Setup and Testing sections' backend: GitHub environment, Azure, AWS and Google Cloud setup, research runs) and `go-euc-install-test-tools.sh` (PowerShell, Azure CLI, AWS CLI, Google Cloud CLI, GitHub CLI)
@@ -69,13 +70,11 @@ The appliance is built from Ubuntu Noble cloud image and includes:
 ## Installation and first-boot flow
 
 1. Deploy the generated image in your hypervisor: the OVA for VMware, or the VHD for Hyper-V or Nutanix AHV. For AHV, use Prism → Image Configuration → Upload Image → From URL with the VHD link, then create a VM with a disk cloned from the image. Minimum 2 vCPU / 4 GB RAM; use 4 vCPU / 8 GB if collectors will run.
-2. Boot the VM and log in on the local console as `goeucadmin` / `goeucadmin`.
+2. Boot the VM: it asks DHCP for an address straight away (the console shows it). Log in on the local console as `goeucadmin` / `goeucadmin`.
 3. The console wizard (`go-euc-console-wizard.sh`) prompts for:
    - hostname
    - interface
-   - static IP/CIDR
-   - gateway
-   - DNS
+   - DHCP (the default) or static; for static: IP/CIDR, gateway and DNS
    - a new `goeucadmin` password (required, minimum 8 characters; also used for the web page login)
 4. Wizard writes `/etc/go-euc/config.env`, marks config complete, and reboots.
 5. On reboot, first-boot provisioning runs automatically:
@@ -122,6 +121,8 @@ write_files:
     permissions: "0600"
     content: |
       APPLIANCE_NAME=goeuc-appliance
+      # Leave out the next four lines for DHCP (or set APPLIANCE_NET_MODE=dhcp)
+      APPLIANCE_NET_MODE=static
       APPLIANCE_STATIC_IP_CIDR=192.168.10.50/24
       APPLIANCE_GATEWAY=192.168.10.1
       APPLIANCE_DNS=192.168.10.1

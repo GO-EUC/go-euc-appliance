@@ -15,6 +15,8 @@ SUMMARY_FILE="${INSTALL_ROOT}/install-summary.txt"
 LOGIN_BANNER_FILE="/etc/issue"
 BOOTSTRAP_NETPLAN_FILE="/etc/netplan/01-go-euc-bootstrap-dhcp.yaml"
 STATIC_NETPLAN_FILE="/etc/netplan/99-go-euc-appliance.yaml"
+# DHCP on every wired interface: in the image, so a new appliance gets an address before the console wizard.
+DHCP_NETPLAN_FILE="/etc/netplan/01-go-euc-dhcp.yaml"
 PUBLIC_DIR="${INSTALL_ROOT}/public"
 # config.txt holds every appliance credential. nginx serves it at https://<appliance>/config.txt
 # without a login, but only to clients on the appliance's local IPv4 subnet(s)
@@ -53,8 +55,15 @@ get_runtime_network_details() {
   RUNTIME_DNS="$(resolvectl dns 2>/dev/null | awk -F': ' 'NF>1 && $2 != "" {print $2}' | tr ' ' '\n' | grep -v '^$' | sort -u | paste -sd',' -)"
   [[ -n "${RUNTIME_DNS}" ]] || RUNTIME_DNS="$(awk '/^nameserver/ {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd',' -)"
 
+  # The console shows the interface's address live (agetty's \4), also when DHCP answers after this was written.
+  RUNTIME_IFACE_LIVE="${RUNTIME_IFACE:-$(ip -o link show 2>/dev/null | awk -F': ' '$2 != "lo" {print $2; exit}' || true)}"
   [[ -n "${RUNTIME_IFACE}" ]] || RUNTIME_IFACE="<unknown>"
   [[ -n "${RUNTIME_IP}" ]] || RUNTIME_IP="<unknown>"
+  if [[ -n "${RUNTIME_IFACE_LIVE}" ]]; then
+    RUNTIME_IP_SHOWN="\\4{${RUNTIME_IFACE_LIVE}}"
+  else
+    RUNTIME_IP_SHOWN="${RUNTIME_IP}"
+  fi
   [[ -n "${RUNTIME_GATEWAY}" ]] || RUNTIME_GATEWAY="<unknown>"
   [[ -n "${RUNTIME_DNS}" ]] || RUNTIME_DNS="<unknown>"
 }
@@ -88,7 +97,7 @@ Deployment status:
 Current network:
   hostname: ${RUNTIME_HOSTNAME}
   interface: ${RUNTIME_IFACE}
-  ip: ${RUNTIME_IP}
+  ip: ${RUNTIME_IP_SHOWN}
   gateway: ${RUNTIME_GATEWAY}
   dns: ${RUNTIME_DNS}
 
@@ -495,7 +504,38 @@ apply_hostname_config() {
   fi
 }
 
+# Same file as build-appliance.sh bakes into the image and go-euc-change-ip writes for "dhcp".
+write_dhcp_netplan() {
+  cat > "${DHCP_NETPLAN_FILE}" <<'EOF'
+# GO-EUC appliance: DHCP on the wired interfaces (go-euc-change-ip <ip/prefix> switches to a static address).
+network:
+  version: 2
+  ethernets:
+    go-euc-en:
+      match: {name: "en*"}
+      dhcp4: true
+      dhcp-identifier: mac
+      optional: true
+    go-euc-eth:
+      match: {name: "eth*"}
+      dhcp4: true
+      dhcp-identifier: mac
+      optional: true
+EOF
+  chmod 600 "${DHCP_NETPLAN_FILE}"
+}
+
+wait_for_address() {  # wait_for_address <seconds>: until an interface has a global IPv4 address
+  local i
+  for ((i = 0; i < $1; i += 2)); do
+    [[ -n "$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 != "docker0" && $2 !~ /^(br-|veth)/')" ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
 apply_network_config() {
+  local mode="${APPLIANCE_NET_MODE:-}"
   local static_ip="${APPLIANCE_STATIC_IP_CIDR:-}"
   local netmask="${APPLIANCE_NETMASK:-}"
   local gateway="${APPLIANCE_GATEWAY:-}"
@@ -503,6 +543,20 @@ apply_network_config() {
   local iface="${APPLIANCE_NET_IFACE:-$(detect_primary_interface)}"
   local dns_yaml=""
   local prefix=""
+
+  # DHCP unless a static address was chosen (an older config.env has no APPLIANCE_NET_MODE).
+  if [[ -z "${mode}" ]]; then
+    [[ -n "${static_ip}" ]] && mode="static" || mode="dhcp"
+  fi
+  if [[ "${mode}" == "dhcp" ]]; then
+    echo "[firstboot] Network: DHCP."
+    [[ -f "${DHCP_NETPLAN_FILE}" ]] || write_dhcp_netplan
+    rm -f "${STATIC_NETPLAN_FILE}" "${BOOTSTRAP_NETPLAN_FILE}" || true
+    netplan generate || true
+    netplan apply || true
+    wait_for_address 60 || echo "[firstboot] WARN: no address from DHCP yet."
+    return 0
+  fi
 
   if [[ -z "${static_ip}" || -z "${iface}" ]]; then
     return 0
@@ -573,7 +627,8 @@ EOF
 EOF
   fi
 
-  rm -f "${BOOTSTRAP_NETPLAN_FILE}" || true
+  # A static address replaces DHCP: netplan would otherwise also run DHCP on the interface.
+  rm -f "${BOOTSTRAP_NETPLAN_FILE}" "${DHCP_NETPLAN_FILE}" || true
   netplan generate
   netplan apply
 }
@@ -659,12 +714,14 @@ fi
 
 create_appliance_login
 if [[ ! -f "${CONSOLE_CONFIG_MARKER}" ]]; then
+  # The image asks DHCP for an address at boot: give it a moment, so the banner shows the gateway and DNS too.
+  wait_for_address 30 || true
   write_issue_status "PENDING-CONSOLE-CONFIG" "Log in on console to run the initial hostname/IP wizard."
   exit 0
 fi
 
 write_issue_status "INITIALIZING" "Monitoring services setup is running. This can take 10-20 minutes."
-# Network first: the package installs below need the configured (static) address.
+# Network first: the package installs below need the configured address (DHCP or static).
 apply_hostname_config
 apply_network_config
 bootstrap_dhcp_network
@@ -4500,4 +4557,6 @@ add_login_user_to_docker_group
 "${LE_RENEW_SCRIPT}" auto || true
 publish_final_summary
 
+# The address everything was set up with: go-euc-address-changed.sh refreshes it all when DHCP gives a new one.
+/usr/local/bin/go-euc-address-changed.sh --record || true
 date -u +"%Y-%m-%dT%H:%M:%SZ" > "${MARKER_FILE}"

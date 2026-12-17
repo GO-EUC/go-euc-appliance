@@ -25,7 +25,7 @@ The GO-EUC appliance is a ready-made Ubuntu virtual machine that collects and sh
 | Boot | Legacy BIOS (tested). The image also has an EFI partition, but UEFI boot hasn't been tested yet. | |
 
 **Network**
-- A free **static IPv4 address**, plus the subnet's gateway and a DNS server. The setup wizard asks for these.
+- **DHCP** on the network, or a free **static IPv4 address** plus the subnet's gateway and a DNS server. The appliance asks DHCP for an address as soon as it boots; the setup wizard keeps DHCP or sets a static address. With DHCP, a **reservation** for the VM's MAC address keeps the address the same (the appliance identifies itself to DHCP by its MAC address).
 - **Internet access** during first boot and for updates. There is no proxy support. Outbound access needed:
 
   | To | Port | Why |
@@ -99,15 +99,15 @@ Use the steps for your hypervisor. Only the Nutanix AHV steps have been tested e
 
 ## 5. First boot and the setup wizard
 
-1. Wait until the VM console's login screen shows **`GO-EUC APPLIANCE - PENDING-CONSOLE-CONFIG`** (about a minute after power-on). Then log in as **`goeucadmin`** with password **`goeucadmin`**. The setup wizard starts by itself. If it first asks `[sudo] password for goeucadmin`, type `goeucadmin` again.
-2. Answer the prompts: hostname, network interface (the default is usually right), static IP in CIDR form (e.g. `192.168.10.50/24`), gateway, DNS servers, and a **new password for `goeucadmin`** (at least 8 characters). This password is also your login for the appliance web page, so write it down.
+1. Wait until the VM console's login screen shows **`GO-EUC APPLIANCE - PENDING-CONSOLE-CONFIG`** (about a minute after power-on), with the address DHCP gave it under *Current network*. Then log in as **`goeucadmin`** with password **`goeucadmin`**. The setup wizard starts by itself. If it first asks `[sudo] password for goeucadmin`, type `goeucadmin` again.
+2. Answer the prompts: hostname, network interface (the default is usually right), **dhcp or static** (Enter keeps DHCP and shows the address it got; for `static`, the IP in CIDR form, e.g. `192.168.10.50/24`, the gateway and DNS servers), and a **new password for `goeucadmin`** (at least 8 characters). This password is also your login for the appliance web page, so write it down.
 3. The appliance reboots and sets itself up. The login screen shows `INITIALIZING`, then `COMPLETE`. That usually takes under 10 minutes; it depends mostly on your internet connection.
 
 To deploy many appliances, or skip the console entirely, see [Unattended deployment](../README.md#unattended-deployment-cloud-init).
 
 ## 6. First login
 
-1. Browse to **`https://<appliance-ip>/`** (the address you gave the wizard). Your browser will warn that the connection isn't private. That's expected: the appliance starts with a *self-signed* certificate. Continue anyway (*Advanced → Proceed* or similar). You can replace it with a trusted Let's Encrypt certificate later; see [Let's Encrypt](#7-next-steps).
+1. Browse to **`https://<appliance-ip>/`** (the address on the console's login screen). Your browser will warn that the connection isn't private. That's expected: the appliance starts with a *self-signed* certificate. Continue anyway (*Advanced → Proceed* or similar). You can replace it with a trusted Let's Encrypt certificate later; see [Let's Encrypt](#7-next-steps).
 2. When the browser asks for a username and password, sign in as **`goeucadmin`** with the password you chose in the wizard.
 3. Find the logins for the individual services. Each appliance gets its own random passwords, in one of two places:
    - **Services → config.txt** on the landing page. It opens from a computer on the **same subnet** as the appliance; elsewhere it's refused, which is deliberate.
