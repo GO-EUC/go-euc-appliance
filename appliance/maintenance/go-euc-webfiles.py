@@ -529,6 +529,8 @@ def _match_collector_route(path):
 # from the /login page lets it through, and so does an HTTP basic auth header with the same login (scripts, curl -u).
 # Sessions live in SESSION_FILE (root-only) and end when the password changes (the htpasswd line is part of them).
 # /telegraf/ keeps nginx's own basic auth: Windows clients download from it with a username and password.
+# Google: /login/google (nginx asks the sign-in container, goeuc-oauth2, which only signs in the allowed addresses)
+# passes the Google address in X-GOEUC-Google-Email to /api/session/google, which starts the same kind of session.
 HTPASSWD_FILE = "/opt/influx-grafana/nginx/auth/htpasswd"
 SESSION_FILE = "/var/lib/go-euc/web-sessions.json"
 SESSION_COOKIE = "goeuc_session"
@@ -672,7 +674,7 @@ def _basic_valid(headers, addr):
 
 def _session_status(external):
     sso = _read_env_file(SSO_SETTINGS_FILE).get("SSO_STATE", "off")
-    out = {"ok": True, "local": not external, "google": sso == "on", "github": False}
+    out = {"ok": True, "local": not external, "google": sso in ("testing", "on")}
     out["login_page"] = os.path.exists(os.path.join(PUBLIC_DIR, "login", "index.html"))
     if not external:  # the appliance's name and release only for its own network
         out["hostname"] = socket.gethostname()
@@ -814,6 +816,29 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _session_google(self):
+        """After a Google sign-in: nginx reached this only past the sign-in container, and set the header itself."""
+        email = (self.headers.get("X-GOEUC-Google-Email") or "").strip()
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        target = _safe_next((query.get("next") or ["/"])[0])
+        if self.headers.get("X-GOEUC-External") == "1" or not re.match(r"^[^@\s]+@[^@\s]+$", email):
+            self.send_response(302)
+            self.send_header("Location", "/login?google=failed")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        remember = (query.get("remember") or ["0"])[0] == "1"
+        token = _new_session(email, remember, self._client_addr())
+        cookie = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Lax"
+        if remember:
+            cookie += f"; Max-Age={SESSION_LONG}"
+        self.send_response(302)
+        self.send_header("Location", target)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _session_logout(self):
         _end_session(_cookie_token(self.headers))
         body = b'{"ok": true}'
@@ -828,6 +853,9 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/session/check":
             self._session_check()
+            return
+        if path == "/api/session/google":
+            self._session_google()
             return
         if path == "/api/session/status":
             self._send_json(200, _session_status(self.headers.get("X-GOEUC-External") == "1"))

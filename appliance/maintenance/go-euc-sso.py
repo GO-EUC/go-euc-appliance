@@ -175,11 +175,12 @@ def render():
     """The two include files for the saved state. They always exist: in "off" (and "testing") every request is
     local to nginx's eyes, so the appliance login applies everywhere.
 
-    The appliance login is the /login page (a session cookie, checked by go-euc-webfiles.py through
-    /goeuc-session) for the landing page, /api/ and the Research Builder; Grafana, Portainer and GO-EUC Web keep
-    their own logins on the local network. Without the login page (an older release's files) it is HTTP basic auth,
-    as before. default.conf doesn't change: its locations ask /goeuc-gate, and $goeuc_basic switches nginx's basic
-    auth off once the page is there."""
+    The appliance login is the /login page for the landing page, /api/ and the Research Builder: a session cookie,
+    checked by go-euc-webfiles.py through /goeuc-session. With Google sign-in testing or on, the page also offers
+    Continue with Google (/login/google, past the sign-in container), on the local network too. Grafana, Portainer
+    and GO-EUC Web keep their own logins on the local network. Without the login page (an older release's files) it
+    is HTTP basic auth, as before. default.conf doesn't change: its locations ask /goeuc-gate, and $goeuc_basic
+    switches nginx's basic auth off once the page is there."""
     s = settings()
     state = s["SSO_STATE"]
     base, _host, _problem = public_base()
@@ -243,6 +244,16 @@ def render():
                       f"    proxy_pass {api}/login;\n" + session_api + "}")
         server.append("location = /api/session/logout {\n    client_max_body_size 8k;\n"
                       f"    proxy_pass {api}/logout;\n" + session_api + "}")
+        if state in ("testing", "on"):
+            # Continue with Google on the sign-in page (local network too): past the sign-in container, nginx hands
+            # the allowed Google address to go-euc-webfiles.py, which starts an appliance session.
+            server.append("location = /goeuc-google {\n    internal;\n" + oauth2_auth + "}")
+            server.append("location = /login/google {\n    auth_request /goeuc-google;\n"
+                          "    auth_request_set $goeuc_google_email $upstream_http_x_auth_request_email;\n"
+                          "    error_page 401 403 = @goeuc_google_failed;\n"
+                          f"    proxy_pass {api}/google;\n"
+                          "    proxy_set_header X-GOEUC-Google-Email $goeuc_google_email;\n" + session_api + "}")
+            server.append("location @goeuc_google_failed {\n    return 302 /login?google=failed;\n}")
     elif state == "on":
         server.append("location = /goeuc-gate {\n    internal;\n    if ($goeuc_external = 0) { return 204; }\n" + oauth2_auth + "}")
         server.append("location @goeuc_signin {\n"
