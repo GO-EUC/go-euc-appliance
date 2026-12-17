@@ -14,7 +14,7 @@ sends the tunnel's traffic to nginx's tunnel-only port 8443 (go-euc-sso.py rende
 from outside, so only a session started with Continue with Google gets in (the password works on the local network
 only), /config.txt is refused, and machines keep their own access (InfluxDB tokens, /telegraf/ basic auth).
 The tunnel's address becomes the appliance's public host name (go-euc-set-hostname, Setup > 1), so the Telegraf
-configs, config.txt and Grafana's links use it; Remove puts the previous one back (when it is still the tunnel's).
+configs and Grafana's links use it; Remove puts the previous one back (when it is still the tunnel's).
 Settings: /etc/go-euc/tunnel.env (address, member) and /etc/go-euc/tunnel-token.env (the token), both root-only.
 """
 import json
@@ -33,7 +33,7 @@ NETWORK = "monitoring_net"
 SETTINGS = "/etc/go-euc/tunnel.env"
 TOKEN_FILE = "/etc/go-euc/tunnel-token.env"  # cloudflared's --env-file: TUNNEL_TOKEN only
 SSO_CMD = "/usr/local/bin/go-euc-sso.py"     # renders nginx's tunnel port, checks and reloads nginx
-SET_HOSTNAME_CMD = "/usr/local/bin/go-euc-set-hostname.sh"  # the public host name: Telegraf configs, config.txt
+SET_HOSTNAME_CMD = "/usr/local/bin/go-euc-set-hostname.sh"  # the public host name: Telegraf configs, Grafana
 CONFIG_FILE = "/etc/go-euc/config.env"
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.go-euc\.com$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=]{40,2048}$")
@@ -172,7 +172,7 @@ def claim():
         out(False, hostname=host, message=f"The tunnel {host} exists, but: {err} Try Start again on the card.")
     # Port 443 explicitly: the tunnel's address has no port, whatever the appliance's own web ports are.
     error = set_public_hostname(f"{host}:443")
-    note = (f" It is the public host name now: Telegraf configs and config.txt use https://{host}/." if not error else
+    note = (f" It is the public host name now: the Telegraf configs use https://{host}/." if not error else
             f" Setting it as the public host name didn't work ({error}): set it under Setup > 1.")
     out(True, hostname=host, url=f"https://{host}/", replaced=bool(res.get("replaced")),
         message=f"https://{host}/ is on its way: Cloudflare connects within a minute.{note}")
