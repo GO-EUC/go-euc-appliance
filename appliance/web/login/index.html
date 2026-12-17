@@ -24,7 +24,9 @@
     a { color: var(--text); text-decoration: none; border-bottom: 2px solid rgba(184,236,78,.45); transition: all .2s; }
     a:hover { color: var(--accent); border-color: var(--accent); }
 
-    .page { min-height: 100vh; display: flex; flex-wrap: wrap; }
+    /* The two halves fill the window above the footer, however tall the window is. */
+    .page { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+    .main { flex: 1 0 auto; display: flex; flex-wrap: wrap; align-items: stretch; }
     .intro { flex: 999 1 560px; min-width: 0; position: relative; overflow: hidden; display: flex; flex-direction: column;
              justify-content: space-between; padding: 48px 56px; background: linear-gradient(180deg, var(--bg-deep) 0%, var(--bg) 100%); }
     .intro svg.chart { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 50%; }
@@ -35,7 +37,7 @@
     .logo img { height: 36px; width: auto; display: block; }
     .tag { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted);
            padding: 4px 10px; border: 2px solid rgba(255,255,255,.2); border-radius: 24px; }
-    .hero { position: relative; max-width: 620px; padding: 56px 0 200px; }
+    .hero { position: relative; max-width: 620px; padding: 40px 0 140px; }
     .eyebrow { margin: 0 0 16px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--accent); }
     .hero h1 { margin: 0 0 18px; font-size: 56px; line-height: 1.02; font-weight: 900; letter-spacing: -2px; color: #fff; }
     .hero p { margin: 0; font-size: 18px; color: var(--muted); max-width: 520px; }
@@ -89,20 +91,33 @@
     .meta .where { display: inline-flex; align-items: center; gap: 8px; }
     .meta .where.external .dot { background: var(--warn); }
     .help { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: var(--faint); }
-    footer { flex: 1 1 100%; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 56px;
+    footer { flex: none; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 56px;
              background: var(--bg-deep); font-size: 12px; color: var(--faint); font-family: "JetBrains Mono", ui-monospace, monospace; }
-    @media (max-width: 700px) {
-      .intro { padding: 32px 24px; }
-      .hero { padding: 32px 0 120px; }
+    .side-logo { display: none; }
+    /* Narrower than the two halves side by side: the sign-in card first, the introduction below it. */
+    @media (max-width: 999px) {
+      .main { flex-direction: column; flex-wrap: nowrap; }
+      .side { order: -1; flex: none; flex-direction: column; gap: 24px; padding: 32px 24px 40px; border-left: none;
+              border-bottom: 1px solid rgba(255,255,255,.06); }
+      .side-logo { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 400px; }
+      .side-logo img { height: 28px; width: auto; display: block; }
+      .intro { flex: 1 0 auto; padding: 32px 24px; }
+      .intro .logo { display: none; }
+      .hero { padding: 0 0 120px; }
       .hero h1 { font-size: 40px; letter-spacing: -1px; }
-      .side { padding: 32px 16px; border-left: none; }
-      form.card { padding: 28px 22px 22px; }
+      .hero p { font-size: 16px; }
       footer { padding: 14px 24px; }
+    }
+    @media (max-width: 480px) {
+      .side { padding: 24px 12px 32px; }
+      form.card { padding: 28px 20px 22px; }
+      .hero h1 { font-size: 32px; }
     }
   </style>
 </head>
 <body>
 <div class="page">
+  <div class="main">
   <section class="intro">
     <svg class="chart" aria-hidden="true" viewBox="0 0 800 420" preserveAspectRatio="none">
       <g stroke="rgba(255,255,255,.05)" stroke-width="1">
@@ -135,6 +150,10 @@
   </section>
 
   <section class="side">
+    <div class="side-logo">
+      <img src="/assets/goeuc-logo-white.png" alt="GO-EUC">
+      <span class="tag">Appliance</span>
+    </div>
     <form class="card" id="signin" novalidate>
       <h2>Sign in</h2>
       <p class="lead">Use the appliance account you set in the console wizard.</p>
@@ -176,6 +195,7 @@
       <p class="help" id="help" hidden>Sign in on the VM console as goeucadmin: the login banner shows how to view the appliance credentials, and <code>passwd</code> changes the password (README, <em>Credentials and access</em>).</p>
     </form>
   </section>
+  </div>
 
   <footer>
     <span id="foot-host"></span>
