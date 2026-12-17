@@ -166,6 +166,7 @@ EOF" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-release.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-update-schedule.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.service:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-tunnel-firewall.service:/etc/systemd/system" \
   --run-command "ln -sf /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-change-ip" \
   --run-command "ln -sf /usr/local/bin/go-euc-address-changed.sh /etc/networkd-dispatcher/routable.d/50-go-euc-address-changed" \
   --run-command "ln -sf /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-set-ports" \
@@ -182,6 +183,7 @@ EOF" \
   --run-command "ln -sf /etc/systemd/system/go-euc-ensure-ssh.service /etc/systemd/system/multi-user.target.wants/go-euc-ensure-ssh.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-postsetup-cleanup.service /etc/systemd/system/multi-user.target.wants/go-euc-postsetup-cleanup.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-iso-server.service /etc/systemd/system/multi-user.target.wants/go-euc-iso-server.service" \
+  --run-command "ln -sf /etc/systemd/system/go-euc-tunnel-firewall.service /etc/systemd/system/multi-user.target.wants/go-euc-tunnel-firewall.service" \
   --run-command "cat >/etc/cloud/cloud.cfg.d/99-go-euc-growpart.cfg <<'EOF'
 growpart:
   mode: auto

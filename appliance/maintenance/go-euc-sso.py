@@ -90,6 +90,12 @@ INFLUX_UI = (
     "    # Its query service worker (a script under /influx/) works on /api/v2/query.\n"
     "    add_header Service-Worker-Allowed \"/api/v2/\";\n" + INFLUX_NO_CACHE)
 INFLUX_UI_ANCHOR = "    proxy_pass http://influxdb:8086/;\n"
+# InfluxDB from outside: an API token or the appliance's sign-in ($goeuc_influx_open, sso-http.conf).
+INFLUX_GATE = ("    # From outside: an API token, or the appliance's sign-in (go-euc-sso.py).\n"
+               "    auth_request /goeuc-influx-gate;\n    error_page 401 = @goeuc_signin;\n")
+INFLUX_GATE_ANCHORS = ("  location /influx/ {\n", "  location /api/v2/ {\n")
+# /telegraf/ from outside: at most 30 requests a minute per visitor (password guessing), a burst of 20 for downloads.
+TELEGRAF_LIMIT = "    limit_req zone=goeuc_files burst=20 nodelay;\n"
 # /telegraf/: a signed-in browser (session) gets in too; Windows machines keep the username and password.
 TELEGRAF_SESSION = "    satisfy any;\n    auth_request /goeuc-telegraf-session;\n"
 TELEGRAF_ANCHOR = "  location ^~ /telegraf/ {\n"
@@ -210,6 +216,23 @@ def render():
                   'map "$goeuc_external:$goeuc_login_needed" $goeuc_gate { "0:0" open; default session; }']
     else:
         lines.append(f'map $goeuc_external $goeuc_basic {{ 0 "{REALM}"; default off; }}')
+    lines += [
+        "# InfluxDB from outside (go-euc-sso.py): with an API token (Telegraf, Proxmox, tools), or behind the appliance's",
+        "# sign-in: its web UI and its own sign-in (/api/v2/signin, basic auth) aren't open to the internet. Health checks are.",
+        "# $request_uri: the visitor's (in the auth subrequest $uri is the gate's own).",
+        'map "$goeuc_external#$request_uri#$http_authorization" $goeuc_influx_open {',
+        '  "~^0#" 1;',
+        '  "~^1#/influx/(health|ping)(\\?[^#]*)?#" 1;',
+        '  "~*^1#[^#]*#(token|bearer) " 1;',
+        "  default 0;",
+        "}",
+        "# Rate limits for requests from outside only (empty key: not counted). Through the tunnel every request comes from",
+        "# cloudflared, so the visitor is Cloudflare's CF-Connecting-IP (only cloudflared reaches the tunnel port).",
+        "map $goeuc_tunnel $goeuc_client { 1 $http_cf_connecting_ip; default $binary_remote_addr; }",
+        'map $goeuc_external $goeuc_limit { 1 $goeuc_client; default ""; }',
+        "limit_req_zone $goeuc_limit zone=goeuc_files:1m rate=30r/m;",
+        "limit_req_status 429;",
+    ]
     http_conf = "\n".join(lines) + "\n"
 
     tunnel = login_page and tunnel_on()  # without the sign-in page nothing would keep the tunnel's visitors out
@@ -220,7 +243,8 @@ def render():
         server.append(f"listen {TUNNEL_PORT} ssl;\nport_in_redirect off;")
     if login_page:
         api = "http://unix:/run/go-euc/api.sock:/api/session"
-        session_api = ("    proxy_set_header X-Real-IP $remote_addr;\n"
+        session_api = ("    proxy_set_header Host $host;\n"
+                       "    proxy_set_header X-Real-IP $remote_addr;\n"
                        "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
                        "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
                        '    add_header Cache-Control "no-store" always;\n')
@@ -234,6 +258,9 @@ def render():
                       "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
                       "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
                       "    proxy_set_header X-Original-URI $request_uri;\n}")
+        # InfluxDB (/influx/, /api/v2/): open on the local network and with an API token; otherwise the session.
+        server.append("location = /goeuc-influx-gate {\n    internal;\n    if ($goeuc_influx_open) { return 204; }\n"
+                      "    rewrite ^ /goeuc-session last;\n}")
         # /telegraf/ (satisfy any): a session opens it in a browser; the password stays for Windows machines.
         server.append("location = /goeuc-telegraf-session {\n    internal;\n    rewrite ^ /goeuc-session last;\n}")
         server.append("location @goeuc_signin {\n    if ($goeuc_api) { return 401; }\n    return 302 /login?next=$uri;\n}")
@@ -251,6 +278,7 @@ def render():
     else:
         challenge = f'add_header WWW-Authenticate \'Basic realm="{REALM}"\' always; return 401;'
         server.append("location = /goeuc-gate {\n    internal;\n    return 204;\n}")
+        server.append("location = /goeuc-influx-gate {\n    internal;\n    return 204;\n}")  # as before the sign-in page
         # No sign-in page, no sessions: /telegraf/ keeps the password only.
         server.append("location = /goeuc-telegraf-session {\n    internal;\n    return 401;\n}")
         server.append(f"location @goeuc_signin {{\n    {challenge}\n}}")
@@ -267,7 +295,7 @@ def patch_nginx():
     except OSError:
         return None
     if SERVER_INCLUDE in text:
-        new = patch_telegraf_session(patch_influx_ui(patch_config_txt(patch_grafana_location(text))))
+        new = patch_telegraf_limit(patch_telegraf_session(patch_influx_gate(patch_influx_ui(patch_config_txt(patch_grafana_location(text))))))
         if new == text:
             return None
         with open(NGINX_CONF, "r+", encoding="utf-8") as fh:
@@ -291,7 +319,7 @@ def patch_nginx():
     new = re.sub(r'(location [^{\n]*\{\n(\s+)auth_basic "' + REALM + r'";\n\s+auth_basic_user_file [^\n]*;)', login, new)
     for loc in ("location /grafana/ {", "location /portainer/ {", "location /goeucweb/ {"):
         new = new.replace(f"  {loc}\n", f"  {loc}\n    {GATE.format(i='    ')}\n", 1)
-    new = patch_telegraf_session(patch_influx_ui(patch_config_txt(patch_grafana_location(new))))
+    new = patch_telegraf_limit(patch_telegraf_session(patch_influx_gate(patch_influx_ui(patch_config_txt(patch_grafana_location(new))))))
     if new == text:
         return None
     with open(NGINX_CONF, "r+", encoding="utf-8") as fh:
@@ -314,9 +342,24 @@ def patch_influx_ui(text):
 
 def patch_telegraf_session(text):
     """/telegraf/ takes a session as well as the password (once)."""
-    if TELEGRAF_ANCHOR + TELEGRAF_SESSION in text or TELEGRAF_ANCHOR not in text:
+    if TELEGRAF_SESSION in text or TELEGRAF_ANCHOR not in text:  # anywhere: the rate limit line comes first
         return text
     return text.replace(TELEGRAF_ANCHOR, TELEGRAF_ANCHOR + TELEGRAF_SESSION, 1)
+
+
+def patch_influx_gate(text):
+    """/influx/ and /api/v2/ from outside: an API token or the sign-in (once)."""
+    for anchor in INFLUX_GATE_ANCHORS:
+        if anchor in text and anchor + INFLUX_GATE not in text:
+            text = text.replace(anchor, anchor + INFLUX_GATE, 1)
+    return text
+
+
+def patch_telegraf_limit(text):
+    """/telegraf/ from outside: rate limited (once). After patch_telegraf_session: the limit comes first."""
+    if TELEGRAF_LIMIT in text or TELEGRAF_ANCHOR not in text:
+        return text
+    return text.replace(TELEGRAF_ANCHOR, TELEGRAF_ANCHOR + TELEGRAF_LIMIT, 1)
 
 
 def patch_config_txt(text):

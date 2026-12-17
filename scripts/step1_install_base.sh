@@ -660,11 +660,17 @@ services:
       - ${API_SOCKET_DIR}:/run/go-euc
     networks:
       - monitoring_net
+      - goeuc_tunnel
     depends_on:
       - influxdb
       - grafana
 
 networks:
+  # The GO-EUC tunnel's cloudflared and nginx only (go-euc-tunnel.py): cloudflared reaches nothing else.
+  goeuc_tunnel:
+    name: goeuc_tunnel_net
+    driver_opts:
+      com.docker.network.bridge.name: br-goeuctun
   monitoring_net:
     external: true
     name: monitoring_net

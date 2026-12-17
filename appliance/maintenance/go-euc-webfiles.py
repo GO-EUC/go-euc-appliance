@@ -409,7 +409,7 @@ def _sso(command, payload=b""):
 # relay (purpose=tunnel). The browser carries only a one-time code (cookie) and the relay's signed note; the secret
 # behind the note's "claim" stays here, and go-euc-tunnel.py sends it straight to the relay, which returns the tunnel.
 TUNNEL_CMD = "/usr/local/bin/go-euc-tunnel.py"
-TUNNEL_COOKIE = "goeuc_tunnel"
+TUNNEL_COOKIE = "__Host-goeuc_tunnel"
 TUNNEL_SETTINGS = "/etc/go-euc/tunnel.env"         # go-euc-tunnel.py: TUNNEL_HOSTNAME, TUNNEL_EMAIL (who set it up)
 TUNNEL_TOKEN_FILE = "/etc/go-euc/tunnel-token.env"  # go-euc-tunnel.py: TUNNEL_TOKEN (connector token, base64 JSON)
 # Who may open the appliance through the tunnel (Continue with Google): TUNNEL_ACCESS = owner (only who set it up, the
@@ -771,7 +771,9 @@ def _match_collector_route(path):
 # (go-euc.com Workspace accounts) unless the owner switched that off.
 HTPASSWD_FILE = "/opt/influx-grafana/nginx/auth/htpasswd"
 SESSION_FILE = "/var/lib/go-euc/web-sessions.json"
-SESSION_COOKIE = "goeuc_session"
+# __Host- cookies: only this exact host can set them (Secure, Path=/, no Domain), so another *.go-euc.com site (another
+# member's tunnel, the website) can't plant one. Renamed from goeuc_session: signing in once after the update.
+SESSION_COOKIE = "__Host-goeuc_session"
 SESSION_SHORT = 12 * 3600     # until the browser closes, at most 12 hours
 SESSION_LONG = 7 * 86400      # "Keep me signed in on this device"
 LOGIN_MAX_FAILS = 5           # wrong passwords from one address before sign-in pauses
@@ -783,7 +785,7 @@ GOOGLE_RELAY_KEY = "rzREBZHCbp3MJZ2SBZhKJuReSRff3t1eLj3LGTTDbSs"  # the relay's 
 GOOGLE_LOGIN_FILE = "/etc/go-euc/google-login.env"  # GOOGLE_LOGIN_GOEUC=off switches Continue with Google off
 GOEUC_DOMAIN = "go-euc.com"   # GO-EUC members (the relay's Google client is internal to this Workspace): on out of
                               # the box, the owner can switch it off (Setup > 6)
-GOOGLE_COOKIE = "goeuc_google"
+GOOGLE_COOKIE = "__Host-goeuc_google"
 GOOGLE_PENDING_SECONDS = 600
 GOOGLE_LAST_OK = "/var/lib/go-euc/google-last-ok.json"  # Setup > 6: "from outside, only Google" needs one first
 _google_pending = {}         # one-time code -> {"origin", "next", "remember", "exp"}
@@ -1175,7 +1177,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Set-Cookie", f"{GOOGLE_COOKIE}={nonce}; Path=/login/google; HttpOnly; Secure; SameSite=Lax; "
+        self.send_header("Set-Cookie", f"{GOOGLE_COOKIE}={nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; "
                                        f"Max-Age={GOOGLE_PENDING_SECONDS}")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1183,7 +1185,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
 
     def _session_google_callback(self):
         """Back from the relay: check the note, this browser's one-time code and the allow-list, then sign in."""
-        clear = f"{GOOGLE_COOKIE}=; Path=/login/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
+        clear = f"{GOOGLE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         note = _verify_relay_note((query.get("note") or [""])[0])
         try:
@@ -1247,7 +1249,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Set-Cookie", f"{TUNNEL_COOKIE}={nonce}; Path=/api/tunnel; HttpOnly; Secure; SameSite=Lax; "
+        self.send_header("Set-Cookie", f"{TUNNEL_COOKIE}={nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; "
                                        f"Max-Age={GOOGLE_PENDING_SECONDS}")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1255,7 +1257,7 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
 
     def _tunnel_callback(self):
         """Back from the relay: check the note against this browser's code, then claim the tunnel (go-euc-tunnel.py)."""
-        clear = f"{TUNNEL_COOKIE}=; Path=/api/tunnel; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
+        clear = f"{TUNNEL_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         raw_note = (query.get("note") or [""])[0]
         note = _verify_relay_note(raw_note)
@@ -1471,7 +1473,27 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             {"address": address},
         )
 
+    def _same_origin(self):
+        """A POST must come from a page of this appliance. Browsers send Origin on every POST; a page on another site
+        (another member's *.go-euc.com tunnel counts as the same *site*, so SameSite cookies don't stop it) sends its
+        own. Without Origin (curl, scripts with basic auth) Sec-Fetch-Site, when there, must not be another site's.
+        Host comes from nginx ($host: the name without the port)."""
+        host = (self.headers.get("Host") or "").strip().lower().strip("[]")
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            if origin == "null":
+                return False
+            try:
+                origin_host = (urllib.parse.urlsplit(origin).hostname or "").lower()
+            except ValueError:
+                return False
+            return bool(host) and origin_host == host
+        return (self.headers.get("Sec-Fetch-Site") or "").lower() in ("", "same-origin", "none")
+
     def do_POST(self):
+        if not self._same_origin():
+            self._send_json(403, {"ok": False, "message": "Refused: this request didn't come from the appliance's own page."})
+            return
         content_length = int(self.headers.get("Content-Length", "0"))
         if urllib.parse.urlsplit(self.path).path == "/api/iso/upload":
             if content_length <= 0 or content_length > ISO_CHUNK_MAX:

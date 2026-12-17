@@ -344,8 +344,8 @@ sequenceDiagram
 |---|---|
 | Landing page, `/api/`, Research Builder, Grafana, Portainer, GO-EUC Web | *Continue with Google* by the tunnel's owner (default), the GO-EUC members they list, or every GO-EUC member (a choice on the card); the password works only on the local network |
 | InfluxDB API (`/influx`, `/api/v2/`) | InfluxDB token |
-| InfluxDB web UI (`/influx/`) | InfluxDB's own login |
-| `/telegraf/` | a signed-in browser, or the appliance password (Windows machines) |
+| InfluxDB web UI (`/influx/`) | *Continue with Google* as above, then InfluxDB's own login |
+| `/telegraf/` | a signed-in browser, or the appliance password (Windows machines); at most 30 requests a minute per visitor |
 | `/config.txt` | never |
 
 The tunnel's address becomes the appliance's [public host name](#public-host-name), so the Telegraf configs and Grafana's links use it. Each member has one tunnel: setting it up on another appliance moves the name there, after a confirmation on GO-EUC's relay page; a tunnel that's connected only moves after *Remove* on the appliance running it. Needs outbound port **7844** (TCP and UDP) to Cloudflare and **443** to `auth.go-euc.com`.

@@ -7,15 +7,23 @@ without a public IP, port forwarding or certificate of its own.
                                member's Google sign-in, checked by go-euc-webfiles.py), saves it and starts it
     go-euc-tunnel.py remove    deletes the tunnel at the relay, stops cloudflared and forgets it
     go-euc-tunnel.py apply     starts cloudflared again when a tunnel is set up (releases: a new cloudflared image)
+    go-euc-tunnel.py firewall  the tunnel network's firewall rules (go-euc-tunnel-firewall.service, before Docker)
 
 GO-EUC's sign-in relay (cloudflare/auth-relay) creates the tunnel in GO-EUC's Cloudflare account and returns its
-connector token; the appliance runs cloudflared (container goeuc-cloudflared on the stack network) with it. Cloudflare
+connector token; the appliance runs cloudflared (container goeuc-cloudflared) with it. Cloudflare
 sends the tunnel's traffic to nginx's tunnel-only port 8443 (go-euc-sso.py renders it): every request there counts as
 from outside, so only a session started with Continue with Google gets in (the password works on the local network
 only), /config.txt is refused, and machines keep their own access (InfluxDB tokens, /telegraf/ basic auth).
 The tunnel's address becomes the appliance's public host name (go-euc-set-hostname, Setup > 1), so the Telegraf
 configs and Grafana's links use it; Remove puts the previous one back (when it is still the tunnel's).
 Settings: /etc/go-euc/tunnel.env (address, member) and /etc/go-euc/tunnel-token.env (the token), both root-only.
+
+The tunnel is configured from GO-EUC's Cloudflare account, so cloudflared is kept to the one thing it needs: nginx's
+tunnel port. It runs on a network of its own (goeuc_tunnel_net, bridge br-goeuctun) that only nginx shares, so
+Docker keeps it away from InfluxDB, Grafana, Portainer and the rest of the stack network, and firewall rules stop
+it reaching the lab network or the appliance itself (SSH and the other host services). Whoever controls that
+account can't point a member's tunnel at anything but nginx, or route into the lab. Only the internet stays open:
+cloudflared's connections to Cloudflare (port 7844).
 """
 import json
 import os
@@ -29,7 +37,13 @@ import urllib.request
 RELAY = "https://auth.go-euc.com"
 CONTAINER = "goeuc-cloudflared"
 IMAGE = "cloudflare/cloudflared:2026.12.1"
-NETWORK = "monitoring_net"
+NETWORK = "goeuc_tunnel_net"   # cloudflared and nginx only (compose: nginx's goeuc_tunnel network)
+BRIDGE = "br-goeuctun"         # its Linux bridge, named so the firewall rules can exist before Docker starts
+NGINX = "goeuc-nginx"
+COMPOSE_FILE = "/opt/influx-grafana/stack/docker-compose.yml"
+# What cloudflared may not reach: the lab and Docker's own networks (RFC 1918, carrier-grade NAT, link-local).
+PRIVATE_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16")
+FW_CHAIN, FW_CHAIN_IN = "GOEUC-TUNNEL", "GOEUC-TUNNEL-IN"
 SETTINGS = "/etc/go-euc/tunnel.env"
 TOKEN_FILE = "/etc/go-euc/tunnel-token.env"  # cloudflared's --env-file: TUNNEL_TOKEN only
 SSO_CMD = "/usr/local/bin/go-euc-sso.py"     # renders nginx's tunnel port, checks and reloads nginx
@@ -121,7 +135,80 @@ def nginx_apply():
         raise RuntimeError(message or "nginx didn't take the tunnel port.")
 
 
+def firewall():
+    """iptables rules for the tunnel's bridge, idempotent. Before Docker at boot (the bridge needn't exist yet: the
+    rules match its name) and before every cloudflared start. Returns an error, or ""."""
+    def ipt(*args):
+        return run("iptables", "-w", "10", *args, timeout=30)
+    errors = []
+    for chain in (FW_CHAIN, FW_CHAIN_IN, "DOCKER-USER"):
+        if ipt("-n", "-L", chain).returncode != 0:
+            ipt("-N", chain)  # DOCKER-USER: Docker keeps a chain that already exists, and its rules
+    # Replies are fine: Docker may send the appliance's published web ports (from the lab) to nginx's address on this
+    # network, and nginx's answers leave through this bridge. Only connections started here are stopped.
+    established = ("-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN")
+    ipt("-F", FW_CHAIN)
+    ipt("-A", FW_CHAIN, *established)
+    # Traffic between cloudflared and nginx stays on the bridge; this only matters if bridge filtering is ever on.
+    ipt("-A", FW_CHAIN, "-o", BRIDGE, "-j", "RETURN")
+    for net in PRIVATE_NETS:
+        ipt("-A", FW_CHAIN, "-d", net, "-j", "DROP")
+    ipt("-F", FW_CHAIN_IN)
+    ipt("-A", FW_CHAIN_IN, *established)
+    ipt("-A", FW_CHAIN_IN, "-j", "DROP")  # nothing on the appliance itself (its DNS for containers is inside Docker)
+    for parent, target in (("DOCKER-USER", FW_CHAIN), ("INPUT", FW_CHAIN_IN)):
+        if ipt("-C", parent, "-i", BRIDGE, "-j", target).returncode != 0:
+            r = ipt("-I", parent, "1", "-i", BRIDGE, "-j", target)
+            if r.returncode != 0:
+                errors.append(f"{parent}: {(r.stderr or r.stdout).strip()[-200:]}")
+    return "; ".join(errors)
+
+
+def ensure_nginx_network():
+    """nginx joins the tunnel network in the compose file (an older appliance's file gets it once, and nginx is
+    recreated, a few seconds). Compose creates the network itself. Raises RuntimeError."""
+    r = run("docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", NGINX, timeout=30)
+    if r.returncode == 0 and f'"{NETWORK}"' in r.stdout:
+        return
+    try:
+        text = open(COMPOSE_FILE, encoding="utf-8").read()
+    except OSError as err:
+        raise RuntimeError(f"the stack's compose file: {err}") from err
+    new = add_compose_network(text)
+    if new is None:
+        raise RuntimeError("nginx's networks in the compose file weren't where expected; add goeuc_tunnel by hand.")
+    if new != text:
+        tmp = COMPOSE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        os.chmod(tmp, os.stat(COMPOSE_FILE).st_mode & 0o777)
+        os.replace(tmp, COMPOSE_FILE)
+    r = run("docker", "compose", "-f", COMPOSE_FILE, "up", "-d", "nginx", timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"nginx didn't join the tunnel network: {(r.stderr or r.stdout).strip()[-300:]}")
+
+
+def add_compose_network(text):
+    """The compose text with nginx on goeuc_tunnel (and the network defined), the same text when it already is, or
+    None when the file doesn't look as expected."""
+    if "goeuc_tunnel:" in text and "      - goeuc_tunnel\n" in text:
+        return text
+    m = re.search(r"^  nginx:\n(?:(?:    .*|\s*)\n)*?    networks:\n      - monitoring_net\n", text, re.M)
+    top = re.search(r"^networks:\n", text, re.M)
+    if not m or not top:
+        return None
+    text = text[:m.end()] + "      - goeuc_tunnel\n" + text[m.end():]
+    top = re.search(r"^networks:\n", text, re.M)
+    block = ("  goeuc_tunnel:\n    name: goeuc_tunnel_net\n    driver_opts:\n"
+             f"      com.docker.network.bridge.name: {BRIDGE}\n")
+    return text[:top.end()] + block + text[top.end():]
+
+
 def start_container():
+    error = firewall()
+    if error:
+        raise RuntimeError(f"the tunnel's firewall rules: {error}")
+    ensure_nginx_network()
     run("docker", "pull", IMAGE, timeout=600)  # a local copy is used when the pull fails
     run("docker", "rm", "-f", CONTAINER, timeout=60)
     r = run("docker", "run", "-d", "--name", CONTAINER, "--restart", "unless-stopped", "--network", NETWORK,
@@ -218,8 +305,11 @@ def apply():
         with open(SETTINGS, "a", encoding="utf-8") as fh:
             fh.write(f"TUNNEL_PREV_PUBLIC_HOSTNAME={public_hostname()}\n")
         set_public_hostname(f"{host}:443")
-    r = run("docker", "inspect", "-f", "{{.Config.Image}}", CONTAINER, timeout=30)
-    if r.returncode == 0 and r.stdout.strip() == IMAGE:
+    r = run("docker", "inspect", "-f", "{{.Config.Image}} {{json .NetworkSettings.Networks}}", CONTAINER, timeout=30)
+    if r.returncode == 0 and r.stdout.startswith(IMAGE + " ") and f'"{NETWORK}"' in r.stdout:
+        error = firewall()
+        if error:
+            out(False, message=f"The tunnel's firewall rules: {error}")
         run("docker", "start", CONTAINER, timeout=60)
         out(True, message="The tunnel is running.")
     try:
@@ -229,11 +319,17 @@ def apply():
     out(True, message=f"The tunnel runs on {IMAGE}.")
 
 
+def firewall_command():
+    error = firewall()
+    out(not error, message=error or "The tunnel's firewall rules are in place.")
+
+
 if __name__ == "__main__":
     if os.geteuid() != 0:
         out(False, message="Run as root.")
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    actions = {"status": status, "claim": claim, "remove": remove, "apply": apply}
+    actions = {"status": status, "claim": claim, "remove": remove, "apply": apply,
+               "firewall": firewall_command}
     if command not in actions:
         print(__doc__)
         sys.exit(2)

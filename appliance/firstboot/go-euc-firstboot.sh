@@ -1094,6 +1094,9 @@ server {
   # plain https://host address (e.g. benchmarkle, OBUX). More specific than /api/ below, which is
   # the appliance's own API. Token-protected, like /influx/.
   location /api/v2/ {
+    # From outside: an API token, or the appliance's sign-in (go-euc-sso.py).
+    auth_request /goeuc-influx-gate;
+    error_page 401 = @goeuc_signin;
     client_max_body_size 32m;
     proxy_pass http://influxdb:8086;
     proxy_set_header Host $host;
@@ -1103,6 +1106,9 @@ server {
   }
 
   location /influx/ {
+    # From outside: an API token, or the appliance's sign-in (go-euc-sso.py).
+    auth_request /goeuc-influx-gate;
+    error_page 401 = @goeuc_signin;
     # Telegraf batches and Proxmox Metric Server pushes (default max body 25 MB) exceed nginx's 1 MB default.
     client_max_body_size 32m;
     proxy_pass http://influxdb:8086/;
@@ -1191,6 +1197,7 @@ server {
   # Telegraf downloads: a signed-in browser (session), or the appliance username and password (Windows machines),
   # with a file listing (the folder has no index.html, so without autoindex /telegraf/ itself would return 403).
   location ^~ /telegraf/ {
+    limit_req zone=goeuc_files burst=20 nodelay;
     satisfy any;
     auth_request /goeuc-telegraf-session;
     auth_basic "GO-EUC Appliance";
