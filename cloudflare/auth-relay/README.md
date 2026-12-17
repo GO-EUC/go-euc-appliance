@@ -23,9 +23,10 @@ The relay also hands out **GO-EUC tunnels**: a Cloudflare Tunnel in GO-EUC's Clo
    - looks for the member's tunnel: a CNAME in the zone whose comment is `goeuc-tunnel <email>`. A member who has one keeps its name;
    - otherwise picks the first free name: first name, first name and last initial, first name and last name, first name and a number (accents removed, reserved names skipped);
    - creates a tunnel (`config_src: cloudflare`) whose only route sends that name to `https://goeuc-nginx:8443` (nginx's tunnel-only port on the appliance's Docker network), creates or updates the proxied CNAME to `<tunnel id>.cfargotunnel.com`, and deletes the member's previous tunnel;
-   - with `ACCESS_TEAM_DOMAIN` set, creates (once per name, before the DNS record) two **Cloudflare Access** applications: `goeuc-tunnel <name>` (allow: emails of `MEMBER_DOMAIN`, signing in with the Google Workspace login `ACCESS_IDP_ID`) and `goeuc-tunnel <name> machines` (bypass for `<name>/api/v2`, `/influx` and `/telegraf`);
-   - returns `{hostname, token, access: {team, aud}}`: the connector token for `cloudflared`, and what the appliance needs to check Access's token.
-5. `POST /tunnel/remove {token}` deletes the tunnel, its CNAME and its Access applications, for whoever holds the tunnel's current connector token (the appliance running it).
+   - returns `{hostname, token}`: the connector token for `cloudflared`.
+
+Who gets in through a tunnel is the appliance's business: its own sign-in page, with *Continue with Google* for GO-EUC members (no Cloudflare Access in front).
+5. `POST /tunnel/remove {token}` deletes the tunnel and its CNAME, for whoever holds the tunnel's current connector token (the appliance running it).
 
 No database: the DNS record's comment says whose a name is. The relay only touches records with a `goeuc-tunnel ` comment.
 
@@ -40,8 +41,6 @@ No database: the DNS record's comment says whose a name is. The relay only touch
 | `MEMBER_DOMAIN` | `wrangler.toml` `[vars]` | Who may get a tunnel: the Google Workspace domain (`go-euc.com`) |
 | `TUNNEL_DOMAIN` | `wrangler.toml` `[vars]` | The zone the tunnels' names live in (`go-euc.com`) |
 | `CF_ACCOUNT_ID`, `CF_ZONE_ID` | `wrangler.toml` `[vars]` | GO-EUC's Cloudflare account and that zone (the zone's *Overview* page, right column). Empty: no tunnels |
-| `ACCESS_TEAM_DOMAIN` | `wrangler.toml` `[vars]` | The Zero Trust team domain (`<team>.cloudflareaccess.com`): Access in front of every tunnel. Empty: none |
-| `ACCESS_IDP_ID` | `wrangler.toml` `[vars]` | The Google Workspace login's ID (*Zero Trust → Settings → Authentication*), so Access goes straight to it |
 | `CF_API_TOKEN` | secret | Cloudflare API token for tunnels (below) |
 
 ## Setting it up
@@ -74,9 +73,8 @@ No database: the DNS record's comment says whose a name is. The relay only touch
 
 1. Cloudflare dashboard → *My Profile* → *API Tokens* → *Create Token* → *Custom token*, named *GO-EUC tunnel relay*, with only:
    - Account → **Cloudflare Tunnel** → **Edit** (Account Resources: GO-EUC's account)
-   - Account → **Access: Apps and Policies** → **Edit**
    - Zone → **DNS** → **Edit** (Zone Resources: Specific zone → `go-euc.com`)
-2. Put the account ID, the zone ID, the Zero Trust team domain and the Google Workspace login's ID in `wrangler.toml` (`CF_ACCOUNT_ID`, `CF_ZONE_ID`, `ACCESS_TEAM_DOMAIN`, `ACCESS_IDP_ID`), then:
+2. Put the account ID and the zone ID in `wrangler.toml` (`CF_ACCOUNT_ID`, `CF_ZONE_ID`), then:
 
    ```bash
    npx wrangler secret put CF_API_TOKEN

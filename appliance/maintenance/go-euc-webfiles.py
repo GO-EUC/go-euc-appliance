@@ -19,7 +19,6 @@ import subprocess
 import threading
 import time
 import urllib.parse
-import urllib.request
 
 PUBLIC_DIR = "/opt/influx-grafana/public"
 CREDENTIALS_FILE = "/opt/influx-grafana/credentials.env"
@@ -413,84 +412,6 @@ TUNNEL_CMD = "/usr/local/bin/go-euc-tunnel.py"
 TUNNEL_COOKIE = "goeuc_tunnel"
 _tunnel_pending = {}   # one-time code -> {"origin", "secret", "exp"}
 _tunnel_last = {}      # the last setup's outcome, for the card: {"ok", "message", "at"}
-# Cloudflare Access in front of the tunnel: GO-EUC members sign in at Cloudflare, which adds a token signed by the
-# Zero Trust team (RS256, Cf-Access-Jwt-Assertion) to every request. Through the tunnel (nginx says so in
-# X-GOEUC-Tunnel) that token counts as a Google session, so nobody signs in twice.
-TUNNEL_SETTINGS = "/etc/go-euc/tunnel.env"
-_access_keys = {"team": "", "keys": {}, "at": 0.0}   # the team's public keys, refreshed hourly or for an unknown key
-_access_lock = threading.Lock()
-
-
-def _access_jwks(team, refresh=False):
-    with _access_lock:
-        # An unknown key refetches at most once a minute (Cloudflare rotates the keys every six weeks).
-        if _access_keys["team"] == team and time.time() - _access_keys["at"] < (60 if refresh else 3600):
-            return _access_keys["keys"]
-        try:
-            req = urllib.request.Request(f"https://{team}/cdn-cgi/access/certs", headers={"User-Agent": "go-euc-appliance"})
-            with urllib.request.urlopen(req, timeout=10) as res:
-                data = json.loads(res.read().decode())
-            keys = {k["kid"]: k for k in data.get("keys", []) if k.get("kty") == "RSA" and k.get("kid")}
-        except (OSError, ValueError, KeyError, TypeError):
-            keys = _access_keys["keys"] if _access_keys["team"] == team else {}
-        _access_keys.update(team=team, keys=keys, at=time.time())
-        return keys
-
-
-def _access_email(token):
-    """The GO-EUC member's address in a valid Cloudflare Access token for this appliance's tunnel, else ''."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.asymmetric import padding, rsa
-
-    settings = _read_env_file(TUNNEL_SETTINGS)
-    team, aud = settings.get("TUNNEL_ACCESS_TEAM", ""), settings.get("TUNNEL_ACCESS_AUD", "")
-    if not token or not team or not aud:
-        return ""
-
-    def unb64(value):
-        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-
-    try:
-        head_b64, body_b64, sig_b64 = token.split(".")
-        head, claims = json.loads(unb64(head_b64)), json.loads(unb64(body_b64))
-        if head.get("alg") != "RS256":
-            return ""
-        key = _access_jwks(team).get(head.get("kid")) or _access_jwks(team, refresh=True).get(head.get("kid"))
-        if not key:
-            return ""
-        public = rsa.RSAPublicNumbers(int.from_bytes(unb64(key["e"]), "big"), int.from_bytes(unb64(key["n"]), "big")).public_key()
-        public.verify(unb64(sig_b64), f"{head_b64}.{body_b64}".encode(), padding.PKCS1v15(), hashes.SHA256())
-    except (ValueError, KeyError, TypeError, InvalidSignature, UnicodeDecodeError):
-        return ""
-    now = time.time()
-    auds = claims.get("aud") if isinstance(claims.get("aud"), list) else [claims.get("aud")]
-    email = str(claims.get("email", "")).lower()
-    if (claims.get("iss") != f"https://{team}" or aud not in auds or not (claims.get("nbf", 0) - 60 <= now < claims.get("exp", 0))
-            or not email.endswith("@" + GOEUC_DOMAIN) or not _goeuc_members_allowed()):
-        return ""
-    return email
-
-
-def _tunnel(command, payload=b"", timeout=120):
-    """Runs go-euc-tunnel.py. Returns (http status, json)."""
-    try:
-        result = subprocess.run([TUNNEL_CMD, command], input=payload, capture_output=True, timeout=timeout)
-        body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
-    except subprocess.TimeoutExpired:
-        return 504, {"ok": False, "message": "The tunnel step took too long."}
-    except (OSError, ValueError) as err:
-        return 500, {"ok": False, "message": f"GO-EUC tunnel backend unavailable: {err}"}
-    return (200 if body.get("ok") else 400), body
-
-
-def _tunnel_status():
-    status, body = _tunnel("status", timeout=60)
-    body["google"] = _goeuc_members_allowed()
-    body["relay"] = GOOGLE_RELAY
-    if _tunnel_last:
-        body["last"] = dict(_tunnel_last)
-    return status, body
 
 
 def _iso(command, payload=b""):
@@ -1062,18 +983,12 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         address in X-Auth-Request-Email, for Grafana's single sign-on."""
         addr = self._client_addr()
         entry = _session_entry(_cookie_token(self.headers))
-        access = ""
         if self.headers.get("X-GOEUC-External") == "1":
             ok = bool(entry) and entry.get("method") == "google"
-            if not ok and self.headers.get("X-GOEUC-Tunnel") == "1":  # signed in at Cloudflare Access
-                access = _access_email(self.headers.get("Cf-Access-Jwt-Assertion", ""))
-                ok = bool(access)
         else:
             ok = bool(entry) or _basic_valid(self.headers, addr)
         self.send_response(204 if ok else 401)
-        if access:
-            self.send_header("X-Auth-Request-Email", access)
-        elif ok and entry and entry.get("method") == "google":
+        if ok and entry and entry.get("method") == "google":
             self.send_header("X-Auth-Request-Email", entry.get("user", ""))
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -1294,9 +1209,6 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/session/status":
             status = _session_status(self.headers.get("X-GOEUC-External") == "1")
             status["signed_in"] = _session_valid(_cookie_token(self.headers))
-            # Signed in at Cloudflare Access (GO-EUC tunnel): Sign out also ends that session.
-            if self.headers.get("X-GOEUC-Tunnel") == "1" and _access_email(self.headers.get("Cf-Access-Jwt-Assertion", "")):
-                status["signed_in"] = status["access"] = True
             self._send_json(200, status)
             return
         route = _match_collector_route(self.path)

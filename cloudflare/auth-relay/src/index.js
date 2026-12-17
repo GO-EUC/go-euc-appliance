@@ -9,9 +9,6 @@
 // Cloudflare Tunnel in GO-EUC's account, named after the member's first name (<first name>.go-euc.com), and returns the
 // connector token. One tunnel per member: a new one replaces the old. The DNS record's comment says whose it is, so the
 // relay still keeps no state of its own. POST /tunnel/remove, with the connector token, deletes it again.
-// With ACCESS_TEAM_DOMAIN set, every tunnel name also gets Cloudflare Access applications before its DNS name goes live:
-// GO-EUC members sign in at Cloudflare (the Google Workspace login), and the machine paths (/api/v2, /influx, /telegraf)
-// bypass Access. The appliance trusts Access's signed token (Cf-Access-Jwt-Assertion) with the application's AUD.
 const NOTE_TTL = 120;   // seconds the note is valid
 const STATE_TTL = 600;  // seconds for the round trip through Google
 const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -156,44 +153,6 @@ async function cf(env, method, path, body) {
   return data.result;
 }
 
-// --- Cloudflare Access in front of a tunnel name --------------------------------------------------------------------
-const ACCESS_BYPASS_PATHS = ["api/v2", "influx", "telegraf"];  // machines: InfluxDB tokens, Telegraf basic auth
-const accessName = (hostname, machines) => `goeuc-tunnel ${hostname}${machines ? " machines" : ""}`;
-
-async function accessApps(env, hostname) {
-  const names = new Set([accessName(hostname, false), accessName(hostname, true)]);
-  const apps = await cf(env, "GET", `/accounts/${env.CF_ACCOUNT_ID}/access/apps?${new URLSearchParams({ search: `goeuc-tunnel ${hostname}`, per_page: "50" })}`);
-  return (apps || []).filter((a) => names.has(a.name));
-}
-
-// The Access applications for a tunnel name (kept when they exist): members only, machine paths open. Returns the AUD.
-async function ensureAccess(env, hostname) {
-  const existing = await accessApps(env, hostname);
-  let members = existing.find((a) => a.name === accessName(hostname, false));
-  if (!members) {
-    members = await cf(env, "POST", `/accounts/${env.CF_ACCOUNT_ID}/access/apps`, {
-      name: accessName(hostname, false), type: "self_hosted", domain: hostname, session_duration: "24h",
-      app_launcher_visible: false, ...(env.ACCESS_IDP_ID ? { allowed_idps: [env.ACCESS_IDP_ID], auto_redirect_to_identity: true } : {}),
-      policies: [{ name: "GO-EUC members", decision: "allow", precedence: 1,
-                   include: [{ email_domain: { domain: env.MEMBER_DOMAIN } }] }],
-    });
-  }
-  if (!existing.find((a) => a.name === accessName(hostname, true))) {
-    await cf(env, "POST", `/accounts/${env.CF_ACCOUNT_ID}/access/apps`, {
-      name: accessName(hostname, true), type: "self_hosted", app_launcher_visible: false,
-      destinations: ACCESS_BYPASS_PATHS.map((path) => ({ type: "public", uri: `${hostname}/${path}` })),
-      policies: [{ name: "Machines (tokens, basic auth)", decision: "bypass", precedence: 1, include: [{ everyone: {} }] }],
-    });
-  }
-  return members.aud;
-}
-
-async function deleteAccess(env, hostname) {
-  for (const app of await accessApps(env, hostname).catch(() => [])) {
-    await cf(env, "DELETE", `/accounts/${env.CF_ACCOUNT_ID}/access/apps/${app.id}`).catch(() => null);
-  }
-}
-
 const dnsRecords = (env, query) => cf(env, "GET", `/zones/${env.CF_ZONE_ID}/dns_records?${new URLSearchParams({ per_page: "50", ...query })}`);
 const ownerComment = (email) => `goeuc-tunnel ${email}`;
 
@@ -248,16 +207,13 @@ async function createTunnel(request, env) {
       ingress: [{ hostname, service: TUNNEL_ORIGIN, originRequest: { noTLSVerify: true } }, { service: "http_status:404" }],
     } });
     const token = await cf(env, "GET", `/accounts/${env.CF_ACCOUNT_ID}/cfd_tunnel/${tunnel.id}/token`);
-    // Access first: the name only goes live (DNS) once Cloudflare asks for the members' sign-in.
-    const aud = env.ACCESS_TEAM_DOMAIN ? await ensureAccess(env, hostname) : "";
     const record = { type: "CNAME", name: hostname, content: `${tunnel.id}.cfargotunnel.com`, proxied: true, comment };
     if (own) await cf(env, "PATCH", `/zones/${env.CF_ZONE_ID}/dns_records/${own.id}`, record);
     else await cf(env, "POST", `/zones/${env.CF_ZONE_ID}/dns_records`, record);
     // The member's previous tunnel (another appliance, or this one before): its connector stops working.
     const old = own && String(own.content).replace(/\.cfargotunnel\.com$/, "");
     if (old && UUID_RE.test(old) && old !== tunnel.id) await deleteTunnel(env, old);
-    return json(200, { ok: true, hostname, token, replaced: Boolean(own),
-                       access: aud ? { team: env.ACCESS_TEAM_DOMAIN, aud } : null });
+    return json(200, { ok: true, hostname, token, replaced: Boolean(own) });
   } catch (err) {
     await deleteTunnel(env, tunnel.id);
     throw err;
@@ -279,10 +235,7 @@ async function removeTunnel(request, env) {
   const b = enc.encode(token);
   if (a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) return json(403, { ok: false, message: "That token doesn't match the tunnel." });
   for (const rec of await dnsRecords(env, { type: "CNAME", content: `${parsed.t}.cfargotunnel.com` })) {
-    if (String(rec.comment || "").startsWith("goeuc-tunnel ")) {
-      await cf(env, "DELETE", `/zones/${env.CF_ZONE_ID}/dns_records/${rec.id}`);
-      await deleteAccess(env, rec.name);
-    }
+    if (String(rec.comment || "").startsWith("goeuc-tunnel ")) await cf(env, "DELETE", `/zones/${env.CF_ZONE_ID}/dns_records/${rec.id}`);
   }
   await deleteTunnel(env, parsed.t);
   return json(200, { ok: true, message: "Removed." });

@@ -197,7 +197,6 @@ def render():
         api = "http://unix:/run/go-euc/api.sock:/api/session"
         session_api = ("    proxy_set_header X-Real-IP $remote_addr;\n"
                        "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
-                       "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
                        '    add_header Cache-Control "no-store" always;\n')
         server.append("location = /goeuc-gate {\n    internal;\n    if ($goeuc_gate = open) { return 204; }\n"
                       "    rewrite ^ /goeuc-session last;\n}")
@@ -207,7 +206,6 @@ def render():
                       f"    proxy_pass {api}/check;\n    proxy_pass_request_body off;\n"
                       '    proxy_set_header Content-Length "";\n    proxy_set_header X-Real-IP $remote_addr;\n'
                       "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
-                      "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
                       "    proxy_set_header X-Original-URI $request_uri;\n}")
         server.append("location @goeuc_signin {\n    if ($goeuc_api) { return 401; }\n    return 302 /login?next=$uri;\n}")
         server.append("location = /login {\n    root /usr/share/nginx/html;\n"

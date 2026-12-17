@@ -1619,7 +1619,7 @@ EOF
         <p>Open this appliance from anywhere at <strong>https://&lt;your first name&gt;.go-euc.com</strong>: no public IP, port forwarding or certificate needed. Sign in with your GO-EUC Google account and GO-EUC's sign-in relay creates a Cloudflare Tunnel for you; the appliance only connects out, to Cloudflare.</p>
         <p class="hint" id="tunnelLinkLine" hidden>Address: <a id="tunnelLink" target="_blank" rel="noopener"></a></p>
         <table class="kv" id="tunnelNow" hidden></table>
-        <p class="hint">Through the tunnel only GO-EUC members get in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web): they sign in with Google at Cloudflare (Cloudflare Access) before anything reaches the appliance, once. The password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. One tunnel per member: setting one up on another appliance moves your address there.</p>
+        <p class="hint">Through the tunnel only <strong>Continue with Google</strong> by a GO-EUC member gets in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web); the password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. One tunnel per member: setting one up on another appliance moves your address there.</p>
         <p class="hint" id="tunnelInfo"></p>
         <button id="tunnelStartBtn" class="primary" type="button">Set up with Google</button>
         <button id="tunnelRemoveBtn" type="button" hidden>Remove</button>
@@ -2234,16 +2234,14 @@ EOF
         return res;
       };
       const signOut = document.getElementById('signOut');
-      let viaAccess = false;  // signed in at Cloudflare Access (GO-EUC tunnel)
       nativeFetch('/api/session/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : {}).then((s) => {
         if (s.login_page) signOut.hidden = false;
-        viaAccess = Boolean(s.access);
       }).catch(() => {});
       signOut.addEventListener('click', async (e) => {
         e.preventDefault();
         leaving = true;
         try { await nativeFetch('/api/session/logout', { method: 'POST' }); } catch (err) { /* signed out below anyway */ }
-        location.href = viaAccess ? '/cdn-cgi/access/logout' : '/login';
+        location.href = '/login';
       });
     })();
     // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
@@ -3739,7 +3737,6 @@ EOF
       kvRows(tunEl('tunnelNow'), s.on ? [
         ['Set up by', s.email || 'unknown'],
         ['Since', s.since ? new Date(s.since).toLocaleString() : 'unknown'],
-        ['Sign-in', s.access ? `Cloudflare Access (${s.access})` : 'Continue with Google on the appliance'],
         ['cloudflared', s.running ? `running, ${s.connections} connection${s.connections === 1 ? '' : 's'} to Cloudflare` : 'not running'],
       ] : []);
       if (s.last && s.last.ok === false) info.textContent = s.last.message || 'Setting up the tunnel didn\'t work.';

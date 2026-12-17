@@ -13,8 +13,6 @@ connector token; the appliance runs cloudflared (container goeuc-cloudflared on 
 sends the tunnel's traffic to nginx's tunnel-only port 8443 (go-euc-sso.py renders it): every request there counts as
 from outside, so only a session started with Continue with Google gets in (the password works on the local network
 only), /config.txt is refused, and machines keep their own access (InfluxDB tokens, /telegraf/ basic auth).
-With Cloudflare Access in front (the relay creates it with the tunnel), GO-EUC members sign in at Cloudflare and
-go-euc-webfiles.py accepts Access's signed token (its team and the application's AUD are saved here) instead.
 Settings: /etc/go-euc/tunnel.env (address, member) and /etc/go-euc/tunnel-token.env (the token), both root-only.
 """
 import json
@@ -35,8 +33,6 @@ TOKEN_FILE = "/etc/go-euc/tunnel-token.env"  # cloudflared's --env-file: TUNNEL_
 SSO_CMD = "/usr/local/bin/go-euc-sso.py"     # renders nginx's tunnel port, checks and reloads nginx
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.go-euc\.com$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=]{40,2048}$")
-TEAM_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\.cloudflareaccess\.com$")
-AUD_RE = re.compile(r"^[A-Za-z0-9]{32,128}$")
 
 
 def out(status, **data):
@@ -126,7 +122,7 @@ def status():
     running, connections = container_state() if configured else (False, 0)
     out(True, on=configured, hostname=s.get("TUNNEL_HOSTNAME", ""), url=f"https://{s['TUNNEL_HOSTNAME']}/" if configured else "",
         email=s.get("TUNNEL_EMAIL", ""), since=s.get("TUNNEL_SINCE", ""), running=running, connections=connections,
-        access=s.get("TUNNEL_ACCESS_TEAM", "") if configured else "", image=IMAGE)
+        image=IMAGE)
 
 
 def claim():
@@ -143,16 +139,10 @@ def claim():
     if not HOST_RE.match(host) or not TOKEN_RE.match(token):
         out(False, message="The relay's answer wasn't a tunnel.")
     email = str(res.get("email") or data.get("email") or "")
-    access = res.get("access") if isinstance(res.get("access"), dict) else {}
-    team, aud = str(access.get("team", "")), str(access.get("aud", ""))
-    if access and not (TEAM_RE.match(team) and AUD_RE.match(aud)):
-        out(False, message="The relay's Cloudflare Access details weren't valid.")
     write_private(TOKEN_FILE, f"TUNNEL_TOKEN={token}\n")
-    write_private(SETTINGS, "# GO-EUC tunnel (go-euc-tunnel.py): the address, the GO-EUC member who set it up, and Cloudflare\n"
-                            "# Access in front of it (team, application AUD; empty: none).\n"
+    write_private(SETTINGS, "# GO-EUC tunnel (go-euc-tunnel.py): the address, and the GO-EUC member who set it up.\n"
                             f"TUNNEL_HOSTNAME={host}\nTUNNEL_EMAIL={email}\n"
-                            f"TUNNEL_SINCE={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
-                            f"TUNNEL_ACCESS_TEAM={team if access else ''}\nTUNNEL_ACCESS_AUD={aud if access else ''}\n")
+                            f"TUNNEL_SINCE={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n")
     try:
         nginx_apply()
         start_container()
