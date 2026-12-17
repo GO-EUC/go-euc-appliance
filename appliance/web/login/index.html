@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Sign in · GO-EUC Appliance</title>
+  <link rel="icon" type="image/x-icon" sizes="32x32" href="/assets/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;900&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+  <style>
+    /* The appliance sign-in page (go-euc-sso.py serves it at /login; go-euc-webfiles.py checks the password; Google through GO-EUC's sign-in relay).
+       Same look as the landing page: dark background, lime accent, Inter. */
+    :root {
+      --bg: #0f0e15; --bg-deep: #09080f; --panel: #17151e; --accent: #b8ec4e; --accent-hover: #c4f066;
+      --text: #eee; --muted: #aaa; --faint: #8a8a8a; --line: rgba(255,255,255,.1); --danger: #ff8182; --warn: #f0b429;
+      --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body { font-family: var(--font); font-size: 16px; line-height: 1.6; background: var(--bg); color: var(--text);
+           -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+    a { color: var(--text); text-decoration: none; border-bottom: 2px solid rgba(184,236,78,.45); transition: all .2s; }
+    a:hover { color: var(--accent); border-color: var(--accent); }
+
+    /* The two halves fill the window above the footer, however tall the window is. */
+    .page { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+    .main { flex: 1 0 auto; display: flex; flex-wrap: wrap; align-items: stretch; }
+    .intro { flex: 999 1 560px; min-width: 0; position: relative; overflow: hidden; display: flex; flex-direction: column;
+             justify-content: space-between; padding: 48px 56px; background: linear-gradient(180deg, var(--bg-deep) 0%, var(--bg) 100%); }
+    .intro svg.chart { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 50%; }
+    .chart .line { stroke-dasharray: 1400; animation: draw 2.4s ease-out; }
+    @keyframes draw { from { stroke-dashoffset: 1400; } to { stroke-dashoffset: 0; } }
+    @media (prefers-reduced-motion: reduce) { .chart .line { animation: none; } }
+    .logo { position: relative; display: flex; align-items: center; gap: 14px; }
+    .logo img { height: 36px; width: auto; display: block; }
+    .tag { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted);
+           padding: 4px 10px; border: 2px solid rgba(255,255,255,.2); border-radius: 24px; }
+    .hero { position: relative; max-width: 620px; padding: 40px 0 140px; }
+    .eyebrow { margin: 0 0 16px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--accent); }
+    .hero h1 { margin: 0 0 18px; font-size: 56px; line-height: 1.02; font-weight: 900; letter-spacing: -2px; color: #fff; }
+    .hero p { margin: 0; font-size: 18px; color: var(--muted); max-width: 520px; }
+    .chips { position: relative; display: flex; flex-wrap: wrap; gap: 10px; }
+    .chip { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 24px;
+            background: rgba(9,8,15,.7); border: 2px solid rgba(255,255,255,.12); color: #ddd; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+
+    .side { flex: 1 1 440px; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 48px 32px;
+            background: var(--bg); border-left: 1px solid rgba(255,255,255,.06); }
+    form.card { width: 100%; max-width: 400px; background: var(--panel); border-radius: 16px; padding: 36px 32px 28px;
+                box-shadow: 0 5px 10px 0 rgba(0,0,0,.5); }
+    .card h2 { position: relative; display: inline-block; margin: 0 0 6px; padding-left: 8px; font-size: 28px; line-height: 1.3;
+               font-weight: 900; letter-spacing: -.5px; color: #fff; z-index: 0; }
+    .card h2::after { content: ""; position: absolute; left: 0; top: 50%; z-index: -1; transform: translateY(-50%); width: 96px; height: 38px;
+                      border-radius: 4px 0 0 4px; background: linear-gradient(90deg, #b8ec4e -5%, rgba(23,21,30,0) 100%); }
+    .lead { margin: 0 0 22px; font-size: 14px; color: var(--muted); }
+    .alert { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 16px; padding: 12px 14px; border-radius: 8px; font-size: 13px; line-height: 1.45;
+             background: rgba(255,129,130,.1); border: 1px solid rgba(255,129,130,.45); color: #ffb3b3; }
+    [hidden] { display: none !important; }
+    .alert svg { flex: none; margin-top: 1px; }
+    label { display: block; font-weight: 700; font-size: 14px; margin: 16px 0 6px; color: #fff; }
+    label.first { margin-top: 0; }
+    input[type=text], input[type=password] { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500; color: var(--text);
+      background: var(--bg-deep); border: 2px solid transparent; border-radius: 8px; outline: none; transition: border-color .2s ease-in-out; }
+    input::placeholder { color: #777; }
+    input:focus { border-color: var(--accent); }
+    input.bad { border-color: var(--danger); }
+    .pw { position: relative; }
+    .pw input { padding-right: 52px; }
+    .eye { position: absolute; right: 4px; top: 4px; width: 44px; height: 44px; display: grid; place-items: center; border: none;
+           background: transparent; color: #888; cursor: pointer; border-radius: 6px; padding: 0; }
+    .eye:hover, .eye:focus-visible { color: var(--accent); }
+    label.check { display: flex; gap: 10px; align-items: center; font-weight: 500; font-size: 14px; color: #ddd; cursor: pointer; }
+    label.check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+    .btn { width: 100%; min-height: 48px; display: flex; align-items: center; justify-content: center; gap: 8px; font-family: var(--font);
+           font-size: 15px; font-weight: 700; border-radius: 8px; cursor: pointer; transition: all .2s; }
+    .primary { margin-top: 22px; color: var(--bg-deep); background: var(--accent); border: none; }
+    .primary:hover { background: var(--accent-hover); }
+    .primary:disabled { opacity: .6; cursor: wait; }
+    .or { display: flex; align-items: center; gap: 12px; margin: 22px 0 16px; font-size: 12px; font-weight: 700; letter-spacing: 1px;
+          text-transform: uppercase; color: var(--faint); }
+    .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+    .ghost { color: var(--text); background: var(--bg-deep); border: 2px solid rgba(255,255,255,.12); }
+    .ghost:not(:disabled):hover { border-color: var(--accent); color: #fff; }
+    .ghost:disabled { opacity: .6; cursor: wait; }
+    .google-note { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: var(--faint); text-align: center; }
+    .meta { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 24px 0 0;
+            padding: 16px 0 0; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+    .meta .where { display: inline-flex; align-items: center; gap: 8px; }
+    .meta .where.external .dot { background: var(--warn); }
+    .help { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: var(--faint); }
+    footer { flex: none; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 56px;
+             background: var(--bg-deep); font-size: 12px; color: var(--faint); font-family: "JetBrains Mono", ui-monospace, monospace; }
+    .side-logo { display: none; }
+    /* Narrower than the two halves side by side (tablets, phones): the sign-in card on its own, over the chart as a
+       darkened background; the introduction's text is left out. */
+    @media (max-width: 999px) {
+      .main { position: relative; flex-wrap: nowrap; }
+      .intro { position: absolute; inset: 0; z-index: 0; padding: 0; }
+      .intro > :not(svg) { display: none; }
+      .intro svg.chart { height: 60%; }
+      .intro::after { content: ""; position: absolute; inset: 0; background: rgba(9,8,15,.55); }
+      .side { position: relative; z-index: 1; flex: 1 1 100%; width: 100%; flex-direction: column; gap: 24px; padding: 40px 24px;
+              background: transparent; border-left: none; }
+      .side-logo { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 400px; }
+      .side-logo img { height: 28px; width: auto; display: block; }
+      form.card { box-shadow: 0 10px 30px 0 rgba(0,0,0,.6); }
+      footer { padding: 14px 24px; }
+    }
+    @media (max-width: 480px) {
+      .side { padding: 28px 12px; }
+      form.card { padding: 28px 20px 22px; }
+    }
+  </style>
+</head>
+<body>
+<div class="page">
+  <div class="main">
+  <section class="intro">
+    <svg class="chart" aria-hidden="true" viewBox="0 0 800 420" preserveAspectRatio="none">
+      <g stroke="rgba(255,255,255,.05)" stroke-width="1">
+        <line x1="0" y1="60" x2="800" y2="60"/><line x1="0" y1="150" x2="800" y2="150"/>
+        <line x1="0" y1="240" x2="800" y2="240"/><line x1="0" y1="330" x2="800" y2="330"/>
+        <line x1="160" y1="0" x2="160" y2="420"/><line x1="320" y1="0" x2="320" y2="420"/>
+        <line x1="480" y1="0" x2="480" y2="420"/><line x1="640" y1="0" x2="640" y2="420"/>
+      </g>
+      <path d="M0 300 C60 296 90 250 140 258 S220 318 270 290 S340 190 400 206 S470 286 530 262 S610 150 670 170 S750 238 800 214 L800 420 L0 420 Z" fill="rgba(184,236,78,.07)"/>
+      <path class="line" d="M0 300 C60 296 90 250 140 258 S220 318 270 290 S340 190 400 206 S470 286 530 262 S610 150 670 170 S750 238 800 214" fill="none" stroke="#b8ec4e" stroke-width="2.5"/>
+      <path class="line" d="M0 350 C70 340 110 316 170 328 S260 368 320 340 S400 286 460 300 S540 350 600 322 S700 270 800 292" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="1.5"/>
+      <path class="line" d="M0 250 C80 236 120 200 180 214 S270 262 330 236 S410 130 470 150 S560 214 620 196 S720 110 800 128" fill="none" stroke="rgba(184,236,78,.35)" stroke-width="1.5" stroke-dasharray="4 6"/>
+      <circle cx="400" cy="206" r="5" fill="#b8ec4e"/>
+      <circle cx="400" cy="206" r="12" fill="none" stroke="rgba(184,236,78,.4)" stroke-width="2"/>
+    </svg>
+    <div class="logo">
+      <img src="/assets/goeuc-logo-white.png" alt="GO-EUC">
+      <span class="tag">Appliance</span>
+    </div>
+    <div class="hero">
+      <p class="eyebrow">Performance monitoring for EUC testing</p>
+      <h1>Every test run, measured the same way.</h1>
+      <p>InfluxDB, Grafana and Telegraf collectors for vSphere, Nutanix and Proxmox VE, in one appliance.</p>
+    </div>
+    <div class="chips">
+      <span class="chip"><span class="dot"></span>InfluxDB</span>
+      <span class="chip"><span class="dot"></span>Grafana</span>
+      <span class="chip"><span class="dot"></span>Collectors</span>
+    </div>
+  </section>
+
+  <section class="side">
+    <div class="side-logo">
+      <img src="/assets/goeuc-logo-white.png" alt="GO-EUC">
+      <span class="tag">Appliance</span>
+    </div>
+    <form class="card" id="signin" novalidate>
+      <h2>Sign in</h2>
+      <p class="lead" id="lead">Use the appliance account: goeucadmin and the password shown on the VM console.</p>
+
+      <div class="alert" id="alert" role="alert" hidden>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ff8182" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="13"/><line x1="12" y1="16.5" x2="12" y2="16.6"/></svg>
+        <span id="alert-text"></span>
+      </div>
+
+      <div id="password-part">
+      <label class="first" for="username">Username</label>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="goeucadmin" required>
+
+      <label for="password">Password</label>
+      <div class="pw">
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button class="eye" id="reveal" type="button" aria-label="Show password" aria-pressed="false">
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+
+      <label class="check" style="margin-top: 16px"><input id="remember" type="checkbox" checked>Keep me signed in on this device for 7 days</label>
+
+      <button class="btn primary" id="submit" type="submit">
+        <span id="submit-text">Sign in</span>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></svg>
+      </button>
+      </div>
+
+      <div id="google" hidden>
+        <div class="or" id="google-or">or</div>
+        <button class="btn ghost" id="google-link" type="button">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
+          <span id="google-text">Continue with Google</span>
+        </button>
+        <p class="google-note" id="goeuc-note" hidden>GO-EUC members can sign in with their go-euc.com Google account.</p>
+      </div>
+
+      <div class="meta">
+        <span class="where" id="where"><span class="dot"></span><span id="where-text">Local network</span></span>
+        <a href="#help" id="help-link">Forgot the password?</a>
+      </div>
+      <p class="help" id="help" hidden>The VM console's login screen shows the generated goeucadmin password. If you set your own, sign in on the console: the login screen shows how to view the appliance credentials, and <code>passwd</code> changes the password (README, <em>Credentials and access</em>).</p>
+    </form>
+  </section>
+  </div>
+
+  <footer>
+    <span id="foot-host"></span>
+    <span id="foot-release">GO-EUC Appliance</span>
+  </footer>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const form = $("signin"), user = $("username"), pass = $("password"), btn = $("submit"), btnText = $("submit-text");
+  const alertBox = $("alert"), alertText = $("alert-text");
+  const params = new URLSearchParams(location.search);
+  const next = params.get("next") || "/";
+  let pausedUntil = 0, pauseTimer = null;
+
+  function showError(message) {
+    alertText.textContent = message;
+    alertBox.hidden = false;
+    pass.classList.add("bad");
+  }
+  function clearError() { alertBox.hidden = true; pass.classList.remove("bad"); }
+
+  $("reveal").addEventListener("click", () => {
+    const show = pass.type === "password";
+    pass.type = show ? "text" : "password";
+    $("reveal").setAttribute("aria-label", show ? "Hide password" : "Show password");
+    $("reveal").setAttribute("aria-pressed", String(show));
+    pass.focus();
+  });
+  $("help-link").addEventListener("click", (e) => { e.preventDefault(); $("help").hidden = !$("help").hidden; });
+  pass.addEventListener("input", clearError);
+
+  function pause(seconds) {
+    pausedUntil = Date.now() + seconds * 1000;
+    clearInterval(pauseTimer);
+    const tick = () => {
+      const left = Math.ceil((pausedUntil - Date.now()) / 1000);
+      if (left <= 0) { clearInterval(pauseTimer); btn.disabled = false; btnText.textContent = "Sign in"; return; }
+      btn.disabled = true; btnText.textContent = `Try again in ${left}s`;
+    };
+    tick(); pauseTimer = setInterval(tick, 1000);
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (Date.now() < pausedUntil) return;
+    if (!pass.value) { showError("Enter the password."); pass.focus(); return; }
+    clearError();
+    btn.disabled = true; btnText.textContent = "Signing in…";
+    try {
+      const res = await fetch("/api/session/login", {
+        method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify({ username: user.value.trim(), password: pass.value, remember: $("remember").checked, next })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) { location.replace(data.next || "/"); return; }
+      showError(data.message || `Sign-in failed (HTTP ${res.status}).`);
+      pass.select();
+      if (data.paused) { pause(data.paused); return; }
+    } catch (err) {
+      showError("Can't reach the appliance. Check the network connection and try again.");
+    }
+    btn.disabled = false; btnText.textContent = "Sign in";
+  });
+
+  // Continue with Google: through GO-EUC's sign-in relay, which sends the browser back here with a signed note.
+  $("google-link").addEventListener("click", async () => {
+    const g = $("google-link");
+    g.disabled = true; $("google-text").textContent = "Opening Google…";
+    try {
+      const res = await fetch("/api/session/google/start", {
+        method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify({ origin: location.origin, next, remember: $("remember").checked })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.url) { location.href = data.url; return; }
+      showError(data.message || `Google sign-in isn't available (HTTP ${res.status}).`); pass.classList.remove("bad");
+    } catch (err) {
+      showError("Can't reach the appliance. Check the network connection and try again."); pass.classList.remove("bad");
+    }
+    g.disabled = false; $("google-text").textContent = "Continue with Google";
+  });
+  if (params.get("google") === "failed") {
+    const why = {
+      "not-allowed": "Only GO-EUC members (go-euc.com Google accounts) can continue with Google.",
+      "cancelled": "Google sign-in was cancelled.",
+      "expired": "The Google sign-in took too long or was started in another browser. Try again.",
+      "unverified": "Google didn't confirm that account's email address.",
+      "external": "From outside the appliance's network, use Google sign-in.",
+    }[params.get("why")] || "Google sign-in didn't work. Try again, or sign in with the password.";
+    showError(why);
+    pass.classList.remove("bad");
+    history.replaceState(null, "", location.pathname + (params.get("next") ? `?next=${encodeURIComponent(params.get("next"))}` : ""));
+  }
+
+  fetch("/api/session/status", { credentials: "same-origin", cache: "no-store" }).then((r) => r.json()).then((s) => {
+    // Already signed in on this device: straight on, unless this is the page a Google sign-in came back to with an error.
+    if (s.signed_in && params.get("google") !== "failed") {
+      const safe = next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") && !next.startsWith("/login");
+      location.replace(safe ? next : "/");
+      return;
+    }
+    if (s.google) $("google").hidden = false;
+    if (s.password === false) {
+      // From outside with "only Google" on: the password isn't accepted here, so only the Google button.
+      $("password-part").hidden = true; $("google-or").hidden = true;
+      $("lead").textContent = "From outside the appliance's network, sign in with your GO-EUC (go-euc.com) Google account.";
+      $("help").hidden = true; $("help-link").hidden = true;
+      if (!s.google) showError("Signing in from outside is switched off on this appliance: ask its owner.");
+    }
+    if (s.google && s.goeuc_members) $("goeuc-note").hidden = false;
+    if (!s.local) { $("where").classList.add("external"); $("where-text").textContent = "External address"; }
+    $("foot-host").textContent = [s.hostname, location.hostname].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
+    if (s.release) $("foot-release").textContent = `GO-EUC Appliance ${s.release}`;
+  }).catch(() => { $("foot-host").textContent = location.hostname; });
+
+  (user.value ? pass : user).focus();
+})();
+</script>
+</body>
+</html>

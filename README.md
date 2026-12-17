@@ -21,7 +21,7 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 - **Windows and VirtIO ISOs for on-prem research:** [docs/iso-downloads.md](docs/iso-downloads.md): where the downloads come from, what the appliance does with them, and how to update a link for a new release.
 - **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
 - **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): DNS, port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
-- **Security:** [docs/security.md](docs/security.md): what is exposed, what the appliance holds and what an attacker could do with it, how to keep that small (Google sign-in with 2-step verification for everything opened from outside, signing out of the clouds, a read-only Prism Central account), and what to do if the appliance is compromised.
+- **Security:** [docs/security.md](docs/security.md): what is exposed, what the appliance holds and what an attacker could do with it, how to keep that small (only Google, with 2-step verification, for everything opened from outside, signing out of the clouds, a read-only Prism Central account), and what to do if the appliance is compromised.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).
 - **Keeping it current:** [docs/updates.md](docs/updates.md): scheduled updates, the update banner and *Update appliance*, which installs a newer release in place.
 - **Moving to a fresh appliance instead?** Follow [docs/switching-appliances.md](docs/switching-appliances.md): deploy the new appliance, run `sudo go-euc-migrate <old-ip>` on it, switch clients over, switch the old one off.
@@ -83,7 +83,7 @@ The appliance is built from Ubuntu Noble cloud image and includes:
 
 ## Credentials and access
 
-- `goeucadmin`: appliance console/SSH login (sudo) and the HTTP basic-auth login for the landing page, `/telegraf/` and `/api/` (`/config.txt` is local-subnet only, no login). The web login is stored separately as a hash, so if you later change the OS password, update the web login too (prompts for the new password):
+- `goeucadmin`: appliance console/SSH login (sudo) and the web login: the sign-in page (`/login`) for the landing page and `/api/` (scripts can send it as HTTP basic auth), and HTTP basic auth for `/telegraf/` (`/config.txt` is local-subnet only, no login). The web login is stored separately as a hash, so if you later change the OS password, update the web login too (prompts for the new password):
 
   ```bash
   sudo sh -c 'printf "goeucadmin:%s\n" "$(openssl passwd -6)" > /opt/influx-grafana/nginx/auth/htpasswd'
@@ -145,7 +145,7 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 `https://<appliance-ip>/` (login: `goeucadmin`) ties the appliance together in one page, in the GO-EUC website's look (logo and favicon from `appliance/web/assets/`; the Inter font loads from Google Fonts when the browser has internet access, with a system font otherwise):
 
 - **Services**: Grafana, InfluxDB, Portainer, GO-EUC Web and `config.txt`
-- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key** and **5 GitHub access** with your benchmarkle environment (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md)), and **6 Google sign-in** for everything opened from outside (see [docs/security.md](docs/security.md#google-sign-in-for-access-from-outside))
+- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key** and **5 GitHub access** with your benchmarkle environment (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md)), and **6 Google sign-in**: *Continue with Google* on the sign-in page, and *From outside, only Google* (see [docs/security.md](docs/security.md#google-sign-in))
 - **Cloud Providers**: Azure, AWS and Google Cloud sign-in and their `Setup.ps1`, side by side (Google Cloud switches on once benchmarkle's configured branch supports it)
 - **On-Prem Providers**: the installation ISOs (Windows and the Nutanix VirtIO drivers) for research on Nutanix CE, served to Prism Central by the appliance's ISO server
 - **Testing**: run a research (Azure, AWS, Google Cloud, Nutanix CE or VMware vSphere), recent runs, the Research Builder and your research pull requests
@@ -158,7 +158,7 @@ Every section, and every Setup step, folds away by clicking its heading (keyboar
 
 ## Telegraf download over appliance web UI (HTTPS)
 
-Dockerized nginx serves `/opt/influx-grafana/public/` behind HTTP basic auth (the `goeucadmin` login), including:
+Dockerized nginx serves `/opt/influx-grafana/public/` behind the `goeucadmin` login (HTTP basic auth for `/telegraf/`), including:
 
 - `/telegraf/telegraf-*_windows_amd64.zip` (latest Telegraf Windows x64 package)
 - `/telegraf/telegraf_windows_amd64_latest.zip` (stable filename pointer to latest package)
