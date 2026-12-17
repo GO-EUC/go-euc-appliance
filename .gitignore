@@ -21,3 +21,9 @@ __pycache__/
 # curl config files can hold credentials (-K)
 *.cfg
 !**/*.example.cfg
+
+
+*.env
+# Cloudflare Wrangler local state (account details)
+.wrangler/
+node_modules/

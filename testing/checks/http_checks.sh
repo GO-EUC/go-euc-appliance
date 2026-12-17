@@ -6,6 +6,10 @@
 # expect-config-txt: HTTP status expected for /config.txt from THIS client:
 #   403 (default) when the client is NOT on the appliance's subnet, 200 when it is.
 # The goeucadmin password is read from $GOEUC_TEST_DIR/goeucadmin.password (default ~/.goeuc-test).
+#
+# From outside the appliance's internal networks with "from outside, only Google" switched on (Setup > 6), the password
+# doesn't work from this client: the script then checks just that and stops. For the full run, switch it off
+# (sudo go-euc-sso.py disable) or add this client's subnet under Setup > Internal networks, and run it again.
 
 set -u
 IP="${1:?usage: $0 <appliance-ip> [expect-config-txt]}"
@@ -25,20 +29,60 @@ code()      { curl -sk -o "${BODY}" -w '%{http_code}' --connect-timeout 5 --max-
 code_auth() { code -K "${AUTH_CFG}" "$@"; }
 expect() { local desc="$1" want="$2" got="$3"; [[ "${got}" =~ ^(${want})$ ]] && ok "${desc} -> ${got}" || bad "${desc} -> ${got} (want ${want})"; }
 
+if curl -sk --max-time 15 "${BASE}/api/session/status" | grep -q '"password": *false'; then
+  echo "===== from outside, only Google (this client is outside the internal networks)"
+  expect "landing page without login (to the sign-in page)" "302" "$(code "${BASE}/")"
+  expect "landing page with the password (basic auth)" "302" "$(code_auth "${BASE}/")"
+  expect "/builder/ with the password" "302" "$(code_auth "${BASE}/builder/")"
+  expect "/api/ports with the password" "401" "$(code_auth "${BASE}/api/ports")"
+  expect "/grafana/ without a Google session (to the sign-in page)" "302" "$(code "${BASE}/grafana/")"
+  expect "/portainer/ without a Google session" "302" "$(code "${BASE}/portainer/")"
+  expect "/goeucweb/ without a Google session" "302" "$(code "${BASE}/goeucweb/")"
+  expect "/login without login" "200" "$(code "${BASE}/login")"
+  LOGIN_JSON="$(mktemp)"
+  python3 -c 'import json,sys; print(json.dumps({"username":"goeucadmin","password":open(sys.argv[1]).read().strip(),"next":"/"}))' "${DIR}/goeucadmin.password" > "${LOGIN_JSON}"
+  expect "sign in with the password refused" "403" "$(code -X POST -H 'Content-Type: application/json' --data @"${LOGIN_JSON}" "${BASE}/api/session/login")"
+  rm -f "${LOGIN_JSON}"
+  expect "/telegraf/ with login (machines: still basic auth)" "200" "$(code_auth "${BASE}/telegraf/")"
+  expect "/influx/health (tokens, not Google)" "200" "$(code "${BASE}/influx/health")"
+  expect "/config.txt from this client" "${EXPECT_CONFIG_TXT}" "$(code "${BASE}/config.txt")"
+  info "the password doesn't work from this client: for the full run, sudo go-euc-sso.py disable and run again"
+  echo "===== result: ${pass} passed, ${fail} failed"
+  [[ "${fail}" -eq 0 ]]; exit
+fi
+
 echo "===== redirects, TLS and login"
 expect "http://${IP}/ redirects to HTTPS" "301" "$(code "http://${IP}/")"
 cn="$(echo | openssl s_client -connect "${IP}:443" -servername "${IP}" 2>/dev/null | openssl x509 -noout -subject 2>/dev/null)"
 [[ -n "${cn}" ]] && info "certificate ${cn}" || bad "no TLS certificate on :443"
-expect "landing page without login" "401" "$(code "${BASE}/")"
-expect "landing page with wrong password" "401" "$(code -u goeucadmin:wrong-password "${BASE}/")"
+expect "landing page without login (to the sign-in page)" "302" "$(code "${BASE}/")"
+loc="$(curl -sk -o /dev/null -w '%{redirect_url}' --max-time 15 "${BASE}/")"
+[[ "${loc}" == "${BASE}/login?next=/" ]] && ok "landing page redirects to /login?next=/" || bad "landing page redirect -> '${loc}'"
+expect "landing page with wrong password" "302" "$(code -u goeucadmin:wrong-password "${BASE}/")"
 expect "landing page with login" "200" "$(code_auth "${BASE}/")"
 head -c 15 "${BODY}" | grep -qi '<!doctype html>' && ok "landing page starts with <!doctype html> (no stray script text)" || bad "landing page starts with: $(head -c 60 "${BODY}")"
 for section in 'id="services"' 'id="setup"' 'id="testing"' 'id="collectors"' 'data-collector="vsphere"' 'data-collector="nutanix"' 'data-collector="proxmox"' 'id="telegraf"' 'id="maintenance"' 'id="certificates"' 'id="activity"' 'Prism Element'; do
   grep -q "${section}" "${BODY}" && ok "landing page has ${section}" || bad "landing page missing ${section}"
 done
-expect "/builder/ (Research Builder) without login" "401" "$(code "${BASE}/builder/")"
+expect "/builder/ (Research Builder) without login" "302" "$(code "${BASE}/builder/")"
 expect "/builder/ with login" "200" "$(code_auth "${BASE}/builder/")"
 grep -q 'builder.js' "${BODY}" && ok "/builder/ is the Research Builder" || bad "/builder/ body: $(head -c 80 "${BODY}")"
+echo "===== sign-in page (/login)"
+expect "/login without login" "200" "$(code "${BASE}/login")"
+grep -q 'id="signin"' "${BODY}" && ok "/login is the sign-in page" || bad "/login body: $(head -c 80 "${BODY}")"
+expect "logo for the sign-in page without login" "200" "$(code "${BASE}/assets/goeuc-logo-white.png")"
+expect "/api/session/status without login" "200" "$(code "${BASE}/api/session/status")"
+expect "sign in with a wrong password" "401" "$(code -X POST -H 'Content-Type: application/json' --data '{"username":"goeucadmin","password":"wrong-password"}' "${BASE}/api/session/login")"
+JAR="$(mktemp)"; LOGIN_JSON="$(mktemp)"
+python3 -c 'import json,sys; print(json.dumps({"username":"goeucadmin","password":open(sys.argv[1]).read().strip(),"next":"/"}))' "${DIR}/goeucadmin.password" > "${LOGIN_JSON}"
+expect "sign in with the appliance login" "200" "$(code -c "${JAR}" -X POST -H 'Content-Type: application/json' --data @"${LOGIN_JSON}" "${BASE}/api/session/login")"
+grep -q 'goeuc_session' "${JAR}" && ok "sign-in sets the session cookie" || bad "no session cookie after sign-in"
+expect "landing page with the session" "200" "$(code -b "${JAR}" "${BASE}/")"
+expect "/api/ports with the session" "200" "$(code -b "${JAR}" "${BASE}/api/ports")"
+expect "sign out" "200" "$(code -b "${JAR}" -X POST "${BASE}/api/session/logout")"
+expect "landing page with the old session after sign-out" "302" "$(code -b "${JAR}" "${BASE}/")"
+expect "/api/ports after sign-out" "401" "$(code -b "${JAR}" "${BASE}/api/ports")"
+rm -f "${JAR}" "${LOGIN_JSON}"
 expect "/telegraf/ without login" "401" "$(code "${BASE}/telegraf/")"
 expect "/telegraf/ folder with login (file listing)" "200" "$(code_auth "${BASE}/telegraf/")"
 for f in telegraf.conf telegraf_vsphere.conf telegraf_nutanix.conf telegraf_proxmox.conf telegraf.exe WINDOWS_INSTALL.html; do
