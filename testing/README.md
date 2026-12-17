@@ -18,7 +18,6 @@ It was written to verify the security hardening, the infrastructure collectors (
 | `checks/remote_checks.sh` | appliance (root) | Provisioning, file permissions, credentials, containers, listening ports, `nginx -t`, InfluxDB buckets and token scopes, Grafana datasource/dashboards, rendered Telegraf downloads. |
 | `checks/http_checks.sh` | client | HTTPS redirect, login on the landing page, `/telegraf/` and `/api/`, the `config.txt` subnet rule, proxied services, closed direct ports, API routing and input validation. |
 | `checks/collector_checks.sh` | client | Starts the Nutanix collector against a real Prism Element and checks `nutanix_host` data in InfluxDB. Checks that vSphere and Proxmox fail cleanly against unreachable addresses, and that a blank password keeps the saved one. |
-| `checks/wizard_check.sh` | appliance (root) | Runs a sandboxed copy of the console wizard with scripted answers: validation, `config.env` quoting, marker. |
 | `checks/migrate_checks.sh` | client | Runs `go-euc-migrate <old>` on the new appliance. Checks every old point arrived (across orgs), hand-made dashboards were copied, preloaded ones weren't duplicated, the old appliance is unchanged, and a re-run is harmless. |
 | `checks/backup_restore_checks.sh` | client | Restores a `go-euc-backup.sh` archive from another appliance (`--with-grafana`). Checks every point arrived in the target's own org, collectors restored, Grafana login and data source after the DB restore, and that a second restore is harmless. |
 | `checks/maintenance_checks.sh` | client | Fetch latest Telegraf, **Run Full Appliance Update**, reboot, and every on-box check again. |
@@ -44,15 +43,15 @@ Every check prints `PASS`, `FAIL` or `INFO`, and nothing prints passwords or tok
 
   `deploy.py` creates a throwaway SSH key (`~/.goeuc-test/id_goeuc_test`) and a random appliance password (`~/.goeuc-test/goeucadmin.password`) on first use. Set `GOEUC_TEST_DIR` to keep them somewhere else.
 
-## Unattended setup (instead of the console wizard)
+## Unattended setup (cloud-init)
 
-The console wizard only writes `/etc/go-euc/config.env` and the marker `/var/lib/go-euc/console-config.done`. `deploy.py` passes cloud-init user-data (an AHV config drive) that does the same before first boot starts. Cloud-init finishes before `network-online.target`, which is what `go-euc-firstboot.service` waits for. It:
+Without input an appliance uses DHCP and generates its `goeucadmin` password (shown on the VM console). `deploy.py` passes cloud-init user-data (an AHV config drive) instead, so the test appliance gets a known static address and password before first boot starts. Cloud-init finishes before `network-online.target`, which is what `go-euc-firstboot.service` waits for. It:
 
 - writes `/etc/go-euc/config.env` with the hostname (the VM name), static IP, gateway, DNS and the `goeucadmin` password
-- writes the wizard marker, so first boot provisions on its first run without the console wizard or its reboot
+- writes `/var/lib/go-euc/console-config.done` (from the time of the console wizard; first boot writes it itself now, so it does no harm)
 - creates `goeucadmin` with the test SSH key and `NOPASSWD` sudo; first boot then adds the password and groups
 
-Everything after that is the normal first-boot code path. The wizard itself is covered by `checks/wizard_check.sh`, plus a short manual check (below).
+Everything after that is the normal first-boot code path. The path without cloud-init (DHCP, generated password) is a manual check (below).
 
 ## Running the test
 
@@ -70,7 +69,6 @@ testing/nutanix/wait_for_provisioning.sh "$IP"
 
 # 3. Checks
 $SSH "sudo EXPECTED_IP=$IP EXPECTED_HOST=$VM bash -s" < testing/checks/remote_checks.sh
-$SSH 'sudo bash -s' < testing/checks/wizard_check.sh
 $SSH 'sudo bash -s' < testing/checks/public_address_checks.sh
 testing/checks/http_checks.sh "$IP" 403     # 403: client NOT on the appliance subnet; use 200 if it is
 testing/checks/collector_checks.sh "$IP"
@@ -107,7 +105,7 @@ A few things can't be scripted against the test environment:
 
 | Area | How to check |
 |------|--------------|
-| Console wizard on a real console | Deploy without `deploy.py`'s cloud-init data (import the VHD by hand). Log in on the VM console as `goeucadmin` / `goeucadmin`, complete the wizard, and confirm it reboots into provisioning. |
+| Deploy without cloud-init (DHCP) | Import the VHD by hand on a network with DHCP and power it on. The console's login screen shows the address and a generated `goeucadmin` password without any input, and provisioning runs straight away. Sign in to the web page with that password; *Setup → Network* switches to a static address and back (unconfirmed, it goes back after 5 minutes). |
 | Landing page in a browser | Open `https://<ip>/`. Check every section renders, the collector cards show live status, actions write to the Activity panel, and the Proxmox card's Metric Server panel fills in. |
 | `config.txt` from the appliance subnet | From a machine on the appliance's subnet, `https://<ip>/config.txt` opens without a login (the client check expects 403 when run from another subnet). |
 | Windows Telegraf client | Install the package and `telegraf.conf` from `/telegraf/` on a Windows VM (see `Telegraf/WINDOWS_INSTALL.md`) and confirm data arrives in the `Performance` bucket. |
@@ -146,7 +144,6 @@ Provisioning complete 255 s after power-on (unattended).
 |-------|--------|
 | `remote_checks.sh` (on-box) | 84 passed, 0 failed |
 | `http_checks.sh` (client) | 49 passed, 0 failed |
-| `wizard_check.sh` | 8 passed, 0 failed |
 | `collector_checks.sh` | 17 passed, 0 failed (after the pre-flight fix below) |
 | `maintenance_checks.sh` | Telegraf refresh, full update (77 s), collector refresh and reboot all passed. On-box checks after the reboot: 84 passed, 0 failed (after the bundle-aware dashboard check below). |
 
@@ -182,7 +179,6 @@ Fresh VM #5 (`.131`), provisioned in 129 s.
 | `remote_checks.sh` | 89 passed, 0 failed (incl. SSH password login, Portainer admin, `go-euc-status`) |
 | SSH password login from a client (no key) | OK |
 | `http_checks.sh` | 49 passed, 0 failed |
-| `wizard_check.sh` | 8 passed, 0 failed |
 | `collector_checks.sh` | 18 passed, 0 failed |
 | `migrate_checks.sh` (old = VM #4, previous build `ea4ae295`) | 9 passed, 0 failed |
 | `maintenance_checks.sh` | update (75 s) and reboot passed; on-box after reboot 89/89 (after counting only file-provisioned dashboards: migrated ones live alongside them) |
@@ -190,7 +186,7 @@ Fresh VM #5 (`.131`), provisioned in 129 s.
 Open items:
 - ~~Dashboard bundles differ~~: resolved for v2.0. *Troubleshooting* was added to the repo's `Dashboards.zip` (data source placeholder resolved). All 7 dashboards were verified to provision on the final build with no errors.
 - **Switching from appliances built before November 2026** (InfluxDB on `http://<old>:8086`, token in the old `config.txt`'s Telegraf section) is implemented but not yet tested on a real old appliance.
-- Not covered by this environment: the manual checks above (real console wizard, browser walkthrough, `config.txt` from the appliance subnet, Windows client, real vCenter / Proxmox VE, Proxmox Metric Server push, Let's Encrypt).
+- Not covered by this environment: the manual checks above (deploying without cloud-init, browser walkthrough, `config.txt` from the appliance subnet, Windows client, real vCenter / Proxmox VE, Proxmox Metric Server push, Let's Encrypt).
 
 ### 2026-11-25 run 5: build `20261125-225247-9566c857` (commit `9566c85`): passed
 
@@ -199,7 +195,6 @@ Web ports option, `/api/v2` route, and access through a public host name. Fresh 
 | Suite | Result |
 |-------|--------|
 | `remote_checks.sh` | 90 passed, 0 failed (incl. a write through `/api/v2` on the appliance) |
-| `wizard_check.sh` | 8 passed, 0 failed |
 | `http_checks.sh` | 58 passed, 0 failed |
 | `ports_checks.sh` | 49 passed, 0 failed (standard → alternative through the landing page API → standard with `go-euc-set-ports`) |
 | `collector_checks.sh` | 18 passed, 0 failed |
@@ -218,7 +213,6 @@ Public host name override, one-to-one alternative ports, Grafana's URL from the 
 | Suite | Result |
 |-------|--------|
 | `remote_checks.sh` | 90 passed, 0 failed |
-| `wizard_check.sh` | 8 passed, 0 failed |
 | `public_address_checks.sh` | 66 passed, 0 failed (host name override via CLI and API, with and without a port, alternative ports, invalid values refused; simulated Let's Encrypt with the real deploy hook; both together; restored) |
 | `http_checks.sh` | 59 passed, 0 failed, both before and after setting the public host name |
 | `ports_checks.sh` | 49 passed, 0 failed |
@@ -234,7 +228,6 @@ The Testing section (benchmarkle), the Research Builder with Ask Claude, the Act
 | Suite | Result |
 |-------|--------|
 | `remote_checks.sh` | 90 passed, 0 failed |
-| `wizard_check.sh` | 8 passed, 0 failed |
 | `public_address_checks.sh` | 66 passed, 0 failed |
 | `http_checks.sh` | 63 passed, 0 failed (new: `/builder/` needs the login and is the Research Builder; the landing page starts with `<!doctype html>`) |
 | `collector_checks.sh` | 18 passed, 0 failed |
@@ -258,7 +251,6 @@ Multi-cloud research (Azure, AWS and Google Cloud), the reorganised landing page
 | Suite | Result |
 |-------|--------|
 | `remote_checks.sh` | 90 passed, 0 failed |
-| `wizard_check.sh` | 8 passed, 0 failed |
 | `public_address_checks.sh` | 66 passed, 0 failed |
 | `http_checks.sh` | 65 passed, 0 failed (new: the page has the `setup` and `testing` sections) |
 | `collector_checks.sh` | 18 passed, 0 failed |

@@ -1,8 +1,8 @@
 """Deploy a GO-EUC appliance test VM on Nutanix AHV via the Prism Element v2.0 API.
 
-Unattended setup: cloud-init (AHV config drive) writes /etc/go-euc/config.env and the
-console-wizard marker exactly as the console wizard would, and creates goeucadmin with a
-throwaway SSH key + NOPASSWD sudo. See testing/README.md.
+Unattended setup: cloud-init (AHV config drive) writes /etc/go-euc/config.env (a static
+address and a known goeucadmin password) and creates goeucadmin with a throwaway SSH key +
+NOPASSWD sudo. See testing/README.md.
 
 Inputs (never printed):
   $GOEUC_TEST_DIR/nutanix.env        Prism + network settings (see testing/nutanix.env.example)
@@ -138,7 +138,7 @@ pubkey = open(KEY_PATH + ".pub", encoding="utf-8").read().strip()
 password = open(PASSWORD_PATH, encoding="utf-8").read().strip()
 hostname = VM_NAME[:63]
 config_env = "\n".join([
-    "# Written by cloud-init (unattended test deployment) in place of the console wizard.",
+    "# Written by cloud-init (unattended test deployment): a static address and a known password.",
     f"APPLIANCE_NAME={shlex.quote(hostname)}",
     f"APPLIANCE_STATIC_IP_CIDR={shlex.quote(os.environ.get('GOEUC_DEPLOY_IP_CIDR') or ENV['APPLIANCE_IP_CIDR'])}",
     f"APPLIANCE_GATEWAY={shlex.quote(ENV['APPLIANCE_GATEWAY'])}",

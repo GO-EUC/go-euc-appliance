@@ -26,7 +26,7 @@ case "${banner}" in
   *FAILED*) bad "${banner}"; sed -n '/^Deployment status:/,/^$/p' /etc/issue | sed -n '2p' | sed 's/^ */           /' ;;
   *) warn "${banner:-no banner}" ;;
 esac
-[[ -f /var/lib/go-euc/console-config.done ]] && ok "console wizard completed" || warn "console wizard not completed yet: log in on the VM console to run it"
+[[ -f /var/lib/go-euc/console-config.done ]] && ok "appliance login set up" || warn "appliance login not set up yet: first boot has not run"
 [[ -f /var/lib/go-euc/.installed ]] && ok "first boot finished ($(cat /var/lib/go-euc/.installed))" || warn "first boot has not finished"
 fb="$(systemctl show -p ActiveState,Result --value go-euc-firstboot.service | tr '\n' ' ')"
 [[ "${fb}" == *failed* ]] && bad "go-euc-firstboot.service: ${fb}" || ok "go-euc-firstboot.service: ${fb}"

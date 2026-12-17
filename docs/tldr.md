@@ -5,7 +5,7 @@ One virtual machine with InfluxDB, Grafana, Telegraf downloads, a landing page t
 ## Set it up
 
 1. **Deploy** the OVA (VMware) or VHD (Hyper-V, Nutanix, Proxmox) from [Releases](https://github.com/GO-EUC/go-euc-appliance/releases). → [Getting started](getting-started.md#4-import-the-appliance)
-2. **Answer the console wizard:** host name, static IP, gateway, DNS and a new `goeucadmin` password. It sets itself up in about 10 minutes. → [First boot](getting-started.md#5-first-boot-and-the-setup-wizard)
+2. **Power it on:** it gets an address from DHCP and sets itself up in about 10 minutes. The VM console shows the address and the generated `goeucadmin` password. → [First boot](getting-started.md#5-first-boot)
 3. **Open `https://<appliance>/`** and log in as `goeucadmin`. → [First login](getting-started.md#6-first-login)
 4. **Work through *Setup* 1-6:** public host name, web ports, certificate, Anthropic key, GitHub access (your environment and the self-hosted runner), Google sign-in.
 5. **Connect where research runs:** *Cloud Providers* (Azure, AWS, Google Cloud) and/or *On-Prem Providers* (installation ISOs, Nutanix CE, VMware vSphere, Proxmox VE). → [Testing with benchmarkle](testing-with-benchmarkle.md)

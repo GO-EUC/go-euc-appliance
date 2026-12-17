@@ -66,7 +66,7 @@ flowchart LR
 
 | Port | Listens | Service | Who connects |
 |---|---|---|---|
-| 22 | host | SSH (`goeucadmin`, break-glass; password login after the setup wizard) | admins |
+| 22 | host | SSH (`goeucadmin`, break-glass; password login once first boot has set the password) | admins |
 | 80 (alternative: 8080) | nginx | Redirects to HTTPS; Let's Encrypt HTTP validation (`/.well-known/acme-challenge/`) | browsers; Let's Encrypt (from the internet) |
 | 443 (alternative: 4443) | nginx | Landing page, Grafana, Portainer, GO-EUC Web, InfluxDB API (`/influx` and `/api/v2`), API backend | browsers; Telegraf clients; Proxmox Metric Server; test tooling |
 | 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | admins; tools that want InfluxDB at the root of a host:port |
