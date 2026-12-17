@@ -292,7 +292,13 @@
     history.replaceState(null, "", location.pathname + (params.get("next") ? `?next=${encodeURIComponent(params.get("next"))}` : ""));
   }
 
-  fetch("/api/session/status", { credentials: "same-origin" }).then((r) => r.json()).then((s) => {
+  fetch("/api/session/status", { credentials: "same-origin", cache: "no-store" }).then((r) => r.json()).then((s) => {
+    // Already signed in on this device: straight on, unless this is the page a Google sign-in came back to with an error.
+    if (s.signed_in && params.get("google") !== "failed") {
+      const safe = next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") && !next.startsWith("/login");
+      location.replace(safe ? next : "/");
+      return;
+    }
     if (s.google) $("google").hidden = false;
     if (s.google && s.goeuc_members) $("goeuc-note").hidden = false;
     if (!s.local) { $("where").classList.add("external"); $("where-text").textContent = "External address"; }

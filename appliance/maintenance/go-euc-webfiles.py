@@ -1009,7 +1009,9 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                                   "goeuc_domain": GOEUC_DOMAIN, "relay": GOOGLE_RELAY})
             return
         if path == "/api/session/status":
-            self._send_json(200, _session_status(self.headers.get("X-GOEUC-External") == "1"))
+            status = _session_status(self.headers.get("X-GOEUC-External") == "1")
+            status["signed_in"] = _session_valid(_cookie_token(self.headers))
+            self._send_json(200, status)
             return
         route = _match_collector_route(self.path)
         if route and route[1] == "status":
