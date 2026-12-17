@@ -80,6 +80,7 @@ Use the steps for your hypervisor. Only the Nutanix AHV steps have been tested e
 
 **VMware vSphere / ESXi (not yet tested)**
 1. vSphere Client → Deploy OVF Template, and select the `.ova`. Choose thin provisioning and the right network.
+   The VM gets a VMXNET3 network card and a VMware Paravirtual SCSI controller (hardware version 14, ESXi 6.7 or later).
 2. Adjust CPU and memory if needed, power on, and open the console.
 
 **Microsoft Hyper-V (not yet tested)**
