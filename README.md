@@ -296,6 +296,58 @@ sudo go-euc-collector.sh <type> disable    # stop and remove the container
 
 Windows alternatives: `telegraf_vsphere.conf`, `telegraf_nutanix.conf` and `telegraf_proxmox.conf` from `/telegraf/` run the same collection on a Windows machine (see `Telegraf/WINDOWS_INSTALL.md`).
 
+## GO-EUC tunnel (Cloudflare)
+
+GO-EUC members can reach their appliance from anywhere at `https://<first name>.go-euc.com`, without a public IP, port forwarding, DNS name or certificate. *Setup → Access → GO-EUC tunnel → Set up with Google* sets it up; *Remove* deletes it. Details: [docs/external-access.md](docs/external-access.md).
+
+**How traffic flows.** The appliance only connects outwards. Cloudflare terminates TLS for the name and forwards requests through the tunnel to nginx's tunnel-only port, where every request counts as external.
+
+```mermaid
+flowchart LR
+    user["Browser or<br/>Telegraf client"] -- "HTTPS<br/>name.go-euc.com" --> edge["Cloudflare edge<br/>(go-euc.com zone)"]
+    subgraph appliance["GO-EUC appliance (lab network)"]
+        cfd["cloudflared<br/>goeuc-cloudflared"] -- "HTTPS :8443<br/>(tunnel only)" --> nginx["nginx<br/>goeuc-nginx"]
+        nginx --> apps["Landing page, Grafana,<br/>InfluxDB /influx/, Portainer,<br/>/telegraf/"]
+    end
+    cfd -- "outbound 7844<br/>TCP/UDP" --> edge
+```
+
+**What *Set up with Google* does.** The sign-in relay (`auth.go-euc.com`, a Cloudflare Worker in `cloudflare/auth-relay`) holds GO-EUC's Cloudflare API token and creates the tunnel. The connector token goes straight from the relay to the appliance, never through the browser, and the relay keeps no state.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor M as GO-EUC member
+    participant A as Appliance
+    participant R as Relay (auth.go-euc.com)
+    participant G as Google
+    participant C as Cloudflare API
+    M->>A: Set up with Google
+    A->>A: new secret, claim = SHA-256(secret)
+    A->>R: redirect with the claim
+    R->>G: sign in (go-euc.com accounts only)
+    G-->>R: name and address
+    R-->>A: signed note (member, claim), via the browser
+    A->>R: note + secret (server to server)
+    R->>R: check signature and SHA-256(secret) = claim
+    R->>C: create tunnel, route to nginx :8443
+    R->>C: DNS name.go-euc.com, remove the member's old tunnel
+    R-->>A: host name + connector token
+    A->>A: start cloudflared, set public host name
+```
+
+**Who gets in.**
+
+| Through the tunnel | Access |
+|---|---|
+| Landing page, `/api/`, Research Builder, Grafana, Portainer, GO-EUC Web | *Continue with Google* by a GO-EUC member; the password works only on the local network |
+| InfluxDB API (`/influx`, `/api/v2/`) | InfluxDB token |
+| InfluxDB web UI (`/influx/`) | InfluxDB's own login |
+| `/telegraf/` | a signed-in browser, or the appliance password (Windows machines) |
+| `/config.txt` | never |
+
+The tunnel's address becomes the appliance's [public host name](#public-host-name), so the Telegraf configs and Grafana's links use it. Each member has one tunnel: setting it up on another appliance moves the name there. Needs outbound port **7844** (TCP and UDP) to Cloudflare and **443** to `auth.go-euc.com`.
+
 ## TLS certificates
 
 The nginx front end always serves HTTPS and starts with a generated self-signed certificate.
