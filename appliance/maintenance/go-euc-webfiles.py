@@ -414,6 +414,27 @@ _tunnel_pending = {}   # one-time code -> {"origin", "secret", "exp"}
 _tunnel_last = {}      # the last setup's outcome, for the card: {"ok", "message", "at"}
 
 
+def _tunnel(command, payload=b"", timeout=120):
+    """Runs go-euc-tunnel.py. Returns (http status, json)."""
+    try:
+        result = subprocess.run([TUNNEL_CMD, command], input=payload, capture_output=True, timeout=timeout)
+        body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
+    except subprocess.TimeoutExpired:
+        return 504, {"ok": False, "message": "The tunnel step took too long."}
+    except (OSError, ValueError) as err:
+        return 500, {"ok": False, "message": f"GO-EUC tunnel backend unavailable: {err}"}
+    return (200 if body.get("ok") else 400), body
+
+
+def _tunnel_status():
+    status, body = _tunnel("status", timeout=60)
+    body["google"] = _goeuc_members_allowed()
+    body["relay"] = GOOGLE_RELAY
+    if _tunnel_last:
+        body["last"] = dict(_tunnel_last)
+    return status, body
+
+
 def _iso(command, payload=b""):
     """Runs go-euc-iso.py (Windows ISOs for on-prem image builds). Returns (http status, json)."""
     try:
