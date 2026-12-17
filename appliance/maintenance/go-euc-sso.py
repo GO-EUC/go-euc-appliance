@@ -3,7 +3,7 @@
 
     go-euc-sso.py status       JSON: state, Continue with Google on, last Google sign-in on this appliance, local
                                networks
-    go-euc-sso.py enable       from outside, only Continue with Google (the default)
+    go-euc-sso.py enable       from outside, only Continue with Google (needs one Google sign-in on this appliance first)
     go-euc-sso.py disable      from outside, the sign-in page as on the local network (password or Google)
     go-euc-sso.py render       write the nginx include files for the saved state (first boot)
     go-euc-sso.py apply        render, add the includes to an older nginx config, remove the old sign-in container,
@@ -13,18 +13,19 @@ The appliance login is the sign-in page (/login): the password, or Continue with
 relay (go-euc-webfiles.py checks both and keeps the sessions). nginx asks /goeuc-gate before the landing page, /api/
 and the Research Builder; Grafana, Portainer and GO-EUC Web keep their own logins on the local network.
 
-State "on" (from outside, only Google; the default, "off" only when the owner switched it off): a request is external when it came through a reverse proxy (X-Forwarded-For
-or Forwarded header) or from an address outside the appliance's local subnets. External requests for the landing
+State "on" (from outside, only Google; off until the owner switches it on): a request is external when it came
+through a reverse proxy (X-Forwarded-For or Forwarded header) or from an address outside the appliance's local
+subnets. External requests for the landing
 page, /api/, /builder/, Grafana, Portainer and GO-EUC Web need a session started with Continue with Google by a GO-EUC
-member (the relay's Google client is internal to the go-euc.com Workspace); the password and basic auth don't let them in. Grafana signs them in as their
-Google address. Local requests keep the password, so a Google problem can't lock you out. Not behind Google, because
+member (the relay's Google client is internal to the go-euc.com Workspace); the password and basic auth don't let
+them in. Grafana signs them in as their Google address. Local requests keep the password, so a Google problem can't lock you out. Not behind Google, because
 machines use them: the InfluxDB API (/api/v2/, /influx/: tokens), /telegraf/ downloads (basic auth), Let's Encrypt and
 /config.txt (local only).
 
 nginx: default.conf includes /etc/nginx/auth/sso-http.conf (http level: who is external) and sso-server.conf (the
 gate, the sign-in page and its endpoints). Both always exist. Settings: /etc/go-euc/sso.env (root-only).
 Until v5.0 "on" used the appliance's own Google client and an oauth2-proxy container (goeuc-oauth2): apply removes
-the container and its settings, and keeps "off" only when the owner had switched it off.
+the container and its settings; "on" stays on (now through the relay), anything else is off.
 """
 import ipaddress
 import json
@@ -120,8 +121,7 @@ def local_networks():
 
 def settings():
     s = read_env(SETTINGS)
-    if s.get("SSO_STATE") != "off":  # on unless the owner switched it off (v5.0's "testing" too)
-        s["SSO_STATE"] = "on"
+    s.setdefault("SSO_STATE", "off")
     return s
 
 
@@ -358,11 +358,11 @@ def last_google():
 
 def migrate_old_google():
     """Until v5.0, "on" used the appliance's own Google client and the oauth2-proxy container: the client settings
-    and the container go. "off" stays off; anything else ("testing", "on") is on."""
+    and the container go. "on" stays on; anything else (v5.0's "testing") is off."""
     s = settings()
     if not any(k in s for k in ("SSO_CLIENT_ID", "SSO_CLIENT_SECRET", "SSO_EMAILS")) and container_state() == "none":
         return
-    save_settings({"SSO_STATE": s["SSO_STATE"]})
+    save_settings({"SSO_STATE": "on" if s["SSO_STATE"] == "on" else "off"})
     stop_container()
     for name in ("oauth2.env", "emails"):
         try:
@@ -391,19 +391,24 @@ def apply(_=None):
 
 def cmd_status(_):
     s = settings()
-    return {"ok": True, "state": s["SSO_STATE"], "google": google_on(), "last_google": last_google(),
-            "login_page": ensure_login_page(), "local_networks": local_networks()}
+    last, login_page = last_google(), ensure_login_page()
+    return {"ok": True, "state": s["SSO_STATE"], "google": google_on(), "last_google": last, "login_page": login_page,
+            "ready": bool(last) and google_on() and login_page, "local_networks": local_networks()}
 
 
 def cmd_enable(_):
     if not ensure_login_page():
         raise Fail("This appliance has no sign-in page yet: update it first.")
+    if not google_on():
+        raise Fail("Switch Continue with Google on first: otherwise nobody gets in from outside.")
+    if not last_google():
+        raise Fail("Sign in once with Continue with Google on this appliance first (sign out, then use the button on "
+                   "the sign-in page). From outside, only Google is switched on after that worked, so you know it "
+                   "works.")
     save_settings({"SSO_STATE": "on"})
     apply()
     message = ("From outside, only Google: everything opened from outside needs Continue with Google by a GO-EUC "
                "member. Your local network keeps the password.")
-    if not google_on():
-        message += " Continue with Google is off, so nobody gets in from outside until you switch it on."
     return {"ok": True, "state": "on", "message": message}
 
 

@@ -49,7 +49,7 @@ expect "/telegraf/ with login (machines: basic auth)" 200 -K "${TMP}/auth" "${WE
 expect "/api/ asks for login" 401 "${WEB}/api/ports"
 expect "InfluxDB API /influx/health" 200 "${WEB}/influx/health"
 if "${SSH[@]}" "sudo /usr/local/bin/go-euc-sso.py status" | grep -q '"state": *"on"'; then
-  info "from outside, only Google is on (the default): the password must not get in through ${HOST}"
+  info "from outside, only Google is on: the password must not get in through ${HOST}"
   expect "landing page with the password" 302 -K "${TMP}/auth" "${WEB}/"
   expect "/api/ports with the password" 401 -K "${TMP}/auth" "${WEB}/api/ports"
   printf '{"username":"goeucadmin","password":%s,"next":"/"}' "$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read().strip()))' "${DIR}/goeucadmin.password")" > "${TMP}/login.json"

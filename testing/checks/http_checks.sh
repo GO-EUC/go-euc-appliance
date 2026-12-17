@@ -7,7 +7,7 @@
 #   403 (default) when the client is NOT on the appliance's subnet, 200 when it is.
 # The goeucadmin password is read from $GOEUC_TEST_DIR/goeucadmin.password (default ~/.goeuc-test).
 #
-# From outside the appliance's internal networks with "from outside, only Google" on (the default), the password
+# From outside the appliance's internal networks with "from outside, only Google" switched on (Setup > 6), the password
 # doesn't work from this client: the script then checks just that and stops. For the full run, switch it off
 # (sudo go-euc-sso.py disable) or add this client's subnet under Setup > Internal networks, and run it again.
 

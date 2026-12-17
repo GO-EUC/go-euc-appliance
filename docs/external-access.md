@@ -30,7 +30,7 @@ Not exposed unless you forward them as well: InfluxDB's web UI (8086), Portainer
 
 Use strong passwords: the setup wizard enforces one for `goeucadmin`, and the other services get random ones (see `config.txt` on the appliance's subnet). Portainer controls every container on the appliance, so if you don't need it from outside, block `/portainer/` on your reverse proxy (setup 2) or keep the appliance internal.
 
-**Before you forward anything, read [Security](security.md):** what the appliance holds, how to keep that small, and what to do if it is compromised. **From outside, only Google** is on by default (*Setup → 6 Google sign-in*): everything people open from outside needs *Continue with Google* by a GO-EUC member, with 2-step verification, and the password doesn't work there, while research VMs keep writing to InfluxDB with their tokens ([Security → Google sign-in](security.md#google-sign-in)).
+**Before you forward anything, read [Security](security.md):** what the appliance holds, how to keep that small, and what to do if it is compromised. Once the appliance is reachable, switch on **From outside, only Google** (*Setup → 6 Google sign-in*): everything people open from outside then needs *Continue with Google* by a GO-EUC member, with 2-step verification, and the password doesn't work there, while research VMs keep writing to InfluxDB with their tokens ([Security → Google sign-in](security.md#google-sign-in)).
 
 ## Setup 1 (default): forward 80 and 443 to the appliance
 

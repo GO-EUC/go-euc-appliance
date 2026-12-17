@@ -15,7 +15,7 @@ Reaching it from the internet (for cloud research VMs, Let's Encrypt, Grafana fr
 
 ## Keep it safe
 
-- **From outside, only Google** is on out of the box (*Setup → 6 Google sign-in*): everything people open from outside needs *Continue with Google* by a GO-EUC member (go-euc.com) and its 2-step verification; the password works only on the internal networks (*Setup → Internal networks*: add your own other subnets there). Switch Google off there if only your own people should get in.
+- **Switch on *From outside, only Google*** (*Setup → 6 Google sign-in*) as soon as the appliance is reachable from outside: everything people open from outside then needs *Continue with Google* by a GO-EUC member (go-euc.com) and its 2-step verification; the password works only on the internal networks (*Setup → Internal networks*). GO-EUC members can sign in with Google out of the box; switch that off there if only your own people should.
 - **Forward only 80 and 443.** Never SSH, InfluxDB's UI or Portainer.
 - **Your local network is trusted:** `/config.txt` there holds every appliance password, with no login. It is never served through a reverse proxy.
 - **Store little:** sign the appliance out of each cloud after its setup, give the Builder read-only hypervisor accounts, and give the GitHub token an expiry date.
