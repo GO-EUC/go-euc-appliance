@@ -13,10 +13,10 @@ ensure_sshd_config() {
     return
   fi
 
-  # Until the console wizard has replaced the default goeucadmin password,
+  # Until first boot has given goeucadmin a password of its own (generated, or from config.env),
   # leave the image's SSH password settings alone.
   if [[ ! -f "${CONSOLE_CONFIG_MARKER}" ]]; then
-    log "Console setup pending; not enabling SSH password authentication yet."
+    log "Login not set up yet; not enabling SSH password authentication yet."
     return
   fi
 
@@ -26,7 +26,7 @@ ensure_sshd_config() {
   mkdir -p /etc/ssh/sshd_config.d
   cat > /etc/ssh/sshd_config.d/10-go-euc.conf <<'CONF'
 # GO-EUC appliance: password login for goeucadmin and the break-glass account (enabled only
-# after the console wizard has replaced the default password). Keys keep working as well.
+# after first boot has given goeucadmin a password of its own). Keys keep working as well.
 PasswordAuthentication yes
 KbdInteractiveAuthentication no
 CONF

@@ -7,7 +7,7 @@ Maintainer documentation: how the appliance image is built, released and tested.
 | Path | Contents |
 |------|----------|
 | `appliance/build-appliance.sh` | Builds the OVA and VHD from the Ubuntu Noble cloud image with `virt-customize` |
-| `appliance/firstboot/` | First-boot provisioning, console wizard, login hook, `config.env.example` |
+| `appliance/firstboot/` | First-boot provisioning, `config.env.example` |
 | `appliance/maintenance/` | Tools installed in `/usr/local/bin`: updates, collectors, status, backup/restore, Telegraf publishing, local access, Let's Encrypt hook, dashboard normaliser, API backend |
 | `appliance/collectors/` | Telegraf configs for the infrastructure collectors |
 | `scripts/step1_install_base.sh` | The installer first boot runs: Docker, Portainer, InfluxDB, Grafana, nginx, GO-EUC Web |
@@ -100,6 +100,6 @@ Optional build environment variables:
 
 ## Testing
 
-`testing/` contains the end-to-end test. It deploys a CI-built image to Nutanix AHV unattended, waits for provisioning, then runs on-box, HTTP, collector, console-wizard and maintenance checks. It also lists the manual checks and records past test runs. See [testing/README.md](../testing/README.md).
+`testing/` contains the end-to-end test. It deploys a CI-built image to Nutanix AHV unattended, waits for provisioning, then runs on-box, HTTP, collector and maintenance checks. It also lists the manual checks and records past test runs. See [testing/README.md](../testing/README.md).
 
 Before releasing (merging to `main`), run the end-to-end test on the CI-built image and record the result in `testing/README.md`. Also make sure `Dashboards.zip` contains every dashboard appliances should have: `main` builds publish it, and appliances download it during **Run Full Appliance Update**.

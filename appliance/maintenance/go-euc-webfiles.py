@@ -497,6 +497,129 @@ def _web_ports():
             "profiles": {name: {"http": p[0], "https": p[1]} for name, p in PORT_PROFILES.items()}}
 
 
+# ----------------------------------------------------------------------------- network (Setup > Network)
+# DHCP (the default) or a static address, through go-euc-change-ip --try: the change is put back unless the browser
+# confirms it from the appliance's new address within NETWORK_TRY_SECONDS (POST /api/network/confirm).
+CHANGE_IP_CMD = "/usr/local/bin/go-euc-change-ip.sh"
+NETWORK_TRY_SECONDS = 300
+NETWORK_PENDING_FILE = "/run/go-euc/network-pending.json"
+NETWORK_CONFIRM_FILE = "/run/go-euc/network-confirmed"
+
+
+def _run_text(args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _network_pending():
+    try:
+        data = json.load(open(NETWORK_PENDING_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("until", 0) < time.time():
+        return None
+    data["seconds_left"] = max(0, int(data["until"] - time.time()))
+    return data
+
+
+def _network_status():
+    config = _read_env_file(CONFIG_ENV_FILE)
+    route = _run_text(["ip", "route", "show", "default"]).split()
+    iface = route[route.index("dev") + 1] if "dev" in route else ""
+    gateway = route[route.index("via") + 1] if "via" in route else ""
+    address = ""
+    for line in _run_text(["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"]).splitlines() if iface else []:
+        parts = line.split()
+        if len(parts) > 3:
+            address = parts[3]
+            break
+    dns = []
+    for line in _run_text(["resolvectl", "dns", iface] if iface else ["true"]).splitlines():
+        if ":" in line:
+            dns += [d for d in line.split(":", 1)[1].split() if d not in dns]
+    try:
+        mac = open(f"/sys/class/net/{iface}/address", encoding="utf-8").read().strip() if iface else ""
+    except OSError:
+        mac = ""
+    mode = config.get("APPLIANCE_NET_MODE") or ("static" if config.get("APPLIANCE_STATIC_IP_CIDR") else "dhcp")
+    return {"ok": True, "mode": mode, "iface": iface, "address": address, "gateway": gateway, "dns": dns, "mac": mac,
+            "https_port": _web_ports()["https"], "pending": _network_pending(), "try_seconds": NETWORK_TRY_SECONDS}
+
+
+def _set_network(raw_body):
+    try:
+        data = json.loads(raw_body.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"ok": False, "message": "Invalid JSON payload."}
+    if not isinstance(data, dict):
+        return 400, {"ok": False, "message": "Invalid JSON payload."}
+    if _network_pending():
+        return 409, {"ok": False, "message": "A network change is still waiting for its confirmation."}
+    now = _network_status()
+    mode = str(data.get("mode", ""))
+    if mode == "dhcp":
+        args, target = ["dhcp"], "dhcp"
+    elif mode == "static":
+        try:
+            iface = ipaddress.ip_interface(str(data.get("address", "")).strip())
+            gateway = ipaddress.ip_address(str(data.get("gateway", "")).strip())
+        except ValueError:
+            return 400, {"ok": False, "message": "Enter the address with its prefix (192.168.1.50/24) and the gateway "
+                                                 "(192.168.1.1)."}
+        if iface.version != 4 or gateway.version != 4 or not 8 <= iface.network.prefixlen <= 30:
+            return 400, {"ok": False, "message": "IPv4 only, with a prefix from /8 to /30."}
+        if iface.ip in (iface.network.network_address, iface.network.broadcast_address) or iface.ip.is_loopback \
+                or iface.ip.is_multicast or iface.ip.is_link_local:
+            return 400, {"ok": False, "message": f"{iface.ip} can't be the appliance's address in {iface.network}."}
+        if gateway not in iface.network or gateway == iface.ip:
+            return 400, {"ok": False, "message": f"The gateway must be another address in {iface.network}."}
+        dns = [d for d in re.split(r"[\s,;]+", str(data.get("dns", "")).strip()) if d]
+        try:
+            dns = [str(ipaddress.IPv4Address(d)) for d in dns][:3]
+        except ValueError:
+            return 400, {"ok": False, "message": "DNS servers: IPv4 addresses, separated by commas."}
+        if not dns:
+            return 400, {"ok": False, "message": "Enter at least one DNS server."}
+        if str(iface) == now["address"] and str(gateway) == now["gateway"] and now["mode"] == "static" \
+                and dns == now["dns"][:len(dns)]:
+            return 200, {"ok": True, "changed": False, "message": "These are the current settings already."}
+        if str(iface.ip) != now["address"].split("/")[0] and subprocess.run(
+                ["ping", "-c1", "-W2", str(iface.ip)], capture_output=True).returncode == 0:
+            return 409, {"ok": False, "message": f"{iface.ip} already answers on the network: pick a free address."}
+        args, target = [str(iface), str(gateway), ",".join(dns)], str(iface.ip)
+    else:
+        return 400, {"ok": False, "message": "mode: dhcp or static."}
+    if mode == "dhcp" and now["mode"] == "dhcp":
+        return 200, {"ok": True, "changed": False, "message": "The appliance uses DHCP already."}
+    # Applying the change can cut this very connection: run it a few seconds later as its own systemd unit, so this
+    # response reaches the browser first.
+    unit = f"goeuc-network-{int(time.time())}"
+    result = subprocess.run(["systemd-run", "--unit", unit, "--collect", "--on-active=3", CHANGE_IP_CMD,
+                             "--try", str(NETWORK_TRY_SECONDS), *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        return 500, {"ok": False, "message": f"Could not schedule the change: {result.stderr.strip()[:200]}"}
+    port = now["https_port"]
+    url = None if target == "dhcp" else f"https://{target}{'' if port == 443 else f':{port}'}/#setup"
+    return 200, {"ok": True, "changed": True, "url": url, "same_address": target == now["address"].split("/")[0],
+                 "try_seconds": NETWORK_TRY_SECONDS}
+
+
+def _confirm_network():
+    """Keeps a change made with --try. Only once it is live ("applied"): a page that still reaches the appliance then
+    proves the new settings work."""
+    pending = _network_pending()
+    if not pending:
+        return 200, {"ok": True, "confirmed": False, "message": "No network change is waiting."}
+    if not pending.get("applied"):
+        return 409, {"ok": False, "confirmed": False, "message": "The change isn't live yet: confirm it in a moment."}
+    os.makedirs(os.path.dirname(NETWORK_CONFIRM_FILE), exist_ok=True)
+    with open(NETWORK_CONFIRM_FILE, "w", encoding="utf-8") as fh:
+        fh.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
+    return 200, {"ok": True, "confirmed": True, "message": "Network change kept."}
+
+
 COLLECTOR_ROUTE = re.compile(r"^/api/collectors/([a-z]+)/(status|configure|disable)$")
 
 
@@ -612,6 +735,9 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         if urllib.parse.urlsplit(self.path).path == "/api/local-subnets":
             self._send_json(200, _local_subnets_status())
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/network":
+            self._send_json(200, _network_status())
             return
         bm_path = urllib.parse.urlsplit(self.path).path
         if bm_path.startswith("/api/benchmarkle/") and bm_path[len("/api/benchmarkle/"):] in BENCHMARKLE_GET:
@@ -751,6 +877,12 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         if self.path == "/api/local-subnets":
             self._send_json(*_set_local_subnets(raw_body))
+            return
+        if self.path == "/api/network":
+            self._send_json(*_set_network(raw_body))
+            return
+        if self.path == "/api/network/confirm":
+            self._send_json(*_confirm_network())
             return
         if self.path.startswith("/api/sso/") and self.path[len("/api/sso/"):] in SSO_POST:
             self._send_json(*_sso(self.path[len("/api/sso/"):], raw_body))

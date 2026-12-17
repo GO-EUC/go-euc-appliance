@@ -34,7 +34,7 @@ Not copied: the preloaded GO-EUC dashboards (the new appliance has its own, newe
 
 ### 1. Deploy the new appliance
 
-Follow [getting-started.md](getting-started.md) sections 4–6 on the **new** IP address: import, setup wizard, first login. Don't set up the infrastructure collectors yet.
+Follow [getting-started.md](getting-started.md) sections 4–6 on the **new** IP address: import, first boot, first login. Don't set up the infrastructure collectors yet.
 
 ### 2. Copy the data
 

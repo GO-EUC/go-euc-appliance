@@ -15,7 +15,7 @@ SUMMARY_FILE="${INSTALL_ROOT}/install-summary.txt"
 LOGIN_BANNER_FILE="/etc/issue"
 BOOTSTRAP_NETPLAN_FILE="/etc/netplan/01-go-euc-bootstrap-dhcp.yaml"
 STATIC_NETPLAN_FILE="/etc/netplan/99-go-euc-appliance.yaml"
-# DHCP on every wired interface: in the image, so a new appliance gets an address before the console wizard.
+# DHCP on every wired interface: in the image, so a new appliance gets an address as soon as it boots.
 DHCP_NETPLAN_FILE="/etc/netplan/01-go-euc-dhcp.yaml"
 PUBLIC_DIR="${INSTALL_ROOT}/public"
 # config.txt holds every appliance credential. nginx serves it at https://<appliance>/config.txt
@@ -75,13 +75,25 @@ write_issue_status() {
 
   get_runtime_network_details
 
-  # The break-glass password is only shown on the local console while setup is
-  # pending/running/failed. Once complete, credentials stay in root-only files.
-  if [[ "${status}" == "COMPLETE" ]]; then
-    access_block="Log in as ${APPLIANCE_LOGIN_USER_RESOLVED:-goeucadmin} and view credentials with:
-  sudo cat ${SUMMARY_FILE}"
+  # The goeucadmin login (web page, SSH, console). A password first boot generated is shown here, on the VM
+  # console only; one set in config.env (unattended deployment) is not.
+  if [[ "${APPLIANCE_LOGIN_PASSWORD_GENERATED:-}" == "true" && -n "${APPLIANCE_LOGIN_PASSWORD_RESOLVED:-}" ]]; then
+    access_block="Appliance login (web page https://<ip>/, SSH and this console):
+  username: ${APPLIANCE_LOGIN_USER_RESOLVED:-goeucadmin}
+  password: ${APPLIANCE_LOGIN_PASSWORD_RESOLVED}"
   else
-    access_block="If setup is running or failed, log in with break-glass account:
+    access_block="Appliance login: ${APPLIANCE_LOGIN_USER_RESOLVED:-goeucadmin} with the password you set."
+  fi
+  # The break-glass password is only shown while setup is running or failed. Once complete, credentials stay in
+  # root-only files.
+  if [[ "${status}" == "COMPLETE" ]]; then
+    access_block="${access_block}
+
+All credentials: sudo cat ${SUMMARY_FILE}"
+  else
+    access_block="${access_block}
+
+If setup is running or failed, you can also log in with the break-glass account:
   username: ${BREAK_GLASS_USER_RESOLVED:-recovery}
   password: ${BREAK_GLASS_PASSWORD_RESOLVED:-<see ${BREAK_GLASS_ENV_FILE}>}"
   fi
@@ -150,6 +162,26 @@ ensure_firstboot_prereqs() {
   systemctl enable --now open-vm-tools >/dev/null 2>&1 || true
 }
 
+# Easy to read off the console and type: lower case without look-alikes (0/o, 1/l/i), in three groups of four
+# (about 59 bits).
+generate_readable_password() {
+  python3 -c 'import secrets
+alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+print("-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3)), end="")'
+}
+
+# Keeps one setting in config.env (shell-quoted), replacing an earlier value.
+set_config_value() {
+  local key="$1" value="$2" tmp=""
+  mkdir -p "$(dirname "${CONFIG_FILE}")"
+  touch "${CONFIG_FILE}"
+  tmp="$(mktemp)"
+  grep -Ev "^${key}=" "${CONFIG_FILE}" > "${tmp}" || true
+  printf '%s=%q\n' "${key}" "${value}" >> "${tmp}"
+  install -m 600 "${tmp}" "${CONFIG_FILE}"
+  rm -f "${tmp}"
+}
+
 generate_password() {
   local length="${1:-16}"
   python3 -c 'import secrets, string, sys
@@ -178,9 +210,16 @@ create_appliance_login() {
   baked_rotated="$(read_break_glass_value BREAK_GLASS_ROTATED)"
 
   APPLIANCE_LOGIN_USER_RESOLVED="${APPLIANCE_LOGIN_USER:-goeucadmin}"
-  # The goeucadmin default only exists so the console wizard can be reached;
-  # the wizard requires a new password before setup continues.
-  APPLIANCE_LOGIN_PASSWORD_RESOLVED="${APPLIANCE_LOGIN_PASSWORD:-goeucadmin}"
+  # The goeucadmin password: from config.env (unattended deployment), otherwise generated once per VM, kept in
+  # config.env (so a reboot during setup keeps it) and shown on the console banner.
+  if [[ -n "${APPLIANCE_LOGIN_PASSWORD:-}" && "${APPLIANCE_LOGIN_PASSWORD}" != "goeucadmin" ]]; then
+    APPLIANCE_LOGIN_PASSWORD_RESOLVED="${APPLIANCE_LOGIN_PASSWORD}"
+  else
+    APPLIANCE_LOGIN_PASSWORD_RESOLVED="$(generate_readable_password)"
+    APPLIANCE_LOGIN_PASSWORD_GENERATED="true"
+    set_config_value APPLIANCE_LOGIN_PASSWORD "${APPLIANCE_LOGIN_PASSWORD_RESOLVED}"
+    set_config_value APPLIANCE_LOGIN_PASSWORD_GENERATED true
+  fi
   BREAK_GLASS_USER_RESOLVED="${BREAK_GLASS_USER:-${baked_user:-recovery}}"
   if [[ -n "${BREAK_GLASS_PASSWORD:-}" ]]; then
     BREAK_GLASS_PASSWORD_RESOLVED="${BREAK_GLASS_PASSWORD}"
@@ -249,14 +288,14 @@ configure_ssh_access() {
     return 0
   fi
 
-  # Password-based SSH for break-glass and appliance users (runs after the console wizard).
+  # Password-based SSH for break-glass and appliance users (runs once goeucadmin has a password of its own).
   # sshd uses the FIRST value it reads for each option, and the Ubuntu cloud image ships
   # /etc/ssh/sshd_config.d/60-cloudimg-settings.conf with "PasswordAuthentication no", which
   # overrides anything in sshd_config. Our own drop-in sorts first, so it takes effect.
   mkdir -p /etc/ssh/sshd_config.d
   cat > /etc/ssh/sshd_config.d/10-go-euc.conf <<'CONF'
 # GO-EUC appliance: password login for goeucadmin and the break-glass account (enabled only
-# after the console wizard has replaced the default password). Keys keep working as well.
+# after first boot has given goeucadmin a password of its own). Keys keep working as well.
 PasswordAuthentication yes
 KbdInteractiveAuthentication no
 CONF
@@ -498,7 +537,19 @@ EOF
 }
 
 apply_hostname_config() {
-  local new_name="${APPLIANCE_NAME:-${APPLIANCE_HOSTNAME:-}}"
+  local new_name="${APPLIANCE_NAME:-${APPLIANCE_HOSTNAME:-}}" current="" mac=""
+  if [[ -z "${new_name}" ]]; then
+    # No name given (no wizard any more): the image's generic name becomes goeuc-<end of the MAC address>, so every
+    # appliance has its own name in DHCP leases and DNS (sudo hostnamectl set-hostname changes it later).
+    current="$(hostname 2>/dev/null || true)"
+    case "${current}" in
+      ""|ubuntu|localhost|localhost.localdomain)
+        mac="$(cat "/sys/class/net/$(detect_primary_interface)/address" 2>/dev/null | tr -d ':' || true)"
+        [[ -n "${mac}" ]] && new_name="goeuc-${mac: -6}" || new_name="goeuc-appliance"
+        set_config_value APPLIANCE_NAME "${new_name}"
+        ;;
+    esac
+  fi
   if [[ -n "${new_name}" ]]; then
     hostnamectl set-hostname "${new_name}" || true
   fi
@@ -713,12 +764,12 @@ if [[ -n "${DASHBOARDS_ZIP_URL:-}" ]]; then
 fi
 
 create_appliance_login
-if [[ ! -f "${CONSOLE_CONFIG_MARKER}" ]]; then
-  # The image asks DHCP for an address at boot: give it a moment, so the banner shows the gateway and DNS too.
-  wait_for_address 30 || true
-  write_issue_status "PENDING-CONSOLE-CONFIG" "Log in on console to run the initial hostname/IP wizard."
-  exit 0
-fi
+# The login has a password of its own now (generated, or from config.env), so SSH may
+# accept passwords (go-euc-ensure-ssh.sh checks this marker).
+date -u +"%Y-%m-%dT%H:%M:%SZ" > "${CONSOLE_CONFIG_MARKER}"
+chmod 600 "${CONSOLE_CONFIG_MARKER}"
+# The image asks DHCP for an address at boot: give it a moment, so the banner shows the address, gateway and DNS.
+wait_for_address 30 || true
 
 write_issue_status "INITIALIZING" "Monitoring services setup is running. This can take 10-20 minutes."
 # Network first: the package installs below need the configured address (DHCP or static).
@@ -1511,6 +1562,26 @@ EOF
           <p class="hint">For example a management LAN routed to the appliance, or your VPN (Tailscale: 100.64.0.0/10). Private ranges only; anyone on them can read every appliance password, so add only networks you trust.</p>
           <button class="primary" type="submit">Add network</button>
         </form>
+      </div>
+      <div class="card step" id="networkCard">
+        <h3>Network <span id="netBadge" class="badge">checking...</span></h3>
+        <p>The appliance's own address. It starts on DHCP; with a DHCP reservation for its MAC address it keeps the same address. A static address doesn't need the DHCP server.</p>
+        <table class="kv" id="netNow" hidden></table>
+        <form id="netForm">
+          <label class="check"><input type="radio" name="netMode" value="dhcp" id="netModeDhcp"> DHCP</label>
+          <label class="check"><input type="radio" name="netMode" value="static" id="netModeStatic"> Static address</label>
+          <div id="netStatic" hidden>
+            <label for="netAddress">Address with prefix</label>
+            <input id="netAddress" type="text" placeholder="192.168.1.50/24" autocomplete="off" spellcheck="false">
+            <label for="netGateway">Gateway</label>
+            <input id="netGateway" type="text" placeholder="192.168.1.1" autocomplete="off" spellcheck="false">
+            <label for="netDns">DNS servers</label>
+            <input id="netDns" type="text" placeholder="192.168.1.1, 1.1.1.1" autocomplete="off" spellcheck="false">
+          </div>
+          <button class="primary" type="submit">Apply</button>
+        </form>
+        <p class="hint">Safe to try: unless you reach this page at the new address within 5 minutes (it confirms by itself once it loads there), the appliance goes back to its current settings. Telegraf configs and <code>config.txt</code> follow the new address; Telegraf already installed on Windows machines needs the new config, unless a public host name is set (step 1).</p>
+        <p class="hint" id="netInfo"></p>
       </div>
       </div>
 
@@ -3587,6 +3658,81 @@ EOF
       saveSubnets([...subnets.extra, ...add.filter((x) => !subnets.extra.includes(x))], 'Adding to the internal networks...');
     });
     loadSubnets();
+
+    // Setup > Network: DHCP or a static address (go-euc-change-ip --try through /api/network). A change waits for a
+    // confirmation; this page sends it as soon as it loads at the new address (or keeps reaching the same one).
+    const netEl = (id) => document.getElementById(id);
+    let netFilled = false, netTimer = null;
+    function netShowStatic() { netEl('netStatic').hidden = !netEl('netModeStatic').checked; }
+    async function confirmNetwork() {
+      try {
+        const r = await (await fetch('/api/network/confirm', { method: 'POST', cache: 'no-store' })).json();
+        if (r.confirmed) {
+          netEl('netInfo').textContent = 'The new network settings work and are kept.';
+          act.add('Network change kept').finish(true, 'The new settings work.');
+        }
+      } catch (err) { /* not reachable (yet): try again on the next poll */ }
+    }
+    async function loadNetwork() {
+      clearTimeout(netTimer);
+      let s = null;
+      try { s = await (await fetch('/api/network', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      if (!s || s.ok === false) {
+        setBadge(netEl('netBadge'), 'unknown', 'err');
+        netTimer = setTimeout(loadNetwork, 5000);
+        return;
+      }
+      const p = s.pending;
+      setBadge(netEl('netBadge'), p ? 'change waiting' : (s.mode === 'dhcp' ? 'DHCP' : 'static'), p ? '' : 'ok');
+      kvRows(netEl('netNow'), [
+        ['Address', s.address || 'none'],
+        ['Gateway', s.gateway || 'none'],
+        ['DNS', (s.dns || []).join(', ') || 'none'],
+        ['Interface', `${s.iface || '?'}${s.mac ? ` (MAC ${s.mac})` : ''}`],
+      ]);
+      if (!netFilled) {
+        netFilled = true;
+        netEl(s.mode === 'static' ? 'netModeStatic' : 'netModeDhcp').checked = true;
+        netEl('netAddress').value = s.address || '';
+        netEl('netGateway').value = s.gateway || '';
+        netEl('netDns').value = (s.dns || []).join(', ');
+        netShowStatic();
+      }
+      if (p && p.applied) await confirmNetwork();
+      else if (p) netEl('netInfo').textContent = 'Applying the network change...';
+      if (p) netTimer = setTimeout(loadNetwork, 3000);
+    }
+    netEl('netModeDhcp').addEventListener('change', netShowStatic);
+    netEl('netModeStatic').addEventListener('change', netShowStatic);
+    netEl('netForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const mode = netEl('netModeStatic').checked ? 'static' : 'dhcp';
+      const body = mode === 'static'
+        ? { mode, address: netEl('netAddress').value.trim(), gateway: netEl('netGateway').value.trim(), dns: netEl('netDns').value.trim() }
+        : { mode };
+      const what = mode === 'static' ? `the static address ${body.address}` : 'DHCP';
+      if (!confirm(`Switch the appliance to ${what}? If the address changes, open the new one within 5 minutes and sign in; otherwise it goes back to its current settings.`)) return;
+      const entry = act.add(`Switching the network to ${what}`);
+      let r = null;
+      try { r = await (await fetch('/api/network', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json(); } catch (err) { r = null; }
+      if (!r || r.ok === false) { entry.finish(false, (r && r.message) || 'Could not change the network.'); return; }
+      if (!r.changed) { entry.finish(true, r.message || 'Nothing to change.'); return; }
+      const info = netEl('netInfo');
+      info.replaceChildren();
+      if (r.url && !r.same_address) {
+        const a = document.createElement('a'); a.href = r.url; a.textContent = r.url.replace(/#.*$/, '');
+        info.append('Open ', a, ' within 5 minutes and sign in, so the appliance keeps the new address.');
+        entry.finish(true, `Open ${r.url.replace(/#.*$/, '')} within 5 minutes.`);
+      } else if (r.url) {
+        info.textContent = 'The address stays the same: this page confirms the change by itself in a moment.';
+        entry.finish(true, 'Applying: confirmed by this page once it is live.');
+      } else {
+        info.textContent = 'The appliance asks DHCP for an address. If it gets a new one, the VM console shows it: open it within 5 minutes and sign in. If it keeps this one, this page confirms the change by itself.';
+        entry.finish(true, 'Applying: confirmed by this page once it is live.');
+      }
+      netTimer = setTimeout(loadNetwork, 5000);
+    });
+    loadNetwork();
 
     // On-Prem Providers > Hypervisor connections > Proxmox VE: card and wizard (go-euc-benchmarkle proxmox-*).
     const pve = { ctx: null, step: 1, conn: null, polling: false, timer: null, session: 0 };

@@ -19,7 +19,7 @@ Forwarding 80 and 443 exposes the appliance's web server (nginx). Everything beh
 
 | Path | Protected by |
 |---|---|
-| `/` landing page, `/telegraf/`, `/api/` | appliance login (`goeucadmin` and the password you set in the setup wizard) |
+| `/` landing page, `/telegraf/`, `/api/` | appliance login (`goeucadmin` and its password from the VM console, or the one you set in `config.env`) |
 | `/grafana/` | Grafana's own login |
 | `/portainer/` | Portainer's own login |
 | `/influx/` and `/api/v2/` (InfluxDB API) | an InfluxDB token |
@@ -28,7 +28,7 @@ Forwarding 80 and 443 exposes the appliance's web server (nginx). Everything beh
 
 Not exposed unless you forward them as well: InfluxDB's web UI (8086), Portainer direct (9443) and SSH (22). Don't forward those; use a VPN for remote administration instead.
 
-Use strong passwords: the setup wizard enforces one for `goeucadmin`, and the other services get random ones (see `config.txt` on the appliance's subnet). Portainer controls every container on the appliance, so if you don't need it from outside, block `/portainer/` on your reverse proxy (setup 2) or keep the appliance internal.
+Use strong passwords: `goeucadmin` gets a random one on first boot, and the other services get random ones (see `config.txt` on the appliance's subnet). Portainer controls every container on the appliance, so if you don't need it from outside, block `/portainer/` on your reverse proxy (setup 2) or keep the appliance internal.
 
 **Before you forward anything, read [Security](security.md):** what the appliance holds, how to keep that small, and what to do if it is compromised. Once the appliance is reachable, switch on **Google sign-in** (*Setup → 6*): everything people open from outside then needs a Google sign-in with 2-step verification, while research VMs keep writing to InfluxDB with their tokens ([Security → Google sign-in](security.md#google-sign-in-for-access-from-outside)).
 

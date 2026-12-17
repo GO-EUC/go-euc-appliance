@@ -65,25 +65,21 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - `/opt/influx-grafana/install-summary.txt` (`sudo cat` this for every login and token)
   - `/etc/go-euc/break-glass.env`
   - `/var/log/go-euc-install.log`
-- `/etc/issue` status banner (`PENDING-CONSOLE-CONFIG`, `INITIALIZING`, `COMPLETE`, `FAILED`)
+- `/etc/issue` status banner (`INITIALIZING`, `COMPLETE`, `FAILED`), with the appliance's address (live) and its generated `goeucadmin` password
 
 ## Installation and first-boot flow
 
 1. Deploy the generated image in your hypervisor: the OVA for VMware, or the VHD for Hyper-V or Nutanix AHV. For AHV, use Prism → Image Configuration → Upload Image → From URL with the VHD link, then create a VM with a disk cloned from the image. Minimum 2 vCPU / 4 GB RAM; use 4 vCPU / 8 GB if collectors will run.
-2. Boot the VM: it asks DHCP for an address straight away (the console shows it). Log in on the local console as `goeucadmin` / `goeucadmin`.
-3. The console wizard (`go-euc-console-wizard.sh`) prompts for:
-   - hostname
-   - interface
-   - DHCP (the default) or static; for static: IP/CIDR, gateway and DNS
-   - a new `goeucadmin` password (required, minimum 8 characters; also used for the web page login)
-4. Wizard writes `/etc/go-euc/config.env`, marks config complete, and reboots.
-5. On reboot, first-boot provisioning runs automatically:
-   - network/host setup
+2. Boot the VM. Nothing to answer: the appliance asks DHCP for an address and sets itself up.
+   - It generates a `goeucadmin` password (three groups of four, e.g. `k7mp-x3qa-9fz2`, kept in `/etc/go-euc/config.env`) and shows it on the VM console's login screen, with the address. That password is the login for the web page, SSH and the console.
+   - The host name becomes `goeuc-<end of the MAC address>`.
+3. First-boot provisioning runs automatically:
+   - network/host setup (DHCP; a static address later under *Setup → Network* on the web page, or `go-euc-change-ip`)
    - Docker install
    - Portainer + InfluxDB + Grafana deployment
    - Influx buckets creation (`Performance`, `Tests`, `Proxmox`) and write-only tokens (Telegraf → `Performance`, Proxmox Metric Server → `Proxmox`)
    - datasource and dashboards provisioning
-6. Completion details are written to the console once and to `/opt/influx-grafana/install-summary.txt`.
+4. Completion details are written to the console once and to `/opt/influx-grafana/install-summary.txt`.
 
 ## Credentials and access
 
@@ -100,13 +96,13 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - Requests that reach the appliance over IPv6 are always refused, because Docker's proxy hides their real source address.
   - The file itself is mode 640 (root and the nginx container only). On the appliance: `sudo cat /opt/influx-grafana/public/config.txt`, or `curl http://127.0.0.1:18080/config.txt`.
 - Telegraf clients get a write-only token scoped to the `Performance` bucket, not the InfluxDB admin token.
-- SSH password login (for `goeucadmin` and the break-glass account) is enabled once the console wizard has replaced the default password. A drop-in, `/etc/ssh/sshd_config.d/10-go-euc.conf`, overrides the Ubuntu cloud image's `60-cloudimg-settings.conf`, which disables password login.
+- SSH password login (for `goeucadmin` and the break-glass account) is enabled once first boot has given `goeucadmin` its own password (generated, or from `config.env`). A drop-in, `/etc/ssh/sshd_config.d/10-go-euc.conf`, overrides the Ubuntu cloud image's `60-cloudimg-settings.conf`, which disables password login.
 
 Optional: you can pre-seed or manually edit `/etc/go-euc/config.env` using `appliance/firstboot/config.env.example`.
 
 ## Unattended deployment (cloud-init)
 
-The console wizard only writes `/etc/go-euc/config.env` and the marker `/var/lib/go-euc/console-config.done`. The image runs cloud-init, which finishes before first boot starts, so a hypervisor's cloud-init data can do the same. First boot then provisions on its first run, without the console step or the wizard's reboot. Example user-data:
+Without any input the appliance uses DHCP and generates its password. To set them yourself (a static address, your own password, a host name), write `/etc/go-euc/config.env` with the hypervisor's cloud-init data: the image runs cloud-init, which finishes before first boot starts. Example user-data:
 
 ```yaml
 #cloud-config
@@ -126,10 +122,7 @@ write_files:
       APPLIANCE_STATIC_IP_CIDR=192.168.10.50/24
       APPLIANCE_GATEWAY=192.168.10.1
       APPLIANCE_DNS=192.168.10.1
-      APPLIANCE_LOGIN_PASSWORD='<new goeucadmin password>'
-  - path: /var/lib/go-euc/console-config.done
-    permissions: "0600"
-    content: "cloud-init\n"
+      APPLIANCE_LOGIN_PASSWORD='<new goeucadmin password>'   # leave out to have one generated (shown on the console)
 ```
 
 On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMware, use a cloud-init datasource such as guestinfo. `testing/nutanix/deploy.py` deploys to AHV this way. Cloud-init data can stay readable on the VM (for example on AHV's config drive), so change the password afterwards if that matters in your environment.

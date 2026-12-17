@@ -25,7 +25,7 @@ The GO-EUC appliance is a ready-made Ubuntu virtual machine that collects and sh
 | Boot | Legacy BIOS (tested). The image also has an EFI partition, but UEFI boot hasn't been tested yet. | |
 
 **Network**
-- **DHCP** on the network, or a free **static IPv4 address** plus the subnet's gateway and a DNS server. The appliance asks DHCP for an address as soon as it boots; the setup wizard keeps DHCP or sets a static address. With DHCP, a **reservation** for the VM's MAC address keeps the address the same (the appliance identifies itself to DHCP by its MAC address).
+- **DHCP** on the network, or a free **static IPv4 address** plus the subnet's gateway and a DNS server. The appliance asks DHCP for an address as soon as it boots; *Setup → Network* on the web page switches to a static address. Without DHCP, set the static address with cloud-init ([Unattended deployment](../README.md#unattended-deployment-cloud-init)). With DHCP, a **reservation** for the VM's MAC address keeps the address the same (the appliance identifies itself to DHCP by its MAC address).
 - **Internet access** during first boot and for updates. There is no proxy support. Outbound access needed:
 
   | To | Port | Why |
@@ -97,18 +97,22 @@ Use the steps for your hypervisor. Only the Nutanix AHV steps have been tested e
    ```
 2. Open the VM's console in the Proxmox web interface.
 
-## 5. First boot and the setup wizard
+## 5. First boot
 
-1. Wait until the VM console's login screen shows **`GO-EUC APPLIANCE - PENDING-CONSOLE-CONFIG`** (about a minute after power-on), with the address DHCP gave it under *Current network*. Then log in as **`goeucadmin`** with password **`goeucadmin`**. The setup wizard starts by itself. If it first asks `[sudo] password for goeucadmin`, type `goeucadmin` again.
-2. Answer the prompts: hostname, network interface (the default is usually right), **dhcp or static** (Enter keeps DHCP and shows the address it got; for `static`, the IP in CIDR form, e.g. `192.168.10.50/24`, the gateway and DNS servers), and a **new password for `goeucadmin`** (at least 8 characters). This password is also your login for the appliance web page, so write it down.
-3. The appliance reboots and sets itself up. The login screen shows `INITIALIZING`, then `COMPLETE`. That usually takes under 10 minutes; it depends mostly on your internet connection.
+Nothing to answer: the appliance gets an address from DHCP and sets itself up.
+
+1. Open the VM's console. Within a minute or two the login screen shows **`GO-EUC APPLIANCE - INITIALIZING`**, with:
+   - the **appliance login**: `goeucadmin` and a password generated for this appliance (three groups of four, e.g. `k7mp-x3qa-9fz2`). It's your login for the web page, SSH and the console, so write it down.
+   - its **address** under *Current network*, from DHCP.
+2. It sets itself up; the login screen then shows `COMPLETE`. That usually takes under 10 minutes; it depends mostly on your internet connection.
+3. For a **static address**, use *Setup → Network* on the web page once it's up (or `sudo go-euc-change-ip <ip/prefix>` on the console). Without DHCP on the network, set it with cloud-init (below).
 
 To deploy many appliances, or skip the console entirely, see [Unattended deployment](../README.md#unattended-deployment-cloud-init).
 
 ## 6. First login
 
 1. Browse to **`https://<appliance-ip>/`** (the address on the console's login screen). Your browser will warn that the connection isn't private. That's expected: the appliance starts with a *self-signed* certificate. Continue anyway (*Advanced → Proceed* or similar). You can replace it with a trusted Let's Encrypt certificate later; see [Let's Encrypt](#7-next-steps).
-2. When the browser asks for a username and password, sign in as **`goeucadmin`** with the password you chose in the wizard.
+2. Sign in as **`goeucadmin`** with the password from the console's login screen.
 3. Find the logins for the individual services. Each appliance gets its own random passwords, in one of two places:
    - **Services → config.txt** on the landing page. It opens from a computer on the **same subnet** as the appliance; elsewhere it's refused, which is deliberate.
    - On the appliance console or over SSH: `sudo cat /opt/influx-grafana/install-summary.txt`.
@@ -137,14 +141,7 @@ In Grafana, open *Dashboards*. Seven GO-EUC dashboards are preloaded. What they 
 | Analyzing, Comparing New | Telegraf data, test runs in `Tests`, and OBUX benchmark results in an **`OBUX`** bucket. |
 
 The appliance creates the `Performance` and `Tests` buckets, but **not `OBUX`**. If you use the OBUX benchmark, create it once in the InfluxDB UI (`https://<ip>:8086/` → *Load Data* → *Buckets* → *Create Bucket*, name `OBUX`), then point the benchmark's InfluxDB output at the appliance.
-**InfluxDB organisation.** The appliance's InfluxDB organisation is `monitoring`. If your test tooling expects a different organisation (the GO-EUC lab uses `GO`), set it **before completing the setup wizard**, because it can't be changed afterwards. At the wizard's first prompt, press `Ctrl+C`, then run:
-
-```bash
-echo 'INFLUX_ADMIN_ORG=GO' | sudo tee -a /etc/go-euc/config.env
-sudo go-euc-console-wizard.sh
-```
-
-The wizard keeps extra settings in `config.env`. The same works for the other overrides in `appliance/firstboot/config.env.example`, or put them in the [cloud-init data](../README.md#unattended-deployment-cloud-init).
+**InfluxDB organisation.** The appliance's InfluxDB organisation is `monitoring`. If your test tooling expects a different organisation (the GO-EUC lab uses `GO`), set it **before first boot**, because it can't be changed afterwards: put `INFLUX_ADMIN_ORG=GO` in `/etc/go-euc/config.env` with the [cloud-init data](../README.md#unattended-deployment-cloud-init). The same works for the other overrides in `appliance/firstboot/config.env.example`.
 
 **Collect hypervisor metrics (optional)**
 Under **On-Prem Providers** on the landing page, each hypervisor card has a **Monitoring** part: setting up Nutanix CE or VMware vSphere for research starts it, or open *Monitoring settings*, fill them in and click *Save and Start* (also for Proxmox VE). See [Infrastructure collectors](../README.md#infrastructure-collectors-vsphere-nutanix-proxmox-ve).
