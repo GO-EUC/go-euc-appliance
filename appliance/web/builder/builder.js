@@ -391,6 +391,10 @@ async function api(path, body) {
   const opts = body === undefined ? { cache: 'no-store' } :
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const res = await fetch(API + path, opts);
+  if (res.status === 401) {  // the appliance session ended: sign in again, then come back here
+    location.href = '/login?next=' + encodeURIComponent(location.pathname);
+    return { ok: false, message: 'Signed out.' };
+  }
   let data;
   try { data = await res.json(); } catch (err) { data = { ok: false, message: `The appliance answered ${res.status}.` }; }
   return data;

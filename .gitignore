@@ -21,3 +21,6 @@ __pycache__/
 # curl config files can hold credentials (-K)
 *.cfg
 !**/*.example.cfg
+
+
+*.env

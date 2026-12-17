@@ -43,7 +43,7 @@ loc="$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 15 "http://${HOST}/g
 [[ "${loc}" == "https://${HOST}/grafana/" ]] && ok "HTTP redirects to HTTPS (${loc})" || bad "HTTP redirect -> '${loc}'"
 
 echo "===== Logins and services"
-expect "landing page asks for login" 401 "${WEB}/"
+expect "landing page asks for login" 302 "${WEB}/"
 expect "landing page with login" 200 -K "${TMP}/auth" "${WEB}/"
 grep -q "GO-EUC Appliance" "${TMP}/body" && ok "landing page content" || bad "landing page content missing"
 expect "/telegraf/ asks for login" 401 "${WEB}/telegraf/"

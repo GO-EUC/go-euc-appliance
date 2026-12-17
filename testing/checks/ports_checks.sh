@@ -39,7 +39,7 @@ check_ports() {  # check_ports <http> <https>
   [[ "${https}" != 443 ]] && suffix=":${https}"
   web="https://${IP}${suffix}"
   wait_for "${web}/" && ok "nginx answers on ${https}" || { bad "nginx not answering on ${https}"; return; }
-  expect "landing page asks for login on ${https}" 401 "${web}/"
+  expect "landing page asks for login on ${https}" 302 "${web}/"
   expect "landing page with login on ${https}" 200 -K "${AUTH_CFG}" "${web}/"
   expect "Grafana on ${https}" "200|302" "${web}/grafana/"
   expect "InfluxDB API /influx on ${https}" 200 "${web}/influx/health"

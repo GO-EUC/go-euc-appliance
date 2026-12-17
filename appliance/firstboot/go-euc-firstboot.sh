@@ -1085,6 +1085,12 @@ EOF
   mkdir -p "${PUBLIC_DIR}/assets"
   cp -f /opt/go-euc-installer/web/assets/* "${PUBLIC_DIR}/assets/" 2>/dev/null || true
   chmod 755 "${PUBLIC_DIR}/assets"; chmod 644 "${PUBLIC_DIR}/assets/"* 2>/dev/null || true
+  # The sign-in page (/login, served without a login; go-euc-sso.py render also keeps it up to date).
+  if [[ -d /opt/go-euc-installer/web/login ]]; then
+    mkdir -p "${PUBLIC_DIR}/login"
+    cp -f /opt/go-euc-installer/web/login/* "${PUBLIC_DIR}/login/"
+    chmod 755 "${PUBLIC_DIR}/login"; chmod 644 "${PUBLIC_DIR}/login/"*
+  fi
   # Research Builder (Testing > Run a research > Design a research): a static page behind the appliance login.
   if [[ -d /opt/go-euc-installer/web/builder ]]; then
     mkdir -p "${PUBLIC_DIR}/builder"
@@ -1128,6 +1134,8 @@ EOF
                  padding: 4px 10px; border: 2px solid rgba(255,255,255,.2); border-radius: 24px; }
     nav a { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-left: 24px; }
     nav a:first-child { margin-left: 0; }
+    nav a.signout { color: var(--accent); }
+    nav a.signout:hover { color: #fff; }
     .hero { max-width: 1340px; margin: 0 auto; padding: 72px 20px 40px; }
     .hero h1 { font-size: 48px; line-height: 1.05; font-weight: 900; letter-spacing: -1.5px; color: #fff; margin: 0 0 12px; }
     .hero p { font-size: 18px; color: var(--muted); margin: 0; max-width: 760px; }
@@ -1357,6 +1365,7 @@ EOF
         <a href="#telegraf">Telegraf</a>
         <a href="#maintenance">Maintenance</a>
         <a href="#activity">Activity</a>
+        <a href="/login" id="signOut" class="signout" hidden>Sign out</a>
       </nav>
     </div>
   </header>
@@ -2093,6 +2102,31 @@ EOF
     </div>
   </dialog>
   <script>
+    // Signed in through the /login page: a session that ends (signed out elsewhere, expired, password changed)
+    // makes the appliance's API answer 401; go back to the sign-in page instead of showing errors.
+    (() => {
+      const nativeFetch = window.fetch.bind(window);
+      let leaving = false;
+      window.fetch = async (...args) => {
+        const res = await nativeFetch(...args);
+        const url = String(args[0] && args[0].url ? args[0].url : args[0]);
+        if (res.status === 401 && !leaving && (url.startsWith('/api/') || url.startsWith(location.origin + '/api/'))) {
+          leaving = true;
+          location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+        }
+        return res;
+      };
+      const signOut = document.getElementById('signOut');
+      nativeFetch('/api/session/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : {}).then((s) => {
+        if (s.login_page) signOut.hidden = false;
+      }).catch(() => {});
+      signOut.addEventListener('click', async (e) => {
+        e.preventDefault();
+        leaving = true;
+        try { await nativeFetch('/api/session/logout', { method: 'POST' }); } catch (err) { /* signed out below anyway */ }
+        location.href = '/login';
+      });
+    })();
     // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
     document.getElementById('influxTile').href = `https://${location.hostname}:8086/`;
     // Activity panel: one entry per action, newest first, with a timer, progress and output.

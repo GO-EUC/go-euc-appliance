@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Sign-in page** (`/login`) instead of the browser's login pop-up for the landing page, `/api/` and the Research Builder. Same look as the landing page; *Keep me signed in on this device* (7 days, otherwise until the browser closes, at most 12 hours); after five wrong passwords from one address, sign-in pauses for a minute; *Sign out* in the landing page's menu. Sessions end when the `goeucadmin` web password changes. Scripts keep working with HTTP basic auth (`curl -u`), and `/telegraf/` keeps nginx's basic auth for Windows clients. Grafana, Portainer and GO-EUC Web keep their own logins, and Google sign-in for access from outside is unchanged. A **Continue with GitHub** button is shown but not available yet. Backend: `go-euc-webfiles.py` (`/api/session/...`); nginx includes rendered by `go-euc-sso.py`; `default.conf` is unchanged.
+
 ## v5.0 (2026-12-06)
 
 ### Added

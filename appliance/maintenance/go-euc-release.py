@@ -269,6 +269,7 @@ def do_install(tag):
     page = landing_page(src)
     targets = [os.path.join(d, os.path.basename(r)) for r, d in copies]
     extra = [os.path.join(PUBLIC_DIR, "index.html"), os.path.join(PUBLIC_DIR, "builder"), os.path.join(PUBLIC_DIR, "assets"),
+             os.path.join(PUBLIC_DIR, "login"),
              RELEASE_FILE] + [b for _, b in links]
     root = os.path.join(BACKUP_ROOT, f"release-{mine['release'] or 'unknown'}-{datetime.now().strftime('%Y%m%d%H%M%S')}")
     log(f"==> Backing up the files it replaces: {root}")
@@ -292,7 +293,7 @@ def do_install(tag):
             fh.write(page)
         os.chmod(tmp, 0o644)
         os.replace(tmp, os.path.join(PUBLIC_DIR, "index.html"))
-        for sub in ("assets", "builder"):
+        for sub in ("assets", "builder", "login"):
             source = os.path.join("/opt/go-euc-installer/web", sub)
             if os.path.isdir(source):
                 shutil.copytree(source, os.path.join(PUBLIC_DIR, sub), dirs_exist_ok=True)

@@ -105,8 +105,9 @@ flowchart LR
 
 | Path on 443 | Goes to | Access control |
 |---|---|---|
-| `/` | Landing page (static files) | appliance login (`goeucadmin`, HTTP basic auth); from outside, Google sign-in instead when it is on ([Security](security.md#google-sign-in-for-access-from-outside)) |
-| `/telegraf/` | Telegraf package and configs, with a file listing | appliance login |
+| `/` | Landing page (static files) | appliance login (`goeucadmin`): the sign-in page `/login` (session cookie, checked by `go-euc-webfiles.py`), or HTTP basic auth from scripts; from outside, Google sign-in instead when it is on ([Security](security.md#google-sign-in-for-access-from-outside)) |
+| `/login` | The sign-in page, its logo and favicon; `/api/session/login`, `logout`, `status` | none (the login itself; five wrong passwords pause sign-in for a minute) |
+| `/telegraf/` | Telegraf package and configs, with a file listing | appliance login (HTTP basic auth) |
 | `/config.txt` | All appliance credentials | **no login, local subnet only** (allow-list from `go-euc-local-access.sh`), never through a reverse proxy; everyone else gets 403 |
 | `/api/` | API backend: collectors, full update, Let's Encrypt, Telegraf refresh, web ports (`/api/v2/` is InfluxDB, see below) | appliance login; from outside, Google sign-in instead when it is on |
 | `/oauth2/` | Google sign-in (oauth2-proxy, container `goeuc-oauth2`) while it is being tested or on | – |

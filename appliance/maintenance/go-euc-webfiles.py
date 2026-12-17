@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 
+import base64
 import fcntl
+import hashlib
+import hmac
+import http.cookies
 import http.server
 import ipaddress
 import json
 import os
 import pathlib
 import re
+import secrets
 import shlex
+import socket
 import socketserver
 import subprocess
 import threading
@@ -517,6 +523,171 @@ def _match_collector_route(path):
     return match.group(1), match.group(2)
 
 
+# ----------------------------------------------------------------------------- web sign-in (the /login page)
+# The landing page, /api/ and the ISO uploads need the appliance login (goeucadmin). nginx asks
+# /api/session/check (auth_request, rendered by go-euc-sso.py) before each such request: a valid session cookie
+# from the /login page lets it through, and so does an HTTP basic auth header with the same login (scripts, curl -u).
+# Sessions live in SESSION_FILE (root-only) and end when the password changes (the htpasswd line is part of them).
+# /telegraf/ keeps nginx's own basic auth: Windows clients download from it with a username and password.
+HTPASSWD_FILE = "/opt/influx-grafana/nginx/auth/htpasswd"
+SESSION_FILE = "/var/lib/go-euc/web-sessions.json"
+SESSION_COOKIE = "goeuc_session"
+SESSION_SHORT = 12 * 3600     # until the browser closes, at most 12 hours
+SESSION_LONG = 7 * 86400      # "Keep me signed in on this device"
+LOGIN_MAX_FAILS = 5           # wrong passwords from one address before sign-in pauses
+LOGIN_PAUSE = 60              # seconds
+BASIC_CACHE_SECONDS = 300
+SSO_SETTINGS_FILE = "/etc/go-euc/sso.env"
+RELEASE_FILE = "/etc/go-euc/release"
+_session_lock = threading.Lock()
+_login_fails = {}             # client address -> [failures, paused until]
+_basic_ok = {}                # sha256 of an Authorization header -> (valid until, htpasswd fingerprint)
+
+
+def _htpasswd_entry():
+    """(user, hash, fingerprint) of the appliance login, or ("", "", "")."""
+    try:
+        line = open(HTPASSWD_FILE, encoding="utf-8").readline().strip()
+    except OSError:
+        return "", "", ""
+    user, _, hashed = line.partition(":")
+    if not user or not hashed:
+        return "", "", ""
+    return user, hashed, hashlib.sha256(line.encode()).hexdigest()[:16]
+
+
+def _verify_login(username, password):
+    """True when username/password match the htpasswd entry (SHA-512 crypt, as first boot writes it)."""
+    user, hashed, _ = _htpasswd_entry()
+    match = re.match(r"^\$6\$([./0-9A-Za-z]{1,16})\$", hashed)
+    if not match or not isinstance(password, str) or not password or "\n" in password or len(password) > 1024:
+        return False
+    try:
+        out = subprocess.run(["openssl", "passwd", "-6", "-salt", match.group(1), "-stdin"], input=password + "\n",
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return hmac.compare_digest(out, hashed) and hmac.compare_digest(str(username), user)
+
+
+def _login_paused(addr):
+    """Seconds this address still has to wait, or 0."""
+    entry = _login_fails.get(addr)
+    if entry and entry[1] > time.time():
+        return int(entry[1] - time.time()) + 1
+    return 0
+
+
+def _login_failed(addr):
+    """Counts a wrong password; returns (tries left before the pause, pause seconds)."""
+    with _session_lock:
+        entry = _login_fails.setdefault(addr, [0, 0.0])
+        if entry[1] and entry[1] <= time.time():
+            entry[:] = [0, 0.0]
+        entry[0] += 1
+        if entry[0] >= LOGIN_MAX_FAILS:
+            entry[:] = [0, time.time() + LOGIN_PAUSE]
+            return 0, LOGIN_PAUSE
+        return LOGIN_MAX_FAILS - entry[0], 0
+
+
+def _load_sessions():
+    try:
+        data = json.load(open(SESSION_FILE, encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_sessions(sessions):
+    os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
+    tmp = SESSION_FILE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(sessions, fh)
+    os.replace(tmp, SESSION_FILE)
+
+
+def _token_key(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _new_session(user, remember, addr):
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    with _session_lock:
+        sessions = {k: v for k, v in _load_sessions().items() if v.get("exp", 0) > now}
+        sessions[_token_key(token)] = {"user": user, "exp": now + (SESSION_LONG if remember else SESSION_SHORT),
+                                       "fp": _htpasswd_entry()[2], "created": int(now), "addr": addr}
+        _save_sessions(sessions)
+    return token
+
+
+def _end_session(token):
+    if not token:
+        return
+    with _session_lock:
+        sessions = _load_sessions()
+        if sessions.pop(_token_key(token), None) is not None:
+            _save_sessions(sessions)
+
+
+def _session_valid(token):
+    if not token or len(token) > 100:
+        return False
+    entry = _load_sessions().get(_token_key(token))
+    return bool(entry) and entry.get("exp", 0) > time.time() and entry.get("fp") == _htpasswd_entry()[2]
+
+
+def _cookie_token(headers):
+    raw = headers.get("Cookie") or ""
+    try:
+        jar = http.cookies.SimpleCookie(raw)
+    except http.cookies.CookieError:
+        return ""
+    return jar[SESSION_COOKIE].value if SESSION_COOKIE in jar else ""
+
+
+def _basic_valid(headers, addr):
+    """An HTTP basic auth header with the appliance login (scripts); failures count like the sign-in page's."""
+    header = headers.get("Authorization") or ""
+    if not header.lower().startswith("basic "):
+        return False
+    key, fp = hashlib.sha256(header.encode()).hexdigest(), _htpasswd_entry()[2]
+    cached = _basic_ok.get(key)
+    if cached and cached[0] > time.time() and cached[1] == fp:
+        return True
+    if _login_paused(addr):
+        return False
+    try:
+        user, _, password = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8").partition(":")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if _verify_login(user, password):
+        _basic_ok[key] = (time.time() + BASIC_CACHE_SECONDS, fp)
+        return True
+    _login_failed(addr)
+    return False
+
+
+def _session_status(external):
+    sso = _read_env_file(SSO_SETTINGS_FILE).get("SSO_STATE", "off")
+    out = {"ok": True, "local": not external, "google": sso == "on", "github": False}
+    out["login_page"] = os.path.exists(os.path.join(PUBLIC_DIR, "login", "index.html"))
+    if not external:  # the appliance's name and release only for its own network
+        out["hostname"] = socket.gethostname()
+        out["release"] = _read_env_file(RELEASE_FILE).get("APPLIANCE_RELEASE", "")
+    return out
+
+
+def _safe_next(value):
+    """Where to go after signing in: a path on this appliance only (no //host or scheme)."""
+    value = value if isinstance(value, str) else ""
+    if not value.startswith("/") or value.startswith("//") or "\\" in value or len(value) > 500 or value.startswith("/login"):
+        return "/"
+    return value
+
+
 class GoEucHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=PUBLIC_DIR, **kwargs)
@@ -590,7 +761,77 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             send(epilogue().encode("utf-8", "replace"))
         send(f"\n[go-euc] exit code {rc}\n".encode())
 
+    def _client_addr(self):
+        return self.headers.get("X-Real-IP") or "local"
+
+    def _session_check(self):
+        """nginx auth_request: 204 lets the request through, 401 sends the browser to /login."""
+        addr = self._client_addr()
+        ok = _session_valid(_cookie_token(self.headers)) or _basic_valid(self.headers, addr)
+        self.send_response(204 if ok else 401)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _session_login(self, raw_body):
+        addr = self._client_addr()
+        if self.headers.get("X-GOEUC-External") == "1":
+            self._send_json(403, {"ok": False, "message": "From outside the appliance's network, sign in with Google."})
+            return
+        wait = _login_paused(addr)
+        if wait:
+            self._send_json(429, {"ok": False, "paused": wait,
+                                  "message": f"Too many wrong passwords: try again in {wait} seconds."})
+            return
+        try:
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        user, password = str(data.get("username", "")).strip(), data.get("password", "")
+        if not _verify_login(user, password):
+            left, paused = _login_failed(addr)
+            if paused:
+                message = f"That username and password don't match. Sign-in pauses for {paused} seconds."
+            else:
+                message = (f"That username and password don't match. {left} more "
+                           f"{'try' if left == 1 else 'tries'}, then sign-in pauses for a minute.")
+            self._send_json(401, {"ok": False, "left": left, "paused": paused, "message": message})
+            return
+        with _session_lock:
+            _login_fails.pop(addr, None)
+        remember = bool(data.get("remember"))
+        token = _new_session(user, remember, addr)
+        cookie = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Lax"
+        if remember:
+            cookie += f"; Max-Age={SESSION_LONG}"
+        body = json.dumps({"ok": True, "next": _safe_next(data.get("next"))}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _session_logout(self):
+        _end_session(_cookie_token(self.headers))
+        body = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/session/check":
+            self._session_check()
+            return
+        if path == "/api/session/status":
+            self._send_json(200, _session_status(self.headers.get("X-GOEUC-External") == "1"))
+            return
         route = _match_collector_route(self.path)
         if route and route[1] == "status":
             self._send_json(200, _collector_status(route[0]))
@@ -737,6 +978,16 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_error(413, "Chunk too large")
                 return
             self._send_json(*_iso_upload_chunk(urllib.parse.urlsplit(self.path).query, self.rfile.read(content_length)))
+            return
+        if urllib.parse.urlsplit(self.path).path in ("/api/session/login", "/api/session/logout"):
+            if content_length > 8192:
+                self.send_error(413, "Request too large")
+                return
+            raw = self.rfile.read(content_length) if content_length > 0 else b""
+            if self.path == "/api/session/login":
+                self._session_login(raw)
+            else:
+                self._session_logout()
             return
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
 

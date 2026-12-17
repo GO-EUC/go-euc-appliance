@@ -88,7 +88,7 @@ The appliance is built from Ubuntu Noble cloud image and includes:
 
 ## Credentials and access
 
-- `goeucadmin`: appliance console/SSH login (sudo) and the HTTP basic-auth login for the landing page, `/telegraf/` and `/api/` (`/config.txt` is local-subnet only, no login). The web login is stored separately as a hash, so if you later change the OS password, update the web login too (prompts for the new password):
+- `goeucadmin`: appliance console/SSH login (sudo) and the web login: the sign-in page (`/login`) for the landing page and `/api/` (scripts can send it as HTTP basic auth), and HTTP basic auth for `/telegraf/` (`/config.txt` is local-subnet only, no login). The web login is stored separately as a hash, so if you later change the OS password, update the web login too (prompts for the new password):
 
   ```bash
   sudo sh -c 'printf "goeucadmin:%s\n" "$(openssl passwd -6)" > /opt/influx-grafana/nginx/auth/htpasswd'
@@ -164,7 +164,7 @@ Every section, and every Setup step, folds away by clicking its heading (keyboar
 
 ## Telegraf download over appliance web UI (HTTPS)
 
-Dockerized nginx serves `/opt/influx-grafana/public/` behind HTTP basic auth (the `goeucadmin` login), including:
+Dockerized nginx serves `/opt/influx-grafana/public/` behind the `goeucadmin` login (HTTP basic auth for `/telegraf/`), including:
 
 - `/telegraf/telegraf-*_windows_amd64.zip` (latest Telegraf Windows x64 package)
 - `/telegraf/telegraf_windows_amd64_latest.zip` (stable filename pointer to latest package)
