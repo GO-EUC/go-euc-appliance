@@ -94,24 +94,24 @@
     footer { flex: none; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 56px;
              background: var(--bg-deep); font-size: 12px; color: var(--faint); font-family: "JetBrains Mono", ui-monospace, monospace; }
     .side-logo { display: none; }
-    /* Narrower than the two halves side by side: the sign-in card first, the introduction below it. */
+    /* Narrower than the two halves side by side (tablets, phones): the sign-in card on its own, over the chart as a
+       darkened background; the introduction's text is left out. */
     @media (max-width: 999px) {
-      .main { flex-direction: column; flex-wrap: nowrap; }
-      .side { order: -1; flex: none; flex-direction: column; gap: 24px; padding: 32px 24px 40px; border-left: none;
-              border-bottom: 1px solid rgba(255,255,255,.06); }
+      .main { position: relative; flex-wrap: nowrap; }
+      .intro { position: absolute; inset: 0; z-index: 0; padding: 0; }
+      .intro > :not(svg) { display: none; }
+      .intro svg.chart { height: 60%; }
+      .intro::after { content: ""; position: absolute; inset: 0; background: rgba(9,8,15,.55); }
+      .side { position: relative; z-index: 1; flex: 1 1 100%; width: 100%; flex-direction: column; gap: 24px; padding: 40px 24px;
+              background: transparent; border-left: none; }
       .side-logo { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 400px; }
       .side-logo img { height: 28px; width: auto; display: block; }
-      .intro { flex: 1 0 auto; padding: 32px 24px; }
-      .intro .logo { display: none; }
-      .hero { padding: 0 0 120px; }
-      .hero h1 { font-size: 40px; letter-spacing: -1px; }
-      .hero p { font-size: 16px; }
+      form.card { box-shadow: 0 10px 30px 0 rgba(0,0,0,.6); }
       footer { padding: 14px 24px; }
     }
     @media (max-width: 480px) {
-      .side { padding: 24px 12px 32px; }
+      .side { padding: 28px 12px; }
       form.card { padding: 28px 20px 22px; }
-      .hero h1 { font-size: 32px; }
     }
   </style>
 </head>
