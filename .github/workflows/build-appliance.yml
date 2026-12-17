@@ -1,7 +1,8 @@
 name: Build Virtual Appliance
 
 # Pushes to dev and main build the appliance and upload the images (main also publishes the
-# dashboard bundle). GitHub Releases are only created when you ask for one: run this workflow
+# dashboard bundle). Run by hand on any other branch, it builds a test image and keeps it as a
+# download on the run itself (7 days), without touching the shared storage. GitHub Releases are only created when you ask for one: run this workflow
 # by hand on main (Actions > Build Virtual Appliance > Run workflow) with "Create release"
 # ticked. See docs/development.md, "Releasing".
 
@@ -126,6 +127,29 @@ jobs:
           echo "vhd_name=$(basename "${VHD_FILE}")" >> "${GITHUB_OUTPUT}"
           echo "vhd_checksum_name=$(basename "${VHD_CHECKSUM_FILE}")" >> "${GITHUB_OUTPUT}"
           echo "vhd_sha256=$(cut -d' ' -f1 "${VHD_CHECKSUM_FILE}")" >> "${GITHUB_OUTPUT}"
+
+      # A test build of a feature branch (run by hand): the images stay on this run, private to the repository.
+      - name: Keep the OVA on this run (test build)
+        if: github.ref_name != 'dev' && github.ref_name != 'main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-build-${{ github.run_number }}-ova
+          path: |
+            ${{ steps.files.outputs.ova_file }}
+            ${{ steps.files.outputs.ova_checksum_file }}
+          retention-days: 7
+          compression-level: 0
+
+      - name: Keep the VHD on this run (test build)
+        if: github.ref_name != 'dev' && github.ref_name != 'main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-build-${{ github.run_number }}-vhd
+          path: |
+            ${{ steps.files.outputs.vhd_file }}
+            ${{ steps.files.outputs.vhd_checksum_file }}
+          retention-days: 7
+          compression-level: 0
 
       - name: Azure Login (OIDC)
         if: github.ref_name == 'dev' || github.ref_name == 'main'
