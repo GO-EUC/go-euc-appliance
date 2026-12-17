@@ -147,7 +147,9 @@ def claim():
         data = {}
     if not isinstance(data, dict) or not data.get("note") or not data.get("secret"):
         out(False, message="Nothing to claim.")
-    code, res = relay("/tunnel", {"note": data["note"], "secret": data["secret"]})
+    # The tunnel this appliance runs now: the relay only moves a connected tunnel for whoever holds its token.
+    current_token = read_env(TOKEN_FILE).get("TUNNEL_TOKEN", "")
+    code, res = relay("/tunnel", {"note": data["note"], "secret": data["secret"], "current": current_token})
     host, token = str(res.get("hostname", "")), str(res.get("token", ""))
     if code != 200 or not res.get("ok"):
         out(False, message=res.get("message") or f"The relay answered {code}.")

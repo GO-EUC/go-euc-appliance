@@ -327,9 +327,11 @@ sequenceDiagram
     A->>R: redirect with the claim
     R->>G: sign in (go-euc.com accounts only)
     G-->>R: name and address
-    R-->>A: signed note (member, claim), via the browser
-    A->>R: note + secret (server to server)
-    R->>R: check signature and SHA-256(secret) = claim
+    R-->>M: confirm: name, appliance address, moves your tunnel?
+    M->>R: Set up (a connected tunnel only moves with its token)
+    R-->>A: signed note (member, claim, confirmed name), via the browser
+    A->>R: note + secret + current token (server to server)
+    R->>R: check signature, SHA-256(secret) = claim, tunnel not live elsewhere
     R->>C: create tunnel, route to nginx :8443
     R->>C: DNS name.go-euc.com, remove the member's old tunnel
     R-->>A: host name + connector token
@@ -346,7 +348,7 @@ sequenceDiagram
 | `/telegraf/` | a signed-in browser, or the appliance password (Windows machines) |
 | `/config.txt` | never |
 
-The tunnel's address becomes the appliance's [public host name](#public-host-name), so the Telegraf configs and Grafana's links use it. Each member has one tunnel: setting it up on another appliance moves the name there. Needs outbound port **7844** (TCP and UDP) to Cloudflare and **443** to `auth.go-euc.com`.
+The tunnel's address becomes the appliance's [public host name](#public-host-name), so the Telegraf configs and Grafana's links use it. Each member has one tunnel: setting it up on another appliance moves the name there, after a confirmation on GO-EUC's relay page; a tunnel that's connected only moves after *Remove* on the appliance running it. Needs outbound port **7844** (TCP and UDP) to Cloudflare and **443** to `auth.go-euc.com`.
 
 ## TLS certificates
 

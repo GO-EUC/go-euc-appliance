@@ -17,16 +17,18 @@ The relay stores nothing and has no logging of its own. A note is useless on any
 The relay also hands out **GO-EUC tunnels**: a Cloudflare Tunnel in GO-EUC's Cloudflare account that makes a member's appliance reachable at `https://<first name>.go-euc.com` (appliance side: `go-euc-tunnel.py`, *Setup → Access → GO-EUC tunnel*).
 
 1. The appliance's card asks for a one-time code (`POST /api/tunnel/start`) and also makes a **secret**, which it keeps. The browser goes to `/start?return=<origin>&nonce=<code>&purpose=tunnel&claim=<SHA-256 of the secret>`; the relay asks Google for `openid email profile`.
-2. On `/callback` the relay requires a go-euc.com Workspace account (`hd`) and sends the browser to `<origin>/api/tunnel/callback?note=<note>`. The note adds `purpose: "tunnel"`, the first and last name, and the claim.
-3. The appliance checks the note as for a sign-in (signature, its own origin, this browser's code), then sends the note **and the secret** straight to `POST /tunnel` (server to server, never through the browser).
-4. The relay checks its own signature, that the secret matches the claim and that the note is under two minutes old. Then it:
+2. On `/callback` the relay requires a go-euc.com Workspace account (`hd`) and shows a **confirmation page**: the name the member gets, the appliance's address, and whether it moves their tunnel. An address that isn't private or on a lab network (10.x, 172.16–31.x, 192.168.x, 100.64/10, `.local`, `.lan`, a single-label name or a `*.go-euc.com` name) gets a warning: anyone can make a `/start` link that returns to their own server. A tunnel that is **connected** right now can't be moved from another appliance; the page says to *Remove* it there first. The page can't be framed.
+3. *Set up* posts a signed, five-minute confirmation to `POST /tunnel/confirm`, and only then does the relay send the browser to `<origin>/api/tunnel/callback?note=<note>`. The note adds `purpose: "tunnel"`, the first and last name, the claim, and what was confirmed (`host`, `moves`).
+4. The appliance checks the note as for a sign-in (signature, its own origin, this browser's code), then sends the note **and the secret** straight to `POST /tunnel` (server to server, never through the browser).
+5. The relay checks its own signature, that the secret matches the claim, that the note is under two minutes old and was confirmed. Then it:
    - looks for the member's tunnel: a CNAME in the zone whose comment is `goeuc-tunnel <email>`. A member who has one keeps its name;
+   - refuses (409) when the name or the move isn't what the member confirmed, and when that tunnel is connected (Cloudflare's tunnel status) unless the request carries its current connector token (`current`, sent by the appliance running it, for *Set up again*);
    - otherwise picks the first free name: first name, first name and last initial, first name and last name, first name and a number (accents removed, reserved names skipped);
    - creates a tunnel (`config_src: cloudflare`) whose only route sends that name to `https://goeuc-nginx:8443` (nginx's tunnel-only port on the appliance's Docker network), creates or updates the proxied CNAME to `<tunnel id>.cfargotunnel.com`, and deletes the member's previous tunnel;
    - returns `{hostname, token}`: the connector token for `cloudflared`.
 
 Who gets in through a tunnel is the appliance's business: its own sign-in page, with *Continue with Google* for GO-EUC members (no Cloudflare Access in front).
-5. `POST /tunnel/remove {token}` deletes the tunnel and its CNAME, for whoever holds the tunnel's current connector token (the appliance running it).
+6. `POST /tunnel/remove {token}` deletes the tunnel and its CNAME, for whoever holds the tunnel's current connector token (the appliance running it).
 
 No database: the DNS record's comment says whose a name is. The relay only touches records with a `goeuc-tunnel ` comment.
 

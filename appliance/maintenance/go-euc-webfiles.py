@@ -411,6 +411,7 @@ def _sso(command, payload=b""):
 TUNNEL_CMD = "/usr/local/bin/go-euc-tunnel.py"
 TUNNEL_COOKIE = "goeuc_tunnel"
 TUNNEL_SETTINGS = "/etc/go-euc/tunnel.env"         # go-euc-tunnel.py: TUNNEL_HOSTNAME, TUNNEL_EMAIL (who set it up)
+TUNNEL_TOKEN_FILE = "/etc/go-euc/tunnel-token.env"  # go-euc-tunnel.py: TUNNEL_TOKEN (connector token, base64 JSON)
 # Who may open the appliance through the tunnel (Continue with Google): TUNNEL_ACCESS = owner (only who set it up, the
 # default), list (the owner and TUNNEL_ALLOW, comma-separated go-euc.com addresses) or members (every GO-EUC member).
 # Its own file, so setting the tunnel up again keeps it. The local network is not affected.
@@ -440,6 +441,17 @@ def _tunnel_access():
     allow = [a for a in (x.strip().lower() for x in s.get("TUNNEL_ALLOW", "").split(",")) if a]
     owner = _read_env_file(TUNNEL_SETTINGS).get("TUNNEL_EMAIL", "").strip().lower()
     return {"mode": mode if mode in TUNNEL_ACCESS_MODES else "owner", "allow": allow, "owner": owner}
+
+
+def _tunnel_current_id():
+    """The id of the tunnel this appliance runs (inside its connector token), or "". Not secret: the relay's
+    confirmation page uses it to say "set up again on the same appliance"; moving a tunnel needs the token itself."""
+    token = _read_env_file(TUNNEL_TOKEN_FILE).get("TUNNEL_TOKEN", "")
+    try:
+        tid = str(json.loads(base64.b64decode(token, validate=True)).get("t", ""))
+    except (ValueError, AttributeError, TypeError):
+        return ""
+    return tid if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", tid) else ""
 
 
 def _tunnel_allows(email):
@@ -1227,7 +1239,10 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(429, {"ok": False, "message": "Too many tunnel setups in progress: try again in a few minutes."})
                 return
             _tunnel_pending[nonce] = {"origin": origin, "secret": secret, "exp": now + GOOGLE_PENDING_SECONDS}
-        query = urllib.parse.urlencode({"return": origin, "nonce": nonce, "purpose": "tunnel", "claim": claim})
+        params = {"return": origin, "nonce": nonce, "purpose": "tunnel", "claim": claim}
+        if _tunnel_current_id():
+            params["have"] = _tunnel_current_id()
+        query = urllib.parse.urlencode(params)
         body = json.dumps({"ok": True, "url": f"{GOOGLE_RELAY}/start?{query}"}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
