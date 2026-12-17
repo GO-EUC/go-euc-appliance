@@ -69,7 +69,7 @@ flowchart LR
 | 22 | host | SSH (`goeucadmin`, break-glass; password login once first boot has set the password) | admins |
 | 80 (alternative: 8080) | nginx | Redirects to HTTPS; Let's Encrypt HTTP validation (`/.well-known/acme-challenge/`) | browsers; Let's Encrypt (from the internet) |
 | 443 (alternative: 4443) | nginx | Landing page, Grafana, Portainer, GO-EUC Web, InfluxDB API (`/influx` and `/api/v2`), API backend | browsers; Telegraf clients; Proxmox Metric Server; test tooling |
-| 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | admins; tools that want InfluxDB at the root of a host:port |
+| 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | tools that want InfluxDB at the root of a host:port (the UI is also at `/influx/` on 443) |
 | 9443 | Portainer | Portainer direct (HTTPS) | admins (optional) |
 | 8090 | host (`go-euc-iso-server`) | Windows installation ISOs, plain HTTP, read-only, private addresses only | Prism Central (Nutanix CE image builds) |
 | 3000 | `127.0.0.1` only | Grafana (local health checks) | the appliance itself |
@@ -117,7 +117,7 @@ flowchart LR
 | `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
 | `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 
-The InfluxDB **web UI** only works at the root of a host:port, so it's on `https://<appliance>:8086/`. The `/influx` path carries the API only.
+The InfluxDB **web UI** runs under `/influx/`: InfluxDB has no base-path option, so nginx rewrites the UI's page and script loader (`sub_filter`) to load from `/influx/`; the UI's own API calls go to `/api/v2/` and its health check to `/health`. Through a reverse proxy or the GO-EUC tunnel it works the same way. `https://<appliance>:8086/` still serves InfluxDB at the root of a host:port, for tools that need that.
 
 ## Data flow
 

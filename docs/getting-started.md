@@ -122,7 +122,7 @@ To deploy many appliances, or skip the console entirely, see [Unattended deploym
    | Service | Address | Username |
    |---|---|---|
    | Grafana | `https://<ip>/grafana/` | `admin` |
-   | InfluxDB | `https://<ip>:8086/` | `influxadmin` |
+   | InfluxDB | `https://<ip>/influx/` | `influxadmin` |
    | Portainer | `https://<ip>/portainer/` | `admin` |
 
 ## 7. Next steps

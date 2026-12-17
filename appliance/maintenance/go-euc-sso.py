@@ -68,6 +68,31 @@ TUNNEL_TOKEN = "/etc/go-euc/tunnel-token.env"
 TUNNEL_PORT = 8443
 # /config.txt holds appliance credentials: never through the tunnel (added to default.conf by patch_nginx).
 CONFIG_TXT_TUNNEL = "    if ($goeuc_tunnel) { return 403; }\n"
+# InfluxDB marks its scripts public for hours: a cache (Cloudflare in front of the GO-EUC tunnel, the browser) would keep a
+# copy from before the rewrite, which loads the UI from / and leaves the page blank.
+INFLUX_NO_CACHE = ("    # Not kept by Cloudflare or the browser: a copy from before the rewrite leaves the page blank.\n"
+                   "    proxy_hide_header Cache-Control;\n"
+                   "    add_header Cache-Control \"private, no-cache\" always;\n")
+INFLUX_SW = "    add_header Service-Worker-Allowed \"/api/v2/\";\n"
+# InfluxDB's web interface under /influx/ (it expects the root of a host): its page and script loader are told the path;
+# its own API calls go to /api/v2/ and /health, which nginx sends to InfluxDB as well. Added after the /influx/ proxy_pass.
+INFLUX_UI = (
+    "    # InfluxDB's web interface under /influx/ (go-euc-sso.py): its page and script loader are told the path.\n"
+    "    proxy_set_header Accept-Encoding \"\";\n"
+    "    sub_filter_types text/javascript application/javascript;\n"
+    "    sub_filter_once off;\n"
+    "    sub_filter '<base href=\"/\">' '<base href=\"/influx/\">';\n"
+    "    sub_filter '<base href=\"\">' '';\n"
+    "    sub_filter 'data-basepath=\"\"' 'data-basepath=\"/influx\"';\n"
+    "    sub_filter 'src=\"/' 'src=\"/influx/';\n"
+    "    sub_filter 'href=\"/favicon' 'href=\"/influx/favicon';\n"
+    "    sub_filter 'o.p=\"/\"' 'o.p=\"/influx/\"';\n"
+    "    # Its query service worker (a script under /influx/) works on /api/v2/query.\n"
+    "    add_header Service-Worker-Allowed \"/api/v2/\";\n" + INFLUX_NO_CACHE)
+INFLUX_UI_ANCHOR = "    proxy_pass http://influxdb:8086/;\n"
+# /telegraf/: a signed-in browser (session) gets in too; Windows machines keep the username and password.
+TELEGRAF_SESSION = "    satisfy any;\n    auth_request /goeuc-telegraf-session;\n"
+TELEGRAF_ANCHOR = "  location ^~ /telegraf/ {\n"
 REALM = "GO-EUC Appliance"
 # The includes nginx's default.conf needs (first boot writes them; apply adds them to an older appliance's config)
 HTTP_INCLUDE = "include /etc/nginx/auth/sso-http.conf;"
@@ -207,9 +232,13 @@ def render():
                       '    proxy_set_header Content-Length "";\n    proxy_set_header X-Real-IP $remote_addr;\n'
                       "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
                       "    proxy_set_header X-Original-URI $request_uri;\n}")
+        # /telegraf/ (satisfy any): a session opens it in a browser; the password stays for Windows machines.
+        server.append("location = /goeuc-telegraf-session {\n    internal;\n    rewrite ^ /goeuc-session last;\n}")
         server.append("location @goeuc_signin {\n    if ($goeuc_api) { return 401; }\n    return 302 /login?next=$uri;\n}")
         server.append("location = /login {\n    root /usr/share/nginx/html;\n"
                       "    try_files /login/index.html =404;\n" + '    add_header Cache-Control "no-store" always;\n}')
+        # InfluxDB's web interface (under /influx/) checks InfluxDB's /health at the root.
+        server.append("location = /health {\n    proxy_pass http://influxdb:8086/health;\n}")
         server.append("location = /assets/goeuc-logo-white.png {\n    root /usr/share/nginx/html;\n}")
         server.append("location = /assets/favicon.ico {\n    root /usr/share/nginx/html;\n}")
         server.append("location = /api/session/status {\n" f"    proxy_pass {api}/status;\n" + session_api + "}")
@@ -220,6 +249,8 @@ def render():
     else:
         challenge = f'add_header WWW-Authenticate \'Basic realm="{REALM}"\' always; return 401;'
         server.append("location = /goeuc-gate {\n    internal;\n    return 204;\n}")
+        # No sign-in page, no sessions: /telegraf/ keeps the password only.
+        server.append("location = /goeuc-telegraf-session {\n    internal;\n    return 401;\n}")
         server.append(f"location @goeuc_signin {{\n    {challenge}\n}}")
     server_conf = "\n".join(server) + "\n"
     write_file(HTTP_CONF, http_conf, 0o644)
@@ -234,7 +265,7 @@ def patch_nginx():
     except OSError:
         return None
     if SERVER_INCLUDE in text:
-        new = patch_config_txt(patch_grafana_location(text))
+        new = patch_telegraf_session(patch_influx_ui(patch_config_txt(patch_grafana_location(text))))
         if new == text:
             return None
         with open(NGINX_CONF, "r+", encoding="utf-8") as fh:
@@ -258,7 +289,7 @@ def patch_nginx():
     new = re.sub(r'(location [^{\n]*\{\n(\s+)auth_basic "' + REALM + r'";\n\s+auth_basic_user_file [^\n]*;)', login, new)
     for loc in ("location /grafana/ {", "location /portainer/ {", "location /goeucweb/ {"):
         new = new.replace(f"  {loc}\n", f"  {loc}\n    {GATE.format(i='    ')}\n", 1)
-    new = patch_config_txt(patch_grafana_location(new))
+    new = patch_telegraf_session(patch_influx_ui(patch_config_txt(patch_grafana_location(new))))
     if new == text:
         return None
     with open(NGINX_CONF, "r+", encoding="utf-8") as fh:
@@ -266,6 +297,24 @@ def patch_nginx():
         fh.write(new)
         fh.truncate()
     return text
+
+
+def patch_influx_ui(text):
+    """InfluxDB's web interface under /influx/ (once)."""
+    if "data-basepath" in text:  # an earlier version of the rules: add what it lacks
+        if INFLUX_NO_CACHE not in text and INFLUX_SW in text:
+            return text.replace(INFLUX_SW, INFLUX_SW + INFLUX_NO_CACHE, 1)
+        return text
+    if INFLUX_UI_ANCHOR not in text:
+        return text
+    return text.replace(INFLUX_UI_ANCHOR, INFLUX_UI_ANCHOR + INFLUX_UI, 1)
+
+
+def patch_telegraf_session(text):
+    """/telegraf/ takes a session as well as the password (once)."""
+    if TELEGRAF_ANCHOR + TELEGRAF_SESSION in text or TELEGRAF_ANCHOR not in text:
+        return text
+    return text.replace(TELEGRAF_ANCHOR, TELEGRAF_ANCHOR + TELEGRAF_SESSION, 1)
 
 
 def patch_config_txt(text):

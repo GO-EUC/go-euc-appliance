@@ -379,7 +379,7 @@ GO-EUC Web
   URL:      ${https_base}/goeucweb/
 
 InfluxDB
-  URL:      https://${host_ip}:8086/  (API also at ${https_base}/influx)
+  URL:      ${https_base}/influx/  (also https://${host_ip}:8086/; API at ${https_base}/influx)
   Username: ${saved_influx_user}
   Password: ${saved_influx_password}
   Org:      ${saved_influx_org}
@@ -1006,8 +1006,8 @@ EOF
   cat > "${NGINX_CONF_DIR}/default.conf" <<'EOF'
 # The HTTP -> HTTPS redirect below includes the HTTPS port when it is not 443; it is rewritten
 # by go-euc-set-ports (landing page: Setup > 2 Web ports).
-# InfluxDB UI and API on InfluxDB's usual port, over TLS. Its web UI only works at the root
-# of a host:port (it loads /<hash>.js and calls /api/v2), so it cannot live under /influx/.
+# InfluxDB UI and API on InfluxDB's usual port, over TLS (for tools that want InfluxDB at the
+# root of a host:port). The web UI also runs under /influx/ on the web server, below.
 include /etc/nginx/auth/sso-http.conf;
 
 server {
@@ -1086,9 +1086,10 @@ server {
     proxy_set_header Connection "upgrade";
   }
 
-  # InfluxDB API under /influx (Telegraf clients, Proxmox Metric Server "API Path Prefix").
+  # InfluxDB API and web UI under /influx (Telegraf clients, Proxmox Metric Server "API Path Prefix").
   # InfluxDB has no base-path option, so the prefix is stripped here (trailing slash on
-  # proxy_pass). The web UI is on https://<appliance>:8086/ instead.
+  # proxy_pass), and the UI's page and script loader are rewritten to load from /influx/; its
+  # API calls go to /api/v2/ below, and its /health check to /health (sso-server.conf).
   # InfluxDB API at the root of 443 as well (/api/v2/...), for clients that need InfluxDB at a
   # plain https://host address (e.g. benchmarkle, OBUX). More specific than /api/ below, which is
   # the appliance's own API. Token-protected, like /influx/.
@@ -1105,6 +1106,21 @@ server {
     # Telegraf batches and Proxmox Metric Server pushes (default max body 25 MB) exceed nginx's 1 MB default.
     client_max_body_size 32m;
     proxy_pass http://influxdb:8086/;
+    # InfluxDB's web interface under /influx/ (go-euc-sso.py): its page and script loader are told the path.
+    proxy_set_header Accept-Encoding "";
+    sub_filter_types text/javascript application/javascript;
+    sub_filter_once off;
+    sub_filter '<base href="/">' '<base href="/influx/">';
+    sub_filter '<base href="">' '';
+    sub_filter 'data-basepath=""' 'data-basepath="/influx"';
+    sub_filter 'src="/' 'src="/influx/';
+    sub_filter 'href="/favicon' 'href="/influx/favicon';
+    sub_filter 'o.p="/"' 'o.p="/influx/"';
+    # Its query service worker (a script under /influx/) works on /api/v2/query.
+    add_header Service-Worker-Allowed "/api/v2/";
+    # Not kept by Cloudflare or the browser: a copy from before the rewrite leaves the page blank.
+    proxy_hide_header Cache-Control;
+    add_header Cache-Control "private, no-cache" always;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1172,9 +1188,11 @@ server {
     proxy_set_header X-Forwarded-Proto https;
   }
 
-  # Telegraf downloads: same login as the landing page, with a file listing (the folder has no
-  # index.html, so without autoindex /telegraf/ itself would return 403).
+  # Telegraf downloads: a signed-in browser (session), or the appliance username and password (Windows machines),
+  # with a file listing (the folder has no index.html, so without autoindex /telegraf/ itself would return 403).
   location ^~ /telegraf/ {
+    satisfy any;
+    auth_request /goeuc-telegraf-session;
     auth_basic "GO-EUC Appliance";
     auth_basic_user_file /etc/nginx/auth/htpasswd;
     root /usr/share/nginx/html;
@@ -1524,7 +1542,7 @@ EOF
         </a>
         <a class="card tile" id="influxTile" href="/influx/">
           <h3>InfluxDB</h3>
-          <p>Time-series database (Performance, Tests and Proxmox buckets), on port 8086.</p>
+          <p>Time-series database (Performance, Tests and Proxmox buckets), with its own login.</p>
           <span class="go">Open &rarr;</span>
         </a>
         <a class="card tile" href="/portainer/">
@@ -2244,8 +2262,6 @@ EOF
         location.href = '/login';
       });
     })();
-    // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
-    document.getElementById('influxTile').href = `https://${location.hostname}:8086/`;
     // Activity panel: one entry per action, newest first, with a timer, progress and output.
     const activity = document.getElementById('activity');
     const activityLog = document.getElementById('activityLog');

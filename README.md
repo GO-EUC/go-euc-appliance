@@ -131,7 +131,7 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 
 - Appliance landing page: `https://<appliance-ip>/`
 - Portainer: `https://<appliance-ip>/portainer/`
-- InfluxDB UI and API: `https://<appliance-ip>:8086/`, served over TLS by nginx. InfluxDB's web UI can't run under a sub-path.
+- InfluxDB UI and API: `https://<appliance-ip>/influx/` (the web UI with its own InfluxDB login), and `https://<appliance-ip>:8086/` for tools that want InfluxDB at the root of a host:port.
 - InfluxDB API for clients: `https://<appliance-ip>/influx`. nginx strips the `/influx` prefix; this is the URL in the Telegraf downloads and the Proxmox Metric Server "API Path Prefix".
 - Grafana: `https://<appliance-ip>/grafana/`
 - GO-EUC Web: `https://<appliance-ip>/goeucweb/`
