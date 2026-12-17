@@ -112,6 +112,13 @@ network:
       optional: true
 EOF" \
   --run-command "chmod 600 /etc/netplan/01-go-euc-dhcp.yaml" \
+  --run-command "cat >/etc/cloud/cloud.cfg.d/99-go-euc-network.cfg <<'EOF'
+# GO-EUC appliance: the network is the appliance's own (DHCP from /etc/netplan/01-go-euc-dhcp.yaml, or the static
+# address in /etc/go-euc/config.env). Without this, cloud-init writes 50-cloud-init.yaml where it finds a datasource
+# (Nutanix, Proxmox, OVF properties), which netplan prefers, and asks DHCP again with a different client id.
+network:
+  config: disabled
+EOF" \
   --copy-in "${ROOT_DIR}/scripts/step1_install_base.sh:/opt/go-euc-installer/scripts" \
   --copy-in "${ROOT_DIR}/Dashboards.zip:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/Telegraf:/opt/go-euc-installer" \

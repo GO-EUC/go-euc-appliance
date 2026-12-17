@@ -520,6 +520,13 @@ bootstrap_dhcp_network() {
     echo "[firstboot] Bootstrap DHCP not needed; IP already present (${current_ip})."
     return 0
   fi
+  # The appliance's own DHCP file already asks on every wired interface (with the MAC as client id). A second
+  # definition for the same interface would win in networkd with another client id, and the next boot removes it
+  # again: two different DHCP identities, so possibly two addresses.
+  if [[ -f "${DHCP_NETPLAN_FILE}" ]]; then
+    echo "[firstboot] No address from DHCP yet; ${DHCP_NETPLAN_FILE} keeps asking."
+    return 0
+  fi
 
   if [[ -z "${iface}" ]]; then
     echo "[firstboot] No network interface detected for bootstrap DHCP."
@@ -605,11 +612,20 @@ apply_network_config() {
     [[ -n "${static_ip}" ]] && mode="static" || mode="dhcp"
   fi
   if [[ "${mode}" == "dhcp" ]]; then
-    echo "[firstboot] Network: DHCP."
-    [[ -f "${DHCP_NETPLAN_FILE}" ]] || write_dhcp_netplan
-    rm -f "${STATIC_NETPLAN_FILE}" "${BOOTSTRAP_NETPLAN_FILE}" || true
-    netplan generate || true
-    netplan apply || true
+    # Only touch netplan when something changes: every "netplan apply" drops the DHCP lease and asks again, and a
+    # DHCP server may then hand out another address.
+    local changed=""
+    [[ -f "${DHCP_NETPLAN_FILE}" ]] || { write_dhcp_netplan; changed=1; }
+    for f in "${STATIC_NETPLAN_FILE}" "${BOOTSTRAP_NETPLAN_FILE}"; do
+      [[ -f "${f}" ]] && { rm -f "${f}"; changed=1; }
+    done
+    if [[ -n "${changed}" ]]; then
+      echo "[firstboot] Network: DHCP (configuration updated)."
+      netplan generate || true
+      netplan apply || true
+    else
+      echo "[firstboot] Network: DHCP (unchanged; keeping the current lease)."
+    fi
     wait_for_address 60 || echo "[firstboot] WARN: no address from DHCP yet."
     return 0
   fi
