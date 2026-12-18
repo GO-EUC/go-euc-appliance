@@ -375,6 +375,11 @@ def _set_local_subnets(raw_body):
 
 RELEASE_CMD = "/usr/local/bin/go-euc-release.py"
 SCHEDULE_CMD = "/usr/local/bin/go-euc-update-schedule.py"
+SECURITY_SCAN_CMD = "/usr/local/bin/go-euc-security-scan.py"
+CONTAINERS_CMD = "/usr/local/bin/go-euc-containers.py"
+BACKUP_CMD = "/usr/local/bin/go-euc-backup.py"
+BACKUP_UPLOAD_DIR = "/var/backups/go-euc/uploads"  # go-euc-backup.py upload-start: upload.json and upload.part
+BACKUP_CHUNK_MAX = 20 * 1024 * 1024  # nginx allows 20 MB on /api/backups/upload; the page sends 16 MB chunks
 
 
 def _json_cmd(cmd, payload=b"", timeout=120):
@@ -543,6 +548,31 @@ def _iso_upload_chunk(query, body):
         job = {}
     part = os.path.join(ISO_WORK_DIR, f"{slot}.part")
     if job.get("kind") != "upload" or not os.path.exists(part):
+        return 409, {"ok": False, "message": "This upload was cancelled or finished: start it again."}
+    with open(part, "ab") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        current = os.fstat(fh.fileno()).st_size
+        if offset != current:
+            return 409, {"ok": False, "offset": current, "message": f"Expected the chunk at {current}."}
+        if offset + len(body) > int(job.get("size", 0)):
+            return 400, {"ok": False, "message": "More data than the file size given at the start."}
+        fh.write(body)
+        return 200, {"ok": True, "offset": offset + len(body)}
+
+
+def _backup_upload_chunk(query, body):
+    """One chunk of a backup upload (Maintenance > Backups), like an ISO upload: it must start where the file ends."""
+    try:
+        offset = int((urllib.parse.parse_qs(query).get("offset") or [""])[0])
+    except ValueError:
+        return 400, {"ok": False, "message": "Missing offset."}
+    try:
+        with open(os.path.join(BACKUP_UPLOAD_DIR, "upload.json"), encoding="utf-8") as fh:
+            job = json.load(fh)
+    except (OSError, ValueError):
+        job = {}
+    part = os.path.join(BACKUP_UPLOAD_DIR, "upload.part")
+    if not job or not os.path.exists(part):
         return 409, {"ok": False, "message": "This upload was cancelled or finished: start it again."}
     with open(part, "ab") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -1303,6 +1333,43 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _backup_download(self):
+        """A backup as a file download (Maintenance > Backups). A folder (a restore point) is sent as a tar made on the
+        fly. Every download is logged with who asked for it: a backup holds the appliance's data and secrets."""
+        item = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("id") or [""])[0]
+        status, info = _json_cmd([BACKUP_CMD, "path", item])
+        if status != 200:
+            self._send_json(status, info)
+            return
+        entry = _session_entry(_cookie_token(self.headers)) or {}
+        subprocess.run(["logger", "-t", "go-euc-backup",
+                        f"download of {item} by {entry.get('user', 'basic auth')} from {self._client_addr()}"])
+        name = re.sub(r'[^A-Za-z0-9._-]', '_', info["name"])
+        self.send_response(200)
+        self.send_header("Content-Type", "application/gzip" if name.endswith(".gz") else "application/x-tar")
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        if not info["dir"]:
+            self.send_header("Content-Length", str(os.path.getsize(info["path"])))
+        self.end_headers()
+        try:
+            if info["dir"]:
+                proc = subprocess.Popen(["tar", "-C", os.path.dirname(info["path"]), "-cf", "-", os.path.basename(info["path"])],
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                try:
+                    for chunk in iter(lambda: proc.stdout.read(1024 * 1024), b""):
+                        self.wfile.write(chunk)
+                finally:
+                    proc.kill()
+                    proc.wait()
+            else:
+                with open(info["path"], "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/session/check":
@@ -1343,6 +1410,18 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         if urllib.parse.urlsplit(self.path).path == "/api/update-schedule":
             self._send_json(*_json_cmd([SCHEDULE_CMD, "status"]))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/security-scan":
+            self._send_json(*_json_cmd([SECURITY_SCAN_CMD, "status"]))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/containers":
+            self._send_json(*_json_cmd([CONTAINERS_CMD, "status"]))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/backups":
+            self._send_json(*_json_cmd([BACKUP_CMD, "list"]))
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/backups/download":
+            self._backup_download()
             return
         if urllib.parse.urlsplit(self.path).path == "/api/local-subnets":
             self._send_json(200, _local_subnets_status())
@@ -1501,6 +1580,12 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 return
             self._send_json(*_iso_upload_chunk(urllib.parse.urlsplit(self.path).query, self.rfile.read(content_length)))
             return
+        if urllib.parse.urlsplit(self.path).path == "/api/backups/upload":
+            if content_length <= 0 or content_length > BACKUP_CHUNK_MAX:
+                self.send_error(413, "Chunk too large")
+                return
+            self._send_json(*_backup_upload_chunk(urllib.parse.urlsplit(self.path).query, self.rfile.read(content_length)))
+            return
         if urllib.parse.urlsplit(self.path).path in ("/api/session/login", "/api/session/logout", "/api/session/google/start"):
             if content_length > 8192:
                 self.send_error(413, "Request too large")
@@ -1526,6 +1611,41 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         if self.path == "/api/update-schedule":
             self._send_json(*_json_cmd([SCHEDULE_CMD, "set"], raw_body))
+            return
+        if self.path == "/api/security-scan/start":
+            self._send_json(*_json_cmd([SECURITY_SCAN_CMD, "start"]))
+            return
+        if self.path == "/api/security-scan":
+            self._send_json(*_json_cmd([SECURITY_SCAN_CMD, "set"], raw_body))
+            return
+        if self.path == "/api/containers/check":
+            self._send_json(*_json_cmd([CONTAINERS_CMD, "check"], timeout=180))
+            return
+        if self.path == "/api/containers/update":
+            self._send_json(*_json_cmd([CONTAINERS_CMD, "start"]))
+            return
+        if self.path in ("/api/backups/create", "/api/backups/restore", "/api/backups/delete"):
+            try:
+                req = json.loads(raw_body.decode("utf-8") or "{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            item = str(req.get("id", ""))
+            if self.path == "/api/backups/create":
+                args = ["start", "export" if req.get("kind") == "export" else "create"]
+            elif self.path == "/api/backups/restore":
+                args = (["start", "restore", item] + (["--with-grafana"] if req.get("with_grafana") else [])
+                        + (["--data-only"] if req.get("data_only") else []))
+            else:
+                args = ["delete", item]
+            self._send_json(*_json_cmd([BACKUP_CMD, *args]))
+            return
+        if self.path == "/api/backups/upload/start":
+            self._send_json(*_json_cmd([BACKUP_CMD, "upload-start"], raw_body))
+            return
+        if self.path == "/api/backups/upload/finish":
+            self._send_json(*_json_cmd([BACKUP_CMD, "upload-finish"], timeout=1800))
             return
         if self.path == "/api/local-subnets":
             self._send_json(*_set_local_subnets(raw_body))

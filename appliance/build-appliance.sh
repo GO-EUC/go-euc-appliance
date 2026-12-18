@@ -123,6 +123,7 @@ EOF" \
   --copy-in "${ROOT_DIR}/Dashboards.zip:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/Telegraf:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/appliance/web:/opt/go-euc-installer" \
+  --copy-in "${ROOT_DIR}/appliance/images.json:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/appliance/firstboot/go-euc-firstboot.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/firstboot/go-euc-firstboot.service:/etc/systemd/system" \
   --copy-in "${ROOT_DIR}/appliance/firstboot/config.env.example:/etc/go-euc" \
@@ -167,6 +168,11 @@ EOF" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-update-schedule.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.service:/etc/systemd/system" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-tunnel-firewall.service:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-security-scan.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-security-scan.service:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-security-scan.timer:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-containers.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-backup.py:/usr/local/bin" \
   --run-command "ln -sf /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-change-ip" \
   --run-command "ln -sf /usr/local/bin/go-euc-address-changed.sh /etc/networkd-dispatcher/routable.d/50-go-euc-address-changed" \
   --run-command "ln -sf /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-set-ports" \
@@ -177,13 +183,15 @@ EOF" \
   --run-command "ln -sf /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso" \
   --copy-in "${ROOT_DIR}/appliance/collectors:/opt/go-euc-installer" \
   --run-command "chmod 644 /opt/go-euc-installer/collectors/*.conf" \
-  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-address-changed.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso-server.py /usr/local/bin/go-euc-sso.py /usr/local/bin/go-euc-tunnel.py /usr/local/bin/go-euc-release.py /usr/local/bin/go-euc-update-schedule.py /opt/go-euc-installer/scripts/step1_install_base.sh" \
+  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-address-changed.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso-server.py /usr/local/bin/go-euc-sso.py /usr/local/bin/go-euc-tunnel.py /usr/local/bin/go-euc-release.py /usr/local/bin/go-euc-update-schedule.py /usr/local/bin/go-euc-security-scan.py /usr/local/bin/go-euc-containers.py /usr/local/bin/go-euc-backup.py /opt/go-euc-installer/scripts/step1_install_base.sh" \
   --run-command "ln -sf /etc/systemd/system/go-euc-firstboot.service /etc/systemd/system/multi-user.target.wants/go-euc-firstboot.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-autogrow.service /etc/systemd/system/multi-user.target.wants/go-euc-autogrow.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-ensure-ssh.service /etc/systemd/system/multi-user.target.wants/go-euc-ensure-ssh.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-postsetup-cleanup.service /etc/systemd/system/multi-user.target.wants/go-euc-postsetup-cleanup.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-iso-server.service /etc/systemd/system/multi-user.target.wants/go-euc-iso-server.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-tunnel-firewall.service /etc/systemd/system/multi-user.target.wants/go-euc-tunnel-firewall.service" \
+  --run-command "mkdir -p /etc/systemd/system/timers.target.wants" \
+  --run-command "ln -sf /etc/systemd/system/go-euc-security-scan.timer /etc/systemd/system/timers.target.wants/go-euc-security-scan.timer" \
   --run-command "cat >/etc/cloud/cloud.cfg.d/99-go-euc-growpart.cfg <<'EOF'
 growpart:
   mode: auto

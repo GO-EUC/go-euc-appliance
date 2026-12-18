@@ -7,6 +7,8 @@
     go-euc-release.py install [tag]     install a release's scripts and pages (default: the latest) in the background
                                         (systemd unit go-euc-release-install); follow it with status
     go-euc-release.py run <tag>         what install runs: the install itself, in the foreground
+    go-euc-release.py rollback <dir>    put back the files a release replaced (/var/backups/go-euc/release-*), from
+                                        Maintenance > Backups
 
 The installed release is /etc/go-euc/release (APPLIANCE_RELEASE=v4.1, APPLIANCE_COMMIT=..., stamped by the image build;
 "dev" for a build that wasn't a release). Releases come from https://github.com/GO-EUC/go-euc-appliance/releases: only
@@ -21,7 +23,9 @@ What an install does:
   4. applies the idempotent configuration steps: go-euc-local-access.sh, go-euc-sso.py apply (nginx, Grafana) and
      go-euc-tunnel.py apply (a GO-EUC tunnel's cloudflared);
   5. restarts the appliance's own services, and rebuilds the runner image when its Dockerfile changed;
-  6. stamps /etc/go-euc/release.
+  6. stamps /etc/go-euc/release;
+  7. moves the containers onto the release's image lines (go-euc-containers.py update).
+Before step 2 it makes a restore point (go-euc-backup.py: data and container versions) and stops when it can't.
 Every file it replaces is kept under /var/backups/go-euc/release-<from>-<time>/ first; when a step fails, all of them
 are put back and the services restarted, so the appliance stays on the release it had.
 """
@@ -49,6 +53,8 @@ UNIT = "go-euc-release-install"
 PUBLIC_DIR = "/opt/influx-grafana/public"
 SKIP = ("Dashboards.zip", "Telegraf")  # refreshed by the full update, not part of the release source
 SERVICES = ("go-euc-webfiles", "go-euc-iso-server")
+BACKUP_CMD = "/usr/local/bin/go-euc-backup.py"
+CONTAINERS_CMD = "/usr/local/bin/go-euc-containers.py"
 TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+(\.[0-9]+)?$")
 
 
@@ -273,6 +279,15 @@ def do_install(tag):
              os.path.join(PUBLIC_DIR, "login"),
              RELEASE_FILE] + [b for _, b in links]
     root = os.path.join(BACKUP_ROOT, f"release-{mine['release'] or 'unknown'}-{datetime.now().strftime('%Y%m%d%H%M%S')}")
+    point = ""
+    if os.path.exists(BACKUP_CMD):  # data and container versions, with a link to the file backup below
+        log("==> Restore point (data and container versions) before the release")
+        r = run(BACKUP_CMD, "create", "--reason", "release", "--note", f"before {tag}", "--files", os.path.basename(root),
+                check=False)
+        m = re.search(r"^ID: (\S+)$", r.stdout, re.M)
+        if r.returncode != 0 or not m:
+            raise Fail("No restore point could be made, so the release wasn't installed (see the log; free disk space?).")
+        point = m.group(1)
     log(f"==> Backing up the files it replaces: {root}")
     backup(targets + extra, root)
     runner_before = sha("/opt/go-euc-installer/runner/Dockerfile")
@@ -281,8 +296,8 @@ def do_install(tag):
         log(f"==> Installing {len(copies)} files and folders (the image build's list)")
         install_tree(src, copies)
         for target, name in links:
-            if "/multi-user.target.wants/" in name or (os.path.lexists(name) and not os.path.islink(name)):
-                continue  # services: enabled below, only when new
+            if re.search(r"/(multi-user|timers)\.target\.wants/", name) or (os.path.lexists(name) and not os.path.islink(name)):
+                continue  # services and timers: enabled below, only when new
             tmp = name + ".new"
             if os.path.lexists(tmp):
                 os.remove(tmp)
@@ -308,12 +323,16 @@ def do_install(tag):
             unit = os.path.basename(target)
             if "/multi-user.target.wants/" in name and name not in links_before and not re.search(r"firstboot|postsetup|autogrow", unit):
                 run("systemctl", "enable", unit, check=False)
+            elif "/timers.target.wants/" in name and name not in links_before:
+                run("systemctl", "enable", "--now", unit, check=False)  # a new timer: on now, not only after a restart
         log("==> Configuration steps (nginx allow-lists, Google sign-in, Grafana)")
         run("/usr/local/bin/go-euc-local-access.sh")
         if os.path.exists("/usr/local/bin/go-euc-sso.py"):
             run("/usr/local/bin/go-euc-sso.py", "apply")
         if os.path.exists("/usr/local/bin/go-euc-tunnel.py"):  # a GO-EUC tunnel: cloudflared on this release's image
             run("/usr/local/bin/go-euc-tunnel.py", "apply", check=False)
+        if os.path.exists("/usr/local/bin/go-euc-security-scan.py"):  # its daily timer follows the appliance's setting
+            run("/usr/local/bin/go-euc-security-scan.py", "status", check=False)
         if sha("/opt/go-euc-installer/runner/Dockerfile") != runner_before and os.path.exists("/usr/local/bin/go-euc-runner.sh"):
             log("==> The runner image changed: rebuilding it (a few minutes)")
             run("/usr/local/bin/go-euc-runner.sh", "build")
@@ -342,6 +361,9 @@ def do_install(tag):
         os.remove(CACHE)
     except OSError:
         pass
+    if os.path.exists(CONTAINERS_CMD):  # the release's image lines (images.json) may have moved
+        log("==> Containers on the release's image lines")
+        run(CONTAINERS_CMD, "update", *(["--restore-point", point] if point else []), check=False, timeout=7200)
     log(f"==> Done: the appliance runs {tag}. Reload the page.")
 
 
@@ -383,8 +405,34 @@ def cmd_install(tag):
     return {"ok": True, "tag": tag, "message": f"Installing appliance release {tag}: follow it in Activity."}
 
 
+def cmd_rollback(root):
+    """Put back the appliance files a release (or a branch install) replaced: Maintenance > Backups."""
+    root = os.path.realpath(root)
+    if os.path.dirname(root) != BACKUP_ROOT or not os.path.exists(os.path.join(root, "paths.json")):
+        print("[release] Not a file backup of a release.", flush=True)
+        return 1
+    log(f"==> Putting back the files of {os.path.basename(root)}")
+    try:
+        restore(root)
+    except (OSError, ValueError) as err:
+        log(f"==> FAILED: {err}")
+        return 1
+    run("systemctl", "daemon-reload", check=False)
+    run("/usr/local/bin/go-euc-local-access.sh", check=False)
+    if os.path.exists("/usr/local/bin/go-euc-sso.py"):
+        run("/usr/local/bin/go-euc-sso.py", "apply", check=False)
+    log("==> RESULT: The appliance files are back; its services restart now. Reload the page in a minute.")
+    for svc in SERVICES:  # last: this restarts the page's own API
+        subprocess.run(["systemctl", "restart", "--no-block", svc], capture_output=True)
+    return 0
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "rollback" and len(sys.argv) > 2:
+        if os.geteuid() != 0:
+            os.execvp("sudo", ["sudo", sys.executable, *sys.argv])
+        return cmd_rollback(sys.argv[2])
     if cmd not in ("status", "check", "install", "run"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2

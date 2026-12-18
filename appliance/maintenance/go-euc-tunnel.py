@@ -36,7 +36,9 @@ import urllib.request
 
 RELAY = "https://auth.go-euc.com"
 CONTAINER = "goeuc-cloudflared"
-IMAGE = "cloudflare/cloudflared:2026.12.1"
+# The image go-euc-containers.py chose (its line: latest), else this default. Updates are go-euc-containers.py's job.
+IMAGE = "cloudflare/cloudflared:latest"
+CURRENT_IMAGES = "/var/lib/go-euc/containers/current.env"
 NETWORK = "goeuc_tunnel_net"   # cloudflared and nginx only (compose: nginx's goeuc_tunnel network)
 BRIDGE = "br-goeuctun"         # its Linux bridge, named so the firewall rules can exist before Docker starts
 NGINX = "goeuc-nginx"
@@ -209,7 +211,8 @@ def start_container():
     if error:
         raise RuntimeError(f"the tunnel's firewall rules: {error}")
     ensure_nginx_network()
-    run("docker", "pull", IMAGE, timeout=600)  # a local copy is used when the pull fails
+    if run("docker", "image", "inspect", IMAGE, timeout=30).returncode != 0:
+        run("docker", "pull", IMAGE, timeout=600)
     run("docker", "rm", "-f", CONTAINER, timeout=60)
     r = run("docker", "run", "-d", "--name", CONTAINER, "--restart", "unless-stopped", "--network", NETWORK,
             "--label", "go-euc.tunnel=1", "--env-file", TOKEN_FILE, IMAGE, "tunnel", "--no-autoupdate", "run",
@@ -327,6 +330,7 @@ def firewall_command():
 if __name__ == "__main__":
     if os.geteuid() != 0:
         out(False, message="Run as root.")
+    IMAGE = read_env(CURRENT_IMAGES).get("CLOUDFLARED_IMAGE", "").strip("'\"") or IMAGE
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     actions = {"status": status, "claim": claim, "remove": remove, "apply": apply,
                "firewall": firewall_command}

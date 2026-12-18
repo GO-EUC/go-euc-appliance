@@ -1,0 +1,19 @@
+# Findings accepted on purpose by the Trivy scans (.github/workflows/security-scan.yml). Each one says why.
+# Remove an entry when the reason no longer holds. https://trivy.dev/latest/docs/configuration/filtering/
+
+misconfigurations:
+  - id: AZU-0007
+    paths: ["terraform/main.tf"]
+    statement: >-
+      The download storage is public on purpose: anyone downloads the appliance images and Dashboards.zip from its
+      containers without an account. Its containers hold only those public files ("blob" access: no listing).
+  - id: AZU-0012
+    paths: ["terraform/main.tf"]
+    statement: >-
+      The same public download storage: a deny-by-default network rule would stop the downloads. Writing needs the
+      build's Azure sign-in.
+  - id: DS-0031
+    paths: ["appliance/runner/Dockerfile"]
+    statement: >-
+      A false positive on the name ANSIBLE_HOST_KEY_CHECKING (it contains "KEY"): it is a setting, not a secret. The
+      image holds no secrets; the runner's tokens live in its volume.

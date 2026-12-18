@@ -30,8 +30,14 @@ CONFIG_DIR="/opt/go-euc-installer/collectors"
 # Configs rendered at apply time (no secrets; mounted read-only into the container).
 RENDERED_DIR="/opt/influx-grafana/collectors"
 NETWORK_NAME="monitoring_net"
-# Pinned Telegraf image for all collectors (minor-version tag, receives patch releases).
-TELEGRAF_IMAGE="telegraf:1.40"
+# The Telegraf image for all collectors: the one go-euc-containers.py chose (its line: newest 1.x, Alpine), else the
+# default below. Updates are go-euc-containers.py's job: here it is only downloaded when it isn't on the appliance.
+TELEGRAF_IMAGE="telegraf:1.41-alpine"
+CURRENT_IMAGES="/var/lib/go-euc/containers/current.env"
+if [[ -f "${CURRENT_IMAGES}" ]]; then
+  current_telegraf="$(sed -n "s/^TELEGRAF_IMAGE=['\"]\{0,1\}\([^'\"]*\)['\"]\{0,1\}$/\1/p" "${CURRENT_IMAGES}" | tail -n 1)"
+  [[ -n "${current_telegraf}" ]] && TELEGRAF_IMAGE="${current_telegraf}"
+fi
 # Long enough for discovery plus the first collection to log any connection/auth errors.
 STARTUP_WAIT_SECONDS="${COLLECTOR_STARTUP_WAIT_SECONDS:-45}"
 
@@ -313,9 +319,9 @@ cmd_apply() {
   write_runtime_env
   render_config
 
-  log "Pulling ${TELEGRAF_IMAGE}..."
-  if ! docker pull "${TELEGRAF_IMAGE}" >/dev/null; then
-    log "WARN: pull failed; using a local copy of ${TELEGRAF_IMAGE} if present."
+  if ! docker image inspect "${TELEGRAF_IMAGE}" >/dev/null 2>&1; then
+    log "Pulling ${TELEGRAF_IMAGE}..."
+    docker pull "${TELEGRAF_IMAGE}" >/dev/null || log "WARN: pull failed."
   fi
 
   log "Starting ${CONTAINER_NAME} for ${COLLECTOR_URL} (insecure_skip_verify=${COLLECTOR_INSECURE_SKIP_VERIFY})..."

@@ -241,6 +241,9 @@ def render():
     if tunnel:
         # Only cloudflared reaches it (not published by the compose file). Redirects keep the visitor's port (443).
         server.append(f"listen {TUNNEL_PORT} ssl;\nport_in_redirect off;")
+    # The internal gate locations below have no body limit of their own (client_max_body_size 0): nginx checks the limit
+    # again in each location a request passes, also an auth_request subrequest, and the gates never read the body. The
+    # public location keeps its limit (20 MB for uploads, 32 MB for InfluxDB writes).
     if login_page:
         api = "http://unix:/run/go-euc/api.sock:/api/session"
         session_api = ("    proxy_set_header Host $host;\n"
@@ -248,21 +251,21 @@ def render():
                        "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
                        "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
                        '    add_header Cache-Control "no-store" always;\n')
-        server.append("location = /goeuc-gate {\n    internal;\n    if ($goeuc_gate = open) { return 204; }\n"
+        server.append("location = /goeuc-gate {\n    internal;\n    client_max_body_size 0;\n    if ($goeuc_gate = open) { return 204; }\n"
                       "    rewrite ^ /goeuc-session last;\n}")
         # The session check: from outside (state on) only a session started with Google; it answers the Google address
         # in X-Auth-Request-Email, which /grafana/ passes on to Grafana's auth proxy.
-        server.append("location = /goeuc-session {\n    internal;\n"
+        server.append("location = /goeuc-session {\n    internal;\n    client_max_body_size 0;\n"
                       f"    proxy_pass {api}/check;\n    proxy_pass_request_body off;\n"
                       '    proxy_set_header Content-Length "";\n    proxy_set_header X-Real-IP $remote_addr;\n'
                       "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
                       "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
                       "    proxy_set_header X-Original-URI $request_uri;\n}")
         # InfluxDB (/influx/, /api/v2/): open on the local network and with an API token; otherwise the session.
-        server.append("location = /goeuc-influx-gate {\n    internal;\n    if ($goeuc_influx_open) { return 204; }\n"
+        server.append("location = /goeuc-influx-gate {\n    internal;\n    client_max_body_size 0;\n    if ($goeuc_influx_open) { return 204; }\n"
                       "    rewrite ^ /goeuc-session last;\n}")
         # /telegraf/ (satisfy any): a session opens it in a browser; the password stays for Windows machines.
-        server.append("location = /goeuc-telegraf-session {\n    internal;\n    rewrite ^ /goeuc-session last;\n}")
+        server.append("location = /goeuc-telegraf-session {\n    internal;\n    client_max_body_size 0;\n    rewrite ^ /goeuc-session last;\n}")
         server.append("location @goeuc_signin {\n    if ($goeuc_api) { return 401; }\n    return 302 /login?next=$uri;\n}")
         server.append("location = /login {\n    root /usr/share/nginx/html;\n"
                       "    try_files /login/index.html =404;\n" + '    add_header Cache-Control "no-store" always;\n}')
@@ -277,10 +280,10 @@ def render():
         server.append("location = /login/google/callback {\n" f"    proxy_pass {api}/google/callback;\n" + session_api + "}")
     else:
         challenge = f'add_header WWW-Authenticate \'Basic realm="{REALM}"\' always; return 401;'
-        server.append("location = /goeuc-gate {\n    internal;\n    return 204;\n}")
-        server.append("location = /goeuc-influx-gate {\n    internal;\n    return 204;\n}")  # as before the sign-in page
+        server.append("location = /goeuc-gate {\n    internal;\n    client_max_body_size 0;\n    return 204;\n}")
+        server.append("location = /goeuc-influx-gate {\n    internal;\n    client_max_body_size 0;\n    return 204;\n}")  # as before the sign-in page
         # No sign-in page, no sessions: /telegraf/ keeps the password only.
-        server.append("location = /goeuc-telegraf-session {\n    internal;\n    return 401;\n}")
+        server.append("location = /goeuc-telegraf-session {\n    internal;\n    client_max_body_size 0;\n    return 401;\n}")
         server.append(f"location @goeuc_signin {{\n    {challenge}\n}}")
     server_conf = "\n".join(server) + "\n"
     write_file(HTTP_CONF, http_conf, 0o644)

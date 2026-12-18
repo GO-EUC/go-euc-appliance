@@ -35,7 +35,7 @@ Your **local network is trusted**: anyone on the appliance's subnet (and on the 
 
 ## What the appliance holds
 
-Everything below is root-only on the appliance (mode 600 or a root-only folder). None of it is in backups (`go-euc-backup` saves your data, Grafana and collector settings, not these), and the API never sends any of it to the browser. Secrets reach scripts on stdin or in their environment, never on a command line or in a log.
+Everything below is root-only on the appliance (mode 600 or a root-only folder). None of it is in backups (an export saves your data, Grafana and collector settings; a restore point your data, Grafana and Portainer, and with InfluxDB's data also InfluxDB's own users and API tokens), and the API never sends any of it to the browser. Backups are root-only too; *Maintenance → Backups* can download one to a signed-in user, and every download is logged with who asked (`journalctl -t go-euc-backup`). Secrets reach scripts on stdin or in their environment, never on a command line or in a log.
 
 | What | Where | Lets an attacker | How to limit it | Revoke |
 |---|---|---|---|---|
@@ -116,7 +116,9 @@ Whoever breaks into the appliance can use that account. So set the hypervisor up
 
 ## Updates
 
-Keep the appliance current: scheduled updates bring the OS and container fixes, and *Update appliance* installs newer releases, from a published GitHub release whose commit is checked, with a backup and roll-back. → [Updating the appliance](updates.md)
+Keep the appliance current: scheduled updates bring the OS and container fixes, and *Update appliance* installs newer releases, from a published GitHub release whose commit is checked, with a backup and roll-back. Each container follows the newest image of its line (InfluxDB 2.x, Grafana 13.x, nginx and Telegraf on Alpine, Portainer LTS), so upstream security fixes arrive with the next update, not only with an appliance release; a restore point is made first, and a container that doesn't come back healthy is rolled back. → [Updating the appliance](updates.md)
+
+**Known vulnerabilities in the containers:** *Maintenance → Security scan* runs Trivy daily on the images of the running containers and shows the findings, with the ones that have a fix first; it reports, it never changes a container. The repository runs the same scan in CI on the images of the appliance's lines and on the repository itself: an end-of-life OS fails the check before it reaches a release, and a fixable critical vulnerability fails it for a pinned image and warns for a line (its fix comes with upstream's next image). → [Security scan](updates.md#security-scan)
 
 ## Why there is no password vault
 

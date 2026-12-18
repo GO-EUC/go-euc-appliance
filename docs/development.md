@@ -34,6 +34,28 @@ Images uploaded to the Azure Blob container (`vars.AZURE_STORAGE_CONTAINER`):
 
 The images are too large for GitHub Release assets, so each GitHub Release body contains download links to the Azure Blob files. The Azure prerequisites (storage account, containers, GitHub OIDC identity) are created by the Terraform in `terraform/`.
 
+## Security scan
+
+Workflow file: `.github/workflows/security-scan.yml`. Runs on every pull request, on pushes to `dev` and `main`, weekly (Monday), and by hand. [Trivy](https://trivy.dev) runs from its own container image, pinned by digest (keep it in step with `TRIVY_IMAGE` in `appliance/maintenance/go-euc-security-scan.py`, which the appliance's own daily scan uses).
+
+| Check | Scans | Fails on |
+|---|---|---|
+| **Repository** | dependencies, Dockerfile and Terraform misconfigurations, secrets | a high or critical vulnerability with a fix, a high or critical misconfiguration, any secret |
+| **Image `<name>`** (one per image) | every image the appliance runs, listed by `.github/scripts/pinned-images.py`: the lines of `appliance/images.json` (a pattern line, Grafana 13.x, resolved to the newest Docker Hub tag as the appliance does), images pinned in the scripts that no line covers (`*_IMAGE="..."`, `IMAGE` / `TRIVY_IMAGE`: Trivy), and the runner image built from `appliance/runner/Dockerfile` | an end-of-life base OS; a critical vulnerability with a fix in a pinned image (in a line's image it warns: the fix comes with upstream's next image, which the appliance's container update takes) |
+
+Findings without a fix never fail a check: there is nothing to move to yet. Each check's summary page lists its findings; the high and critical ones also go to the repository's *Security → Code scanning*, per image (a newer pin replaces the older one's alerts).
+
+**When a check fails:**
+
+- **An image:** move its line in `appliance/images.json` (or the pin, for Trivy) to a version without the finding, for example a new major after testing the dashboards with it, and note it in the changelog. Existing appliances follow with their next container update. For a known problem with a fix planned, list the image in `.github/trivy-accepted-images.txt` with an end date and the reason: the check warns instead of failing until that date.
+- **The repository:** fix it, or, for a finding that is intended (the public download storage in `terraform/`, a false positive), add it to `.trivyignore.yaml` with a `statement` saying why.
+
+A new line or pinned image is picked up by the scan by itself; `pinned-images.py` fails when it finds fewer images than expected.
+
+## Container lines
+
+`appliance/images.json` lists each container image the appliance runs and the line it follows: a moving tag (`tag`: `influxdb:2-alpine`, `nginx:alpine`, `lts`, `latest`), or the newest Docker Hub tag matching a pattern (`match` with `filter` for Docker Hub's name search: Grafana `^13\.(\d+)$`, Telegraf `^1\.(\d+)-alpine$`), with a `default` for first boot. `go-euc-containers.py` reads it on the appliance; `step1_install_base.sh` asks it which image each compose service is to use (`go-euc-containers.py ref <key>`), so writing the compose file again never moves a container back. The order is the update's: nginx after the containers it proxies to. Moving a line to a new major version is a release change: test the dashboards, collectors and research with it first.
+
 ## Releasing
 
 Releases are created only when you decide, never automatically.
@@ -56,6 +78,7 @@ The next version is worked out from the latest `vX.Y` tag. An existing version i
    - In `CHANGELOG.md`, rename `## Unreleased (dev)` to the version you're about to release, e.g. `## v2.0 (2026-11-26)`.
    - **Major releases: check benchmarkle first.** List the changes on GO-EUC/benchmarkle `main` since the last release and compare them with what the Setup and Testing sections rely on ([lessons.md → benchmarkle](../lessons.md#benchmarkle)). If something here needs amending, stop: fix it, test it, then release.
    - **Check the ISO links** in `appliance/iso/catalogue.json` still resolve to the expected files, and whether Microsoft or Nutanix has a newer release ([ISO downloads → Updating a link](iso-downloads.md#updating-a-link)). Appliances read the file from `main`, so a fix needs no release, but the image carries a copy as its fallback.
+   - **Check the security scan** on `dev` (*Actions → Security scan*): every image check passes, or is accepted with a date that hasn't passed. Move pins that fail before releasing.
    - Make sure `Dashboards.zip` contains every dashboard appliances should have. The `main` build publishes it, and existing appliances download it during their next full update.
 2. **Create the release.** GitHub → *Actions* → *Build Virtual Appliance* → *Run workflow*:
    - **Use workflow from:** `main`

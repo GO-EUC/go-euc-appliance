@@ -22,7 +22,7 @@ flowchart LR
         end
         subgraph docker["Docker network monitoring_net"]
             nginx["nginx (goeuc-nginx)<br/>:80 :443 :8086<br/>(alternative: :8080 :4443 :8086)"]
-            influx[("InfluxDB 2.7<br/>influxdb:8086")]
+            influx[("InfluxDB 2<br/>influxdb:8086")]
             grafana["Grafana<br/>grafana:3000"]
             portainer["Portainer<br/>portainer:9443"]
             goeucweb["GO-EUC Web<br/>goeucweb:80"]

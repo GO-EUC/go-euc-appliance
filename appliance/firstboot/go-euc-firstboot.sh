@@ -1177,6 +1177,20 @@ server {
     proxy_set_header X-Forwarded-Proto https;
   }
 
+  # Backup uploads (Maintenance > Backups): 16 MB chunks too.
+  location = /api/backups/upload {
+    auth_basic $goeuc_basic;
+    auth_basic_user_file /etc/nginx/auth/htpasswd;
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
+    client_max_body_size 20m;
+    proxy_pass http://unix:/run/go-euc/api.sock:/api/backups/upload;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+
   location /api/ {
     auth_basic $goeuc_basic;
     auth_basic_user_file /etc/nginx/auth/htpasswd;
@@ -1348,6 +1362,17 @@ EOF
     table.kv { border-collapse: collapse; font-size: 13px; margin-top: 8px; width: 100%; }
     table.kv td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; word-break: break-all; }
     table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 1%; }
+    table.scan { border-collapse: collapse; font-size: 13px; margin-top: 12px; width: 100%; }
+    table.scan th { text-align: left; color: var(--muted); font-weight: 700; padding: 6px 8px; }
+    table.scan td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; }
+    table.scan td.bad { color: var(--danger); font-weight: 700; }
+    table.scan td .sub { color: var(--muted); font-size: 12px; }
+    table.scan td.actions { white-space: nowrap; text-align: right; }
+    table.scan td.actions button { margin: 0 0 4px 6px; }
+    .scan-findings { margin-top: 8px; }
+    .scan-findings details { margin-top: 8px; }
+    .scan-findings ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+    .scan-findings li span { color: var(--muted); }
 
     /* Setup: numbered steps under small sub-headings. Cloud Providers: Azure, AWS and Google Cloud cards side by side. */
     h3.subhead { margin: 36px 0 14px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
@@ -2035,12 +2060,12 @@ EOF
       <div class="grid wide">
       <div class="card">
         <h3>Full appliance update</h3>
-        <p>Updates Ubuntu packages, refreshes the pinned container images (InfluxDB, Grafana, Portainer, GO-EUC Web, nginx and any enabled collectors), reloads the dashboard bundle, refreshes the Telegraf package and configs, and updates the local-subnet access list. This can take a while.</p>
+        <p>Updates Ubuntu packages, updates the containers (see <em>Containers</em>: a restore point first, and a rollback when one doesn't come back), reloads the dashboard bundle, refreshes the Telegraf package and configs, and updates the local-subnet access list. This can take a while.</p>
         <button id="fullUpdateBtn" type="button">Run Full Appliance Update</button>
       </div>
       <div class="card" id="releaseCard">
         <h3>Appliance release <span id="relBadge" class="badge">checking...</span></h3>
-        <p>The appliance's own scripts and pages come with its release. When GitHub has a newer one, <em>Update appliance</em> runs the full update and then installs the new release's scripts and pages in place, restarting the appliance's services (every replaced file is backed up first, and put back if a step fails). The page also shows a notice when benchmarkle supports something this appliance doesn't know yet.</p>
+        <p>The appliance's own scripts and pages come with its release. When GitHub has a newer one, <em>Update appliance</em> runs the full update and then installs the new release's scripts and pages in place, restarting the appliance's services (a restore point is made and every replaced file is backed up first; the files are put back if a step fails). The page also shows a notice when benchmarkle supports something this appliance doesn't know yet.</p>
         <table class="kv" id="relSummary" hidden></table>
         <div class="iso__actions">
           <button id="relUpdateBtn" class="primary" type="button" hidden>Update appliance</button>
@@ -2070,6 +2095,48 @@ EOF
           <button class="primary" type="submit">Save schedule</button>
         </form>
         <table class="kv" id="schedSummary" hidden></table>
+      </div>
+      <div class="card span" id="scanCard">
+        <h3>Security scan <span id="scanBadge" class="badge">checking...</span></h3>
+        <p>Trivy checks the images of the running containers (InfluxDB, Grafana, nginx, Portainer, GO-EUC Web, the Telegraf collectors, the tunnel, the runner) for known vulnerabilities: every day, and when you ask. It only reports, it never changes a container. <em>Containers</em> brings the fixes: each image follows the newest release of its line, so a finding with a fix usually goes away with the next container update.</p>
+        <table class="kv" id="scanSummary" hidden></table>
+        <table class="scan" id="scanTable" hidden>
+          <thead><tr><th>Image</th><th>Containers</th><th>Critical</th><th>High</th><th>Medium + low</th><th>Base OS</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="scan-findings" id="scanFindings"></div>
+        <label class="check"><input id="scanEnabled" type="checkbox"> Scan every day (a random moment between 03:00 and 06:00)</label>
+        <div class="iso__actions">
+          <button id="scanBtn" type="button">Scan now</button>
+        </div>
+      </div>
+      <div class="card span" id="ctrCard">
+        <h3>Containers <span id="ctrBadge" class="badge">checking...</span></h3>
+        <p>Each container image follows a line: the newest release within a version the appliance is made for (InfluxDB stays on 2.x, Grafana on 13.x, Telegraf on 1.x; nginx and Telegraf on Alpine), so updates bring security fixes without waiting for an appliance release. An update first makes a restore point, then updates one container at a time and waits until it is healthy. A container that doesn't come back goes back to its previous image and data, and that version is skipped until a newer one comes out. The full appliance update and the schedule run it too.</p>
+        <table class="kv" id="ctrSummary" hidden></table>
+        <table class="scan" id="ctrTable" hidden>
+          <thead><tr><th>Container</th><th>Follows</th><th>Runs</th><th>State</th><th>Update</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="iso__actions">
+          <button id="ctrUpdateBtn" class="primary" type="button">Update containers</button>
+          <button id="ctrCheckBtn" type="button">Check for updates</button>
+        </div>
+      </div>
+      <div class="card span" id="bkCard">
+        <h3>Backups <span id="bkBadge" class="badge">checking...</span></h3>
+        <p>A <strong>restore point</strong> holds the InfluxDB, Grafana and Portainer data and the container versions of one moment. One is made before every container update and appliance release (the newest 5 of those are kept), and whenever you make one. Restoring it puts the data and versions back exactly as they were, on this appliance. An <strong>export</strong> is for moving to a new appliance: upload it there and import it. <strong>Appliance files</strong> are the scripts and pages an appliance release replaced. A backup holds the appliance's data and passwords: downloads are logged, keep the file private.</p>
+        <table class="kv" id="bkSummary" hidden></table>
+        <table class="scan" id="bkTable" hidden>
+          <thead><tr><th>Made</th><th>Kind</th><th>Holds</th><th>Size</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="iso__actions">
+          <button id="bkCreateBtn" class="primary" type="button">Make a restore point</button>
+          <button id="bkExportBtn" type="button">Export for a new appliance</button>
+          <button id="bkUploadBtn" type="button">Upload a backup</button>
+          <input id="bkFile" type="file" accept=".tar,.gz,.tgz" hidden>
+        </div>
       </div>
       </div>
     </section>
@@ -3624,6 +3691,331 @@ EOF
       renderSchedule();
     });
     loadSchedule();
+
+    // Maintenance > Security scan (go-euc-security-scan.py, /api/security-scan): the last scan, and its Activity entry.
+    const scan = { status: null, entry: null, timer: null, shown: '', before: '' };
+    const scanEl = (id) => document.getElementById(id);
+    const scanCount = (c) => c.total ? `${c.total} (${c.fixable} with a fix)` : '0';
+    function renderScan() {
+      const s = scan.status;
+      if (!s) return;
+      const last = s.last, t = (last && last.totals) || null;
+      const when = (iso) => iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      if (s.running) setBadge(scanEl('scanBadge'), 'scanning...', '');
+      else if (!last) setBadge(scanEl('scanBadge'), 'not scanned yet', '');
+      else if (last.state === 'failed') setBadge(scanEl('scanBadge'), 'scan failed', 'err');
+      else if (t.critical_fixable) setBadge(scanEl('scanBadge'), `${t.critical_fixable} critical with a fix`, 'err');
+      else if ((t.eol || []).length) setBadge(scanEl('scanBadge'), 'end-of-life OS', 'err');
+      else setBadge(scanEl('scanBadge'), t.critical ? `${t.critical} critical, no fix yet` : 'no critical findings', 'ok');
+      kvRows(scanEl('scanSummary'), [
+        last ? ['Last scan', `${when(last.finished || last.started)}: ${last.message || last.state}`] : null,
+        last && last.trivy ? ['Scanner', `Trivy ${last.trivy}${last.db_updated ? `, vulnerability database of ${when(last.db_updated + 'Z')}` : ''}`] : null,
+        s.enabled ? ['Next scan', s.next_run ? when(s.next_run) : 'within a day'] : ['Daily scan', 'off'],
+      ].filter(Boolean));
+      scanEl('scanEnabled').checked = !!s.enabled;
+      const images = (last && last.images) || [];
+      const body = scanEl('scanTable').querySelector('tbody');
+      body.replaceChildren(...images.map((i) => {
+        const tr = document.createElement('tr');
+        const cell = (text, bad) => { const td = document.createElement('td'); td.textContent = text; if (bad) td.className = 'bad'; return td; };
+        if (i.error) { tr.append(cell(i.image), cell(i.containers.join(', ')), cell(`not scanned: ${i.error}`, true)); tr.lastChild.colSpan = 4; return tr; }
+        const c = i.counts, ml = { total: c.MEDIUM.total + c.LOW.total, fixable: c.MEDIUM.fixable + c.LOW.fixable };
+        tr.append(cell(i.image), cell(i.containers.join(', ')), cell(scanCount(c.CRITICAL), c.CRITICAL.fixable > 0),
+          cell(scanCount(c.HIGH)), cell(scanCount(ml)), cell(`${i.os || 'none'}${i.os_eol ? ' (end of life)' : ''}`, i.os_eol));
+        return tr;
+      }));
+      scanEl('scanTable').hidden = !images.length;
+      scanEl('scanFindings').replaceChildren(...images.filter((i) => (i.findings || []).length).map((i) => {
+        const d = document.createElement('details');
+        const sum = document.createElement('summary');
+        sum.textContent = `${i.image}: critical and high findings`;
+        const ul = document.createElement('ul');
+        i.findings.forEach((f) => {
+          const li = document.createElement('li');
+          li.append(f.url ? link(f.url, f.id) : f.id, ` ${f.severity.toLowerCase()} · ${f.package} ${f.installed}`);
+          const fix = document.createElement('span');
+          fix.textContent = `${f.fixed ? ` → fixed in ${f.fixed}` : ' · no fix yet'}${f.title ? ` · ${f.title}` : ''}`;
+          li.append(fix); ul.append(li);
+        });
+        if (i.more) { const li = document.createElement('li'); li.textContent = `and ${i.more} more`; ul.append(li); }
+        d.append(sum, ul); return d;
+      }));
+    }
+    function scanOutcome(last) {
+      const ok = last.state === 'succeeded';
+      return [ok, last.message || (ok ? 'Done.' : 'The scan failed.')];
+    }
+    function followScan(firstLoad) {
+      const s = scan.status;
+      if (!s) return;
+      if (s.running) {
+        if (!scan.entry || !scan.entry.running) scan.entry = act.add('Security scan', true);
+        scan.entry.output(s.log || '').status(lastLine(s.log) || 'Scanning...');
+        clearTimeout(scan.timer); scan.timer = setTimeout(() => loadScan(false), 5000);
+        return;
+      }
+      const last = s.last;
+      if (!last || !last.finished) return;
+      if (scan.entry && scan.entry.running) {
+        if (last.finished === scan.before) { clearTimeout(scan.timer); scan.timer = setTimeout(() => loadScan(false), 3000); return; }  // not started yet
+        scan.entry.finish(...scanOutcome(last)); scan.shown = last.finished; return;
+      }
+      // A scan that ran without this page (the daily one): its result in Activity, once, unless cleared since.
+      const cleared = activityClearedAt();
+      if (firstLoad && scan.shown !== last.finished && !(cleared && Date.parse(last.finished) <= cleared)) {
+        scan.shown = last.finished;
+        const e = act.add('Security scan', true);
+        e.finish(...scanOutcome(last));
+        const at = new Date(last.finished), ms = at - new Date(last.started || last.finished);
+        e.timeEl.textContent = `${at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${fmtElapsed(ms)}`;
+      }
+    }
+    async function loadScan(firstLoad) {
+      try { const s = await (await fetch('/api/security-scan', { cache: 'no-store' })).json(); if (s && s.ok !== false) scan.status = s; } catch (err) { /* ignore */ }
+      renderScan();
+      followScan(firstLoad);
+    }
+    scanEl('scanBtn').addEventListener('click', async () => {
+      scan.before = (scan.status && scan.status.last && scan.status.last.finished) || '';
+      const r = await runAction('Security scan...', '/api/security-scan/start', null, (res, p) => p.message || 'The scan could not start.', true);
+      if (r && r.res.ok && r.payload.ok) { scan.entry = r.entry; setTimeout(() => loadScan(false), 2000); }
+    });
+    scanEl('scanEnabled').addEventListener('change', async (e) => {
+      const r = await runAction(e.target.checked ? 'Turning the daily security scan on...' : 'Turning the daily security scan off...', '/api/security-scan',
+        { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) },
+        (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
+      if (r && r.payload && r.payload.ok !== false) scan.status = r.payload;
+      renderScan();
+    });
+    loadScan(true);
+
+    // Maintenance > Containers (go-euc-containers.py, /api/containers) and Backups (go-euc-backup.py, /api/backups).
+    // Updates, restore points, exports and restores run as one background job at a time; Activity follows it.
+    const maint = { ctr: null, bk: null, entry: null, timer: null, shownJob: '', shownCtr: '', before: '' };
+    const mEl = (id) => document.getElementById(id);
+    const mWhen = (iso) => iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const mSize = (n) => (n === null || n === undefined) ? '?' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+    const mParts = { influxdb: 'InfluxDB', grafana: 'Grafana', portainer: 'Portainer' };
+    function mCell(lines, cls) {
+      const td = document.createElement('td');
+      [].concat(lines).filter(Boolean).forEach((text, n) => {
+        const div = document.createElement('div'); div.textContent = text; if (n) div.className = 'sub'; td.append(div);
+      });
+      if (cls) td.className = cls;
+      return td;
+    }
+    function mButton(text, onClick, disabled, title) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'small'; b.textContent = text;
+      b.disabled = !!disabled; if (title) b.title = title; b.addEventListener('click', onClick); return b;
+    }
+    function mBusy() { return !!(maint.bk && maint.bk.job && maint.bk.job.running); }
+    function renderContainers() {
+      const s = maint.ctr;
+      if (!s) return;
+      const last = s.last, busy = mBusy(), job = (maint.bk && maint.bk.job) || {};
+      const avail = s.images.filter((i) => i.update).length;
+      if (busy && job.action === 'update') setBadge(mEl('ctrBadge'), 'updating...', '');
+      else if (last && last.state === 'failed') setBadge(mEl('ctrBadge'), 'needs attention', 'err');
+      else if (avail) setBadge(mEl('ctrBadge'), `${avail} update${avail > 1 ? 's' : ''} available`, '');
+      else if (last && last.state === 'attention') setBadge(mEl('ctrBadge'), 'rolled back', 'err');
+      else setBadge(mEl('ctrBadge'), s.checked ? 'up to date' : 'not checked yet', s.checked ? 'ok' : '');
+      kvRows(mEl('ctrSummary'), [
+        ['Last update', last ? `${mWhen(last.finished)}: ${last.message}` : 'none yet'],
+        last && last.restore_point ? ['Restore point', last.restore_point] : null,
+        ['Last check', s.checked ? mWhen(s.checked) : 'not yet'],
+      ].filter(Boolean));
+      mEl('ctrTable').querySelector('tbody').replaceChildren(...s.images.map((i) => {
+        const tr = document.createElement('tr');
+        const to = i.target && i.target !== i.ref ? `→ ${i.target.split(':').pop()}` : 'a newer image';
+        const upd = i.update ? to : i.skipped ? 'skips a version that was rolled back' : i.note ? i.note : (s.checked ? 'up to date' : '');
+        tr.append(mCell(i.name), mCell(i.line), mCell([i.version, i.ref]), mCell(i.state, i.state === 'running' || i.state === 'not set up' ? '' : 'bad'),
+          mCell(upd, i.skipped ? 'bad' : ''));
+        return tr;
+      }));
+      mEl('ctrTable').hidden = !s.images.length;
+      mEl('ctrUpdateBtn').disabled = mEl('ctrCheckBtn').disabled = busy;
+    }
+    function bkHolds(b) {
+      if (b.kind === 'restore-point') {
+        const p = b.parts || {};
+        const data = Object.keys(p).map((k) => `${mParts[k] || k} ${mSize(p[k].data)}`).join(', ');
+        const versions = Object.values(b.images || {}).map((i) => `${i.name} ${i.version}`).join(', ');
+        return [data || 'no data', (b.buckets || []).length ? `Buckets: ${b.buckets.join(', ')}` : '',
+          versions ? `Versions: ${versions}` : '', b.release ? `Appliance ${b.release}${b.files ? ', with its files of before that release' : ''}` : '',
+          b.note ? `(${b.note})` : ''];
+      }
+      if (b.kind === 'export') {
+        if (b.unreadable) return ['Not readable'];
+        const pts = (b.buckets || []).map((x) => `${x.name} (${Number(x.points).toLocaleString()} points)`).join(', ');
+        return [`From ${b.source || 'another appliance'}`, pts ? `Buckets: ${pts}` : 'No buckets', b.grafana ? 'With Grafana' : ''];
+      }
+      return [b.branch ? `Files from before a branch install (${b.release})` : `Appliance files of ${b.release || 'an earlier release'}`];
+    }
+    function renderBackups() {
+      const s = maint.bk;
+      if (!s) return;
+      const busy = mBusy(), list = s.backups || [];
+      const points = list.filter((b) => b.kind === 'restore-point');
+      setBadge(mEl('bkBadge'), busy ? `${s.job.title || 'working'}...` : points.length ? `newest restore point ${mWhen(points[0].created)}` : 'no restore point yet',
+        busy ? '' : points.length ? 'ok' : '');
+      kvRows(mEl('bkSummary'), [
+        ['Disk', `${mSize(s.disk.free)} free of ${mSize(s.disk.total)}`],
+        ['Backups use', `${mSize(s.used)} (${list.length} backup${list.length === 1 ? '' : 's'})`],
+        ['Data now', `${mSize(s.data_size)} (InfluxDB, Grafana, Portainer)`],
+      ]);
+      mEl('bkTable').querySelector('tbody').replaceChildren(...list.map((b) => {
+        const tr = document.createElement('tr');
+        const kind = b.kind === 'restore-point' ? ['Restore point', b.reason_text] : b.kind === 'export' ? ['Export'] : ['Appliance files'];
+        const actions = mCell([], 'actions');
+        actions.append(mButton('Download', () => bkDownload(b), busy));
+        if (b.kind === 'restore-point') actions.append(mButton('Restore', () => bkRestore(b), busy || !b.this_appliance, b.this_appliance ? '' : 'Made on another appliance'));
+        else if (b.kind === 'export') actions.append(mButton('Import', () => bkRestore(b), busy || b.unreadable));
+        else actions.append(mButton('Put back', () => bkRestore(b), busy));
+        actions.append(mButton('Delete', () => bkDelete(b), busy));
+        tr.append(mCell(mWhen(b.created)), mCell(kind), mCell(bkHolds(b)), mCell(mSize(b.size)), actions);
+        return tr;
+      }));
+      mEl('bkTable').hidden = !list.length;
+      ['bkCreateBtn', 'bkExportBtn', 'bkUploadBtn'].forEach((id) => { mEl(id).disabled = busy; });
+    }
+    function mStamp(e, started, finished) {
+      const at = new Date(finished), ms = at - new Date(started || finished);
+      e.timeEl.textContent = `${at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${fmtElapsed(ms)}`;
+    }
+    function followMaint(firstLoad) {
+      const job = maint.bk && maint.bk.job;
+      if (!job) return;
+      if (job.running) {
+        if (!maint.entry || !maint.entry.running) maint.entry = act.add(job.title || 'Maintenance', true);
+        maint.entry.output(job.log || '').status(lastLine(job.log) || 'Working...');
+        clearTimeout(maint.timer); maint.timer = setTimeout(() => loadMaint(false, true), 3000);
+        return;
+      }
+      if (maint.entry && maint.entry.running) {
+        if ((job.started || '') === maint.before) { clearTimeout(maint.timer); maint.timer = setTimeout(() => loadMaint(false, true), 2000); return; }
+        maint.entry.output(job.log || '').finish(job.state === 'succeeded', job.message || '');
+        maint.shownJob = job.finished || '';
+        loadMaint(false);
+        return;
+      }
+      // Finished without this page (or before it was opened): once in Activity, unless cleared since.
+      const cleared = activityClearedAt();
+      if (firstLoad && job.finished && maint.shownJob !== job.finished && !(cleared && Date.parse(job.finished) <= cleared)) {
+        maint.shownJob = job.finished;
+        const e = act.add(job.title || 'Maintenance', true);
+        e.output(job.log || '').finish(job.state === 'succeeded', job.message || '');
+        mStamp(e, job.started, job.finished);
+      }
+      // A container update that the full update or the schedule ran.
+      const last = maint.ctr && maint.ctr.last;
+      const viaJob = job.action === 'update' && job.started && last && last.started >= job.started && last.started <= (job.finished || last.started);
+      if (firstLoad && last && last.finished && !viaJob && maint.shownCtr !== last.finished && !(cleared && Date.parse(last.finished) <= cleared)) {
+        maint.shownCtr = last.finished;
+        const e = act.add('Container update', true);
+        e.finish(last.state === 'succeeded', last.message || '');
+        mStamp(e, last.started, last.finished);
+      }
+    }
+    async function loadMaint(firstLoad, jobOnly) {
+      const get = async (url) => { try { const r = await (await fetch(url, { cache: 'no-store' })).json(); return r && r.ok !== false ? r : null; } catch (err) { return null; } };
+      const [bk, ctr] = await Promise.all([get('/api/backups'), jobOnly ? Promise.resolve(null) : get('/api/containers')]);
+      if (bk) maint.bk = bk;
+      if (ctr) maint.ctr = ctr;
+      if (!maint.bk) setBadge(mEl('bkBadge'), 'unknown', 'err');
+      if (!maint.ctr) setBadge(mEl('ctrBadge'), 'unknown', 'err');
+      renderBackups();
+      renderContainers();
+      followMaint(firstLoad);
+    }
+    async function startMaint(label, url, body) {
+      maint.before = (maint.bk && maint.bk.job && maint.bk.job.started) || '';
+      const r = await runAction(label, url, body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : null,
+        (res, p) => p.message || 'It could not start.', true);
+      if (r && r.res.ok && r.payload.ok) { maint.entry = r.entry; setTimeout(() => loadMaint(false, true), 1500); }
+      else loadMaint(false);
+    }
+    function bkDownload(b) {
+      const e = act.add(`Download ${b.id}`, true);
+      const a = document.createElement('a'); a.href = `/api/backups/download?id=${encodeURIComponent(b.id)}`; a.download = '';
+      document.body.append(a); a.click(); a.remove();
+      e.finish(true, `Started in your browser (${mSize(b.size)}). The file holds the appliance's data and passwords: keep it private.`);
+    }
+    function bkRestore(b) {
+      const body = { id: b.id };
+      let label;
+      if (b.kind === 'restore-point') {
+        if (!confirm(`Restore the restore point of ${mWhen(b.created)}?\n\nThe InfluxDB, Grafana and Portainer data go back to that moment: what was written since is lost. A restore point of how things are now is made first, so this can be undone.`)) return;
+        if (Object.keys(b.images || {}).length || b.files) {
+          body.data_only = !confirm(`Also put the container versions back to those of then${b.files ? ', and the appliance files to those of before that release' : ''}?\n\nOK: data and versions, exactly as they were (the newer versions are then skipped until a newer one comes out). Cancel: only the data; the containers stay on their current versions.`);
+        }
+        label = body.data_only ? 'Restoring the data...' : 'Restoring...';
+      } else if (b.kind === 'export') {
+        if (!confirm(`Import the export from ${b.source || 'another appliance'}?\n\nIts points are written into this appliance's buckets of the same name (created when missing), and its collector settings are restored. Importing twice is harmless.`)) return;
+        body.with_grafana = !!b.grafana && confirm('Also replace this appliance\'s Grafana (users, dashboards made in Grafana) with the one in the export?\n\nCancel keeps this appliance\'s Grafana.');
+        label = 'Importing the export...';
+      } else {
+        if (!confirm(`Put back the appliance files of ${b.branch ? 'before that branch install' : b.release || 'that release'}?\n\nThe appliance's scripts and page go back to that version; its data and containers stay as they are. Its services restart: reload the page in a minute.`)) return;
+        label = 'Putting back the appliance files...';
+      }
+      startMaint(label, '/api/backups/restore', body);
+    }
+    async function bkDelete(b) {
+      if (!confirm(`Delete ${b.kind === 'restore-point' ? 'the restore point' : b.kind === 'export' ? 'the export' : 'the appliance files'} of ${mWhen(b.created)}? This can't be undone.`)) return;
+      await runAction('Deleting a backup...', '/api/backups/delete', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.id }) },
+        (res, p) => p.message || 'Could not delete it.');
+      loadMaint(false);
+    }
+    async function bkUpload(file) {
+      const entry = act.add(`Uploading ${file.name}`);
+      const post = async (url, body, raw) => (await fetch(url, { method: 'POST', headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }, body })).json();
+      let start;
+      try { start = await post('/api/backups/upload/start', JSON.stringify({ name: file.name, size: file.size })); } catch (err) { start = { ok: false, message: String(err) }; }
+      if (!start.ok) { entry.finish(false, start.message || 'The upload could not start.'); return; }
+      const CHUNK = 16 * 1024 * 1024;
+      let offset = 0;
+      try {
+        while (offset < file.size) {
+          let body = null;
+          for (let attempt = 0; ; attempt++) {
+            try { body = await post(`/api/backups/upload?offset=${offset}`, file.slice(offset, Math.min(offset + CHUNK, file.size)), true); } catch (err) { body = null; }
+            if (body && (body.ok || typeof body.offset === 'number')) break;
+            if (body && body.message && !body.ok) throw new Error(body.message);
+            if (attempt >= 5) throw new Error('the connection keeps failing');
+            entry.status(`Connection lost, retrying in ${3 * (attempt + 1)}s...`);
+            await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+          }
+          offset = body.offset;
+          entry.status(`${Math.floor(100 * offset / file.size)}% of ${mSize(file.size)}`);
+          entry.progress(offset / file.size);
+        }
+      } catch (err) {
+        entry.finish(false, `Upload stopped: ${err.message || err}. Upload the file again.`);
+        return;
+      }
+      entry.status('Checking the file...');
+      let done;
+      try { done = await post('/api/backups/upload/finish', '{}'); } catch (err) { done = { ok: false, message: String(err) }; }
+      entry.finish(!!done.ok, done.message || 'The file could not be checked.');
+      loadMaint(false);
+    }
+    mEl('ctrUpdateBtn').addEventListener('click', () => {
+      if (!confirm('Update the containers now?\n\nA restore point is made first. Each container that has a newer image restarts on it (a few seconds each); one that doesn\'t come back is rolled back.')) return;
+      startMaint('Updating the containers...', '/api/containers/update');
+    });
+    mEl('ctrCheckBtn').addEventListener('click', async () => {
+      const r = await runAction('Checking Docker Hub for container updates...', '/api/containers/check', null, (res, p) => {
+        if (!res.ok || p.ok === false) return p.message || 'The check failed.';
+        const n = (p.images || []).filter((i) => i.update).length;
+        return n ? `${n} container${n > 1 ? 's have' : ' has'} a newer image: Update containers.` : 'Every container is on the newest image of its line.';
+      });
+      if (r && r.payload && r.payload.ok !== false && r.payload.images) maint.ctr = r.payload;
+      renderContainers();
+    });
+    mEl('bkCreateBtn').addEventListener('click', () => startMaint('Making a restore point...', '/api/backups/create', { kind: 'restore-point' }));
+    mEl('bkExportBtn').addEventListener('click', () => startMaint('Exporting for a new appliance...', '/api/backups/create', { kind: 'export' }));
+    mEl('bkUploadBtn').addEventListener('click', () => mEl('bkFile').click());
+    mEl('bkFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) bkUpload(f); });
+    loadMaint(true);
 
     // Setup > Internal networks: the appliance's own subnets (information) and the extra ones (APPLIANCE_EXTRA_LOCAL_SUBNETS).
     const subnets = { extra: [] };

@@ -1,0 +1,12 @@
+[Unit]
+Description=GO-EUC security scan of the running containers' images (Maintenance > Security scan)
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/bin/go-euc-security-scan.py run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
