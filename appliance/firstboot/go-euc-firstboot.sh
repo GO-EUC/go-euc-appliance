@@ -15,6 +15,8 @@ SUMMARY_FILE="${INSTALL_ROOT}/install-summary.txt"
 LOGIN_BANNER_FILE="/etc/issue"
 BOOTSTRAP_NETPLAN_FILE="/etc/netplan/01-go-euc-bootstrap-dhcp.yaml"
 STATIC_NETPLAN_FILE="/etc/netplan/99-go-euc-appliance.yaml"
+# DHCP on every wired interface: in the image, so a new appliance gets an address as soon as it boots.
+DHCP_NETPLAN_FILE="/etc/netplan/01-go-euc-dhcp.yaml"
 PUBLIC_DIR="${INSTALL_ROOT}/public"
 # config.txt holds every appliance credential. nginx serves it at https://<appliance>/config.txt
 # without a login, but only to clients on the appliance's local IPv4 subnet(s)
@@ -53,8 +55,15 @@ get_runtime_network_details() {
   RUNTIME_DNS="$(resolvectl dns 2>/dev/null | awk -F': ' 'NF>1 && $2 != "" {print $2}' | tr ' ' '\n' | grep -v '^$' | sort -u | paste -sd',' -)"
   [[ -n "${RUNTIME_DNS}" ]] || RUNTIME_DNS="$(awk '/^nameserver/ {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd',' -)"
 
+  # The console shows the interface's address live (agetty's \4), also when DHCP answers after this was written.
+  RUNTIME_IFACE_LIVE="${RUNTIME_IFACE:-$(ip -o link show 2>/dev/null | awk -F': ' '$2 != "lo" {print $2; exit}' || true)}"
   [[ -n "${RUNTIME_IFACE}" ]] || RUNTIME_IFACE="<unknown>"
   [[ -n "${RUNTIME_IP}" ]] || RUNTIME_IP="<unknown>"
+  if [[ -n "${RUNTIME_IFACE_LIVE}" ]]; then
+    RUNTIME_IP_SHOWN="\\4{${RUNTIME_IFACE_LIVE}}"
+  else
+    RUNTIME_IP_SHOWN="${RUNTIME_IP}"
+  fi
   [[ -n "${RUNTIME_GATEWAY}" ]] || RUNTIME_GATEWAY="<unknown>"
   [[ -n "${RUNTIME_DNS}" ]] || RUNTIME_DNS="<unknown>"
 }
@@ -66,13 +75,29 @@ write_issue_status() {
 
   get_runtime_network_details
 
-  # The break-glass password is only shown on the local console while setup is
-  # pending/running/failed. Once complete, credentials stay in root-only files.
-  if [[ "${status}" == "COMPLETE" ]]; then
-    access_block="Log in as ${APPLIANCE_LOGIN_USER_RESOLVED:-goeucadmin} and view credentials with:
-  sudo cat ${SUMMARY_FILE}"
+  # The goeucadmin login (web page, SSH, console). A password first boot generated is shown here, on the VM
+  # console only; one set in config.env (unattended deployment) is not.
+  if [[ "${APPLIANCE_LOGIN_PASSWORD_GENERATED:-}" == "true" && -n "${APPLIANCE_LOGIN_PASSWORD_RESOLVED:-}" ]]; then
+    access_block="Appliance login (web page https://<ip>/, SSH and this console):
+  username: ${APPLIANCE_LOGIN_USER_RESOLVED:-goeucadmin}
+  password: ${APPLIANCE_LOGIN_PASSWORD_RESOLVED}"
   else
-    access_block="If setup is running or failed, log in with break-glass account:
+    access_block="Appliance login: ${APPLIANCE_LOGIN_USER_RESOLVED:-goeucadmin} with the password you set."
+  fi
+  # Who else can sign in (the console wizard used to say this).
+  access_block="${access_block}
+GO-EUC members (go-euc.com Google accounts) can also sign in to the web page with Google.
+From outside your internal networks (a reverse proxy, the GO-EUC tunnel), only Google gets in."
+  # The break-glass password is only shown while setup is running or failed. Once complete, credentials stay in
+  # root-only files.
+  if [[ "${status}" == "COMPLETE" ]]; then
+    access_block="${access_block}
+
+All credentials: sudo cat ${SUMMARY_FILE}"
+  else
+    access_block="${access_block}
+
+If setup is running or failed, you can also log in with the break-glass account:
   username: ${BREAK_GLASS_USER_RESOLVED:-recovery}
   password: ${BREAK_GLASS_PASSWORD_RESOLVED:-<see ${BREAK_GLASS_ENV_FILE}>}"
   fi
@@ -88,7 +113,7 @@ Deployment status:
 Current network:
   hostname: ${RUNTIME_HOSTNAME}
   interface: ${RUNTIME_IFACE}
-  ip: ${RUNTIME_IP}
+  ip: ${RUNTIME_IP_SHOWN}
   gateway: ${RUNTIME_GATEWAY}
   dns: ${RUNTIME_DNS}
 
@@ -141,6 +166,26 @@ ensure_firstboot_prereqs() {
   systemctl enable --now open-vm-tools >/dev/null 2>&1 || true
 }
 
+# Easy to read off the console and type: lower case without look-alikes (0/o, 1/l/i), in three groups of four
+# (about 59 bits).
+generate_readable_password() {
+  python3 -c 'import secrets
+alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+print("-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3)), end="")'
+}
+
+# Keeps one setting in config.env (shell-quoted), replacing an earlier value.
+set_config_value() {
+  local key="$1" value="$2" tmp=""
+  mkdir -p "$(dirname "${CONFIG_FILE}")"
+  touch "${CONFIG_FILE}"
+  tmp="$(mktemp)"
+  grep -Ev "^${key}=" "${CONFIG_FILE}" > "${tmp}" || true
+  printf '%s=%q\n' "${key}" "${value}" >> "${tmp}"
+  install -m 600 "${tmp}" "${CONFIG_FILE}"
+  rm -f "${tmp}"
+}
+
 generate_password() {
   local length="${1:-16}"
   python3 -c 'import secrets, string, sys
@@ -169,9 +214,16 @@ create_appliance_login() {
   baked_rotated="$(read_break_glass_value BREAK_GLASS_ROTATED)"
 
   APPLIANCE_LOGIN_USER_RESOLVED="${APPLIANCE_LOGIN_USER:-goeucadmin}"
-  # The goeucadmin default only exists so the console wizard can be reached;
-  # the wizard requires a new password before setup continues.
-  APPLIANCE_LOGIN_PASSWORD_RESOLVED="${APPLIANCE_LOGIN_PASSWORD:-goeucadmin}"
+  # The goeucadmin password: from config.env (unattended deployment), otherwise generated once per VM, kept in
+  # config.env (so a reboot during setup keeps it) and shown on the console banner.
+  if [[ -n "${APPLIANCE_LOGIN_PASSWORD:-}" && "${APPLIANCE_LOGIN_PASSWORD}" != "goeucadmin" ]]; then
+    APPLIANCE_LOGIN_PASSWORD_RESOLVED="${APPLIANCE_LOGIN_PASSWORD}"
+  else
+    APPLIANCE_LOGIN_PASSWORD_RESOLVED="$(generate_readable_password)"
+    APPLIANCE_LOGIN_PASSWORD_GENERATED="true"
+    set_config_value APPLIANCE_LOGIN_PASSWORD "${APPLIANCE_LOGIN_PASSWORD_RESOLVED}"
+    set_config_value APPLIANCE_LOGIN_PASSWORD_GENERATED true
+  fi
   BREAK_GLASS_USER_RESOLVED="${BREAK_GLASS_USER:-${baked_user:-recovery}}"
   if [[ -n "${BREAK_GLASS_PASSWORD:-}" ]]; then
     BREAK_GLASS_PASSWORD_RESOLVED="${BREAK_GLASS_PASSWORD}"
@@ -225,7 +277,7 @@ write_web_auth() {
   printf '%s:%s\n' "${APPLIANCE_LOGIN_USER_RESOLVED}" "${hash}" > "${NGINX_HTPASSWD_FILE}"
   # nginx workers (non-root inside the container) must be able to read the hash file.
   chmod 644 "${NGINX_HTPASSWD_FILE}"
-  # Google sign-in's nginx includes (sso-http.conf, sso-server.conf): default.conf needs them; "off" until set up.
+  # The sign-in nginx includes (sso-http.conf, sso-server.conf): default.conf needs them (from outside, only Google).
   /usr/local/bin/go-euc-sso.py render >/dev/null || echo "[firstboot] WARN: go-euc-sso.py render failed" >&2
 }
 
@@ -240,14 +292,14 @@ configure_ssh_access() {
     return 0
   fi
 
-  # Password-based SSH for break-glass and appliance users (runs after the console wizard).
+  # Password-based SSH for break-glass and appliance users (runs once goeucadmin has a password of its own).
   # sshd uses the FIRST value it reads for each option, and the Ubuntu cloud image ships
   # /etc/ssh/sshd_config.d/60-cloudimg-settings.conf with "PasswordAuthentication no", which
   # overrides anything in sshd_config. Our own drop-in sorts first, so it takes effect.
   mkdir -p /etc/ssh/sshd_config.d
   cat > /etc/ssh/sshd_config.d/10-go-euc.conf <<'CONF'
 # GO-EUC appliance: password login for goeucadmin and the break-glass account (enabled only
-# after the console wizard has replaced the default password). Keys keep working as well.
+# after first boot has given goeucadmin a password of its own). Keys keep working as well.
 PasswordAuthentication yes
 KbdInteractiveAuthentication no
 CONF
@@ -326,7 +378,7 @@ GO-EUC Web
   URL:      ${https_base}/goeucweb/
 
 InfluxDB
-  URL:      https://${host_ip}:8086/  (API also at ${https_base}/influx)
+  URL:      ${https_base}/influx/  (also https://${host_ip}:8086/; API at ${https_base}/influx)
   Username: ${saved_influx_user}
   Password: ${saved_influx_password}
   Org:      ${saved_influx_org}
@@ -425,10 +477,6 @@ Bucket=Proxmox
 Token=${saved_proxmox_token}
 TokenScope=write-only (Proxmox bucket)
 EOF
-  # Anthropic API key (landing page > Testing), when one was saved.
-  if [[ -n "${SAVED_ANTHROPIC_API_KEY:-}" ]]; then
-    printf '\nAnthropic\nApiKey=%s\n' "${SAVED_ANTHROPIC_API_KEY}" >> "${PUBLIC_CONFIG_FILE}"
-  fi
   # Contains every appliance credential: readable by root and the nginx container's workers only.
   chown "root:${NGINX_CONTAINER_GID}" "${PUBLIC_CONFIG_FILE}"
   chmod 640 "${PUBLIC_CONFIG_FILE}"
@@ -467,6 +515,13 @@ bootstrap_dhcp_network() {
     echo "[firstboot] Bootstrap DHCP not needed; IP already present (${current_ip})."
     return 0
   fi
+  # The appliance's own DHCP file already asks on every wired interface (with the MAC as client id). A second
+  # definition for the same interface would win in networkd with another client id, and the next boot removes it
+  # again: two different DHCP identities, so possibly two addresses.
+  if [[ -f "${DHCP_NETPLAN_FILE}" ]]; then
+    echo "[firstboot] No address from DHCP yet; ${DHCP_NETPLAN_FILE} keeps asking."
+    return 0
+  fi
 
   if [[ -z "${iface}" ]]; then
     echo "[firstboot] No network interface detected for bootstrap DHCP."
@@ -489,13 +544,56 @@ EOF
 }
 
 apply_hostname_config() {
-  local new_name="${APPLIANCE_NAME:-${APPLIANCE_HOSTNAME:-}}"
+  local new_name="${APPLIANCE_NAME:-${APPLIANCE_HOSTNAME:-}}" current="" mac=""
+  if [[ -z "${new_name}" ]]; then
+    # No name given (no wizard any more): the image's generic name becomes goeuc-<end of the MAC address>, so every
+    # appliance has its own name in DHCP leases and DNS (sudo hostnamectl set-hostname changes it later).
+    current="$(hostname 2>/dev/null || true)"
+    case "${current}" in
+      ""|ubuntu|localhost|localhost.localdomain)
+        mac="$(cat "/sys/class/net/$(detect_primary_interface)/address" 2>/dev/null | tr -d ':' || true)"
+        [[ -n "${mac}" ]] && new_name="goeuc-${mac: -6}" || new_name="goeuc-appliance"
+        set_config_value APPLIANCE_NAME "${new_name}"
+        ;;
+    esac
+  fi
   if [[ -n "${new_name}" ]]; then
     hostnamectl set-hostname "${new_name}" || true
   fi
 }
 
+# Same file as build-appliance.sh bakes into the image and go-euc-change-ip writes for "dhcp".
+write_dhcp_netplan() {
+  cat > "${DHCP_NETPLAN_FILE}" <<'EOF'
+# GO-EUC appliance: DHCP on the wired interfaces (go-euc-change-ip <ip/prefix> switches to a static address).
+network:
+  version: 2
+  ethernets:
+    go-euc-en:
+      match: {name: "en*"}
+      dhcp4: true
+      dhcp-identifier: mac
+      optional: true
+    go-euc-eth:
+      match: {name: "eth*"}
+      dhcp4: true
+      dhcp-identifier: mac
+      optional: true
+EOF
+  chmod 600 "${DHCP_NETPLAN_FILE}"
+}
+
+wait_for_address() {  # wait_for_address <seconds>: until an interface has a global IPv4 address
+  local i
+  for ((i = 0; i < $1; i += 2)); do
+    [[ -n "$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 != "docker0" && $2 !~ /^(br-|veth)/')" ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
 apply_network_config() {
+  local mode="${APPLIANCE_NET_MODE:-}"
   local static_ip="${APPLIANCE_STATIC_IP_CIDR:-}"
   local netmask="${APPLIANCE_NETMASK:-}"
   local gateway="${APPLIANCE_GATEWAY:-}"
@@ -503,6 +601,29 @@ apply_network_config() {
   local iface="${APPLIANCE_NET_IFACE:-$(detect_primary_interface)}"
   local dns_yaml=""
   local prefix=""
+
+  # DHCP unless a static address was chosen (an older config.env has no APPLIANCE_NET_MODE).
+  if [[ -z "${mode}" ]]; then
+    [[ -n "${static_ip}" ]] && mode="static" || mode="dhcp"
+  fi
+  if [[ "${mode}" == "dhcp" ]]; then
+    # Only touch netplan when something changes: every "netplan apply" drops the DHCP lease and asks again, and a
+    # DHCP server may then hand out another address.
+    local changed=""
+    [[ -f "${DHCP_NETPLAN_FILE}" ]] || { write_dhcp_netplan; changed=1; }
+    for f in "${STATIC_NETPLAN_FILE}" "${BOOTSTRAP_NETPLAN_FILE}"; do
+      [[ -f "${f}" ]] && { rm -f "${f}"; changed=1; }
+    done
+    if [[ -n "${changed}" ]]; then
+      echo "[firstboot] Network: DHCP (configuration updated)."
+      netplan generate || true
+      netplan apply || true
+    else
+      echo "[firstboot] Network: DHCP (unchanged; keeping the current lease)."
+    fi
+    wait_for_address 60 || echo "[firstboot] WARN: no address from DHCP yet."
+    return 0
+  fi
 
   if [[ -z "${static_ip}" || -z "${iface}" ]]; then
     return 0
@@ -573,7 +694,8 @@ EOF
 EOF
   fi
 
-  rm -f "${BOOTSTRAP_NETPLAN_FILE}" || true
+  # A static address replaces DHCP: netplan would otherwise also run DHCP on the interface.
+  rm -f "${BOOTSTRAP_NETPLAN_FILE}" "${DHCP_NETPLAN_FILE}" || true
   netplan generate
   netplan apply
 }
@@ -658,13 +780,15 @@ if [[ -n "${DASHBOARDS_ZIP_URL:-}" ]]; then
 fi
 
 create_appliance_login
-if [[ ! -f "${CONSOLE_CONFIG_MARKER}" ]]; then
-  write_issue_status "PENDING-CONSOLE-CONFIG" "Log in on console to run the initial hostname/IP wizard."
-  exit 0
-fi
+# The login has a password of its own now (generated, or from config.env), so SSH may
+# accept passwords (go-euc-ensure-ssh.sh checks this marker).
+date -u +"%Y-%m-%dT%H:%M:%SZ" > "${CONSOLE_CONFIG_MARKER}"
+chmod 600 "${CONSOLE_CONFIG_MARKER}"
+# The image asks DHCP for an address at boot: give it a moment, so the banner shows the address, gateway and DNS.
+wait_for_address 30 || true
 
 write_issue_status "INITIALIZING" "Monitoring services setup is running. This can take 10-20 minutes."
-# Network first: the package installs below need the configured (static) address.
+# Network first: the package installs below need the configured address (DHCP or static).
 apply_hostname_config
 apply_network_config
 bootstrap_dhcp_network
@@ -739,11 +863,13 @@ PY
   tag="${location##*/}"
   version="${tag#v}"
 
+  # InfluxData publishes the Windows build on its own download server, not as a GitHub release asset; the GitHub URL
+  # stays as a fallback. A HEAD request each, quietly: a 404 on the fallback isn't an error.
   for candidate in \
-    "https://github.com/influxdata/telegraf/releases/download/${tag}/telegraf-${version}_windows_amd64.zip" \
-    "https://dl.influxdata.com/telegraf/releases/telegraf-${version}_windows_amd64.zip"
+    "https://dl.influxdata.com/telegraf/releases/telegraf-${version}_windows_amd64.zip" \
+    "https://github.com/influxdata/telegraf/releases/download/${tag}/telegraf-${version}_windows_amd64.zip"
   do
-    if [[ -n "${tag}" && -n "${version}" ]] && curl -fLSs -o /dev/null "${candidate}"; then
+    if [[ -n "${tag}" && -n "${version}" ]] && curl -fsIL -o /dev/null "${candidate}"; then
       printf '%s' "${candidate}"
       return 0
     fi
@@ -877,9 +1003,16 @@ EOF
   cat > "${NGINX_CONF_DIR}/default.conf" <<'EOF'
 # The HTTP -> HTTPS redirect below includes the HTTPS port when it is not 443; it is rewritten
 # by go-euc-set-ports (landing page: Setup > 2 Web ports).
-# InfluxDB UI and API on InfluxDB's usual port, over TLS. Its web UI only works at the root
-# of a host:port (it loads /<hash>.js and calls /api/v2), so it cannot live under /influx/.
+# InfluxDB UI and API on InfluxDB's usual port, over TLS (for tools that want InfluxDB at the
+# root of a host:port). The web UI also runs under /influx/ on the web server, below.
 include /etc/nginx/auth/sso-http.conf;
+
+# GO-EUC Web: the image since December 2026 (nginx, unprivileged) listens on 8080; the older one on 80. Both are
+# listed so the site keeps working whichever image runs (go-euc-local-access.sh adds this to older configs).
+upstream goeucweb_site {
+  server goeucweb:8080;
+  server goeucweb:80 backup;
+}
 
 server {
   listen 8086 ssl;
@@ -957,13 +1090,17 @@ server {
     proxy_set_header Connection "upgrade";
   }
 
-  # InfluxDB API under /influx (Telegraf clients, Proxmox Metric Server "API Path Prefix").
+  # InfluxDB API and web UI under /influx (Telegraf clients, Proxmox Metric Server "API Path Prefix").
   # InfluxDB has no base-path option, so the prefix is stripped here (trailing slash on
-  # proxy_pass). The web UI is on https://<appliance>:8086/ instead.
+  # proxy_pass), and the UI's page and script loader are rewritten to load from /influx/; its
+  # API calls go to /api/v2/ below, and its /health check to /health (sso-server.conf).
   # InfluxDB API at the root of 443 as well (/api/v2/...), for clients that need InfluxDB at a
   # plain https://host address (e.g. benchmarkle, OBUX). More specific than /api/ below, which is
   # the appliance's own API. Token-protected, like /influx/.
   location /api/v2/ {
+    # From outside: an API token, or the appliance's sign-in (go-euc-sso.py).
+    auth_request /goeuc-influx-gate;
+    error_page 401 = @goeuc_signin;
     client_max_body_size 32m;
     proxy_pass http://influxdb:8086;
     proxy_set_header Host $host;
@@ -973,9 +1110,27 @@ server {
   }
 
   location /influx/ {
+    # From outside: an API token, or the appliance's sign-in (go-euc-sso.py).
+    auth_request /goeuc-influx-gate;
+    error_page 401 = @goeuc_signin;
     # Telegraf batches and Proxmox Metric Server pushes (default max body 25 MB) exceed nginx's 1 MB default.
     client_max_body_size 32m;
     proxy_pass http://influxdb:8086/;
+    # InfluxDB's web interface under /influx/ (go-euc-sso.py): its page and script loader are told the path.
+    proxy_set_header Accept-Encoding "";
+    sub_filter_types text/javascript application/javascript;
+    sub_filter_once off;
+    sub_filter '<base href="/">' '<base href="/influx/">';
+    sub_filter '<base href="">' '';
+    sub_filter 'data-basepath=""' 'data-basepath="/influx"';
+    sub_filter 'src="/' 'src="/influx/';
+    sub_filter 'href="/favicon' 'href="/influx/favicon';
+    sub_filter 'o.p="/"' 'o.p="/influx/"';
+    # Its query service worker (a script under /influx/) works on /api/v2/query.
+    add_header Service-Worker-Allowed "/api/v2/";
+    # Not kept by Cloudflare or the browser: a copy from before the rewrite leaves the page blank.
+    proxy_hide_header Cache-Control;
+    add_header Cache-Control "private, no-cache" always;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1005,7 +1160,9 @@ server {
   location /goeucweb/ {
     auth_request /goeuc-gate;
     error_page 401 = @goeuc_signin;
-    proxy_pass http://goeucweb:80/;
+    proxy_pass http://goeucweb_site/;
+    # Its redirects are root-relative (/news/): keep them under /goeucweb/.
+    proxy_redirect / /goeucweb/;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1020,6 +1177,20 @@ server {
     error_page 401 = @goeuc_signin;
     client_max_body_size 20m;
     proxy_pass http://unix:/run/go-euc/api.sock:/api/iso/upload;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+
+  # Backup uploads (Maintenance > Backups): 16 MB chunks too.
+  location = /api/backups/upload {
+    auth_basic $goeuc_basic;
+    auth_basic_user_file /etc/nginx/auth/htpasswd;
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
+    client_max_body_size 20m;
+    proxy_pass http://unix:/run/go-euc/api.sock:/api/backups/upload;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1043,9 +1214,12 @@ server {
     proxy_set_header X-Forwarded-Proto https;
   }
 
-  # Telegraf downloads: same login as the landing page, with a file listing (the folder has no
-  # index.html, so without autoindex /telegraf/ itself would return 403).
+  # Telegraf downloads: a signed-in browser (session), or the appliance username and password (Windows machines),
+  # with a file listing (the folder has no index.html, so without autoindex /telegraf/ itself would return 403).
   location ^~ /telegraf/ {
+    limit_req zone=goeuc_files burst=20 nodelay;
+    satisfy any;
+    auth_request /goeuc-telegraf-session;
     auth_basic "GO-EUC Appliance";
     auth_basic_user_file /etc/nginx/auth/htpasswd;
     root /usr/share/nginx/html;
@@ -1059,7 +1233,8 @@ server {
   # if it is missing, the glob matches nothing and everyone is denied.
   location = /config.txt {
     auth_basic off;
-    # A reverse proxy's requests come from its own (often local) address: anything that passed through one
+    if ($goeuc_tunnel) { return 403; }
+    # Never through the GO-EUC tunnel (above), and a reverse proxy's requests come from its own (often local) address: anything that passed through one
     # (it adds X-Forwarded-For or Forwarded) is refused, so the file never reaches the internet that way.
     if ($http_x_forwarded_for) { return 403; }
     if ($http_forwarded) { return 403; }
@@ -1085,6 +1260,12 @@ EOF
   mkdir -p "${PUBLIC_DIR}/assets"
   cp -f /opt/go-euc-installer/web/assets/* "${PUBLIC_DIR}/assets/" 2>/dev/null || true
   chmod 755 "${PUBLIC_DIR}/assets"; chmod 644 "${PUBLIC_DIR}/assets/"* 2>/dev/null || true
+  # The sign-in page (/login, served without a login; go-euc-sso.py render also keeps it up to date).
+  if [[ -d /opt/go-euc-installer/web/login ]]; then
+    mkdir -p "${PUBLIC_DIR}/login"
+    cp -f /opt/go-euc-installer/web/login/* "${PUBLIC_DIR}/login/"
+    chmod 755 "${PUBLIC_DIR}/login"; chmod 644 "${PUBLIC_DIR}/login/"*
+  fi
   # Research Builder (Testing > Run a research > Design a research): a static page behind the appliance login.
   if [[ -d /opt/go-euc-installer/web/builder ]]; then
     mkdir -p "${PUBLIC_DIR}/builder"
@@ -1128,6 +1309,8 @@ EOF
                  padding: 4px 10px; border: 2px solid rgba(255,255,255,.2); border-radius: 24px; }
     nav a { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-left: 24px; }
     nav a:first-child { margin-left: 0; }
+    nav a.signout { color: var(--accent); }
+    nav a.signout:hover { color: #fff; }
     .hero { max-width: 1340px; margin: 0 auto; padding: 72px 20px 40px; }
     .hero h1 { font-size: 48px; line-height: 1.05; font-weight: 900; letter-spacing: -1.5px; color: #fff; margin: 0 0 12px; }
     .hero p { font-size: 18px; color: var(--muted); margin: 0; max-width: 760px; }
@@ -1160,7 +1343,7 @@ EOF
     label { display: block; font-weight: 700; font-size: 14px; margin: 14px 0 6px; color: #fff; }
     label.check { font-weight: 500; display: flex; gap: .55rem; align-items: center; color: var(--text); }
     input[type=radio], input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
-    input[type=text], input[type=email], input[type=password] { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500;
+    input[type=text], input[type=email], input[type=password], textarea { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500;
       color: var(--text); background: var(--bg-deep); border: 2px solid transparent; border-radius: 8px; outline: none; transition: border-color .2s ease-in-out; }
     select { width: 100%; padding: 14px 16px; font-family: var(--font); font-size: 15px; font-weight: 500; color: var(--text);
              background: var(--bg-deep); border: 2px solid transparent; border-radius: 8px; outline: none; }
@@ -1185,6 +1368,17 @@ EOF
     table.kv { border-collapse: collapse; font-size: 13px; margin-top: 8px; width: 100%; }
     table.kv td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; word-break: break-all; }
     table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 1%; }
+    table.scan { border-collapse: collapse; font-size: 13px; margin-top: 12px; width: 100%; }
+    table.scan th { text-align: left; color: var(--muted); font-weight: 700; padding: 6px 8px; }
+    table.scan td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; }
+    table.scan td.bad { color: var(--danger); font-weight: 700; }
+    table.scan td .sub { color: var(--muted); font-size: 12px; }
+    table.scan td.actions { white-space: nowrap; text-align: right; }
+    table.scan td.actions button { margin: 0 0 4px 6px; }
+    .scan-findings { margin-top: 8px; }
+    .scan-findings details { margin-top: 8px; }
+    .scan-findings ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+    .scan-findings li span { color: var(--muted); }
 
     /* Setup: numbered steps under small sub-headings. Cloud Providers: Azure, AWS and Google Cloud cards side by side. */
     h3.subhead { margin: 36px 0 14px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
@@ -1264,7 +1458,7 @@ EOF
     .iso-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px; }
     .iso-foot .hint { flex: 1; margin: 0; }
     .runner-box { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 2px; }
-    /* Wizard pop-ups (Nutanix CE, VMware vSphere, Google sign-in) */
+    /* Wizard pop-ups (Nutanix CE, VMware vSphere, Proxmox VE) */
     dialog.wizard { width: min(780px, 94vw); max-height: 90vh; padding: 0; border: none; border-radius: 16px; background: var(--panel);
                     color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.6); flex-direction: column; }
     dialog.wizard[open] { display: flex; }
@@ -1357,6 +1551,7 @@ EOF
         <a href="#telegraf">Telegraf</a>
         <a href="#maintenance">Maintenance</a>
         <a href="#activity">Activity</a>
+        <a href="/login" id="signOut" class="signout" hidden>Sign out</a>
       </nav>
     </div>
   </header>
@@ -1385,7 +1580,7 @@ EOF
         </a>
         <a class="card tile" id="influxTile" href="/influx/">
           <h3>InfluxDB</h3>
-          <p>Time-series database (Performance, Tests and Proxmox buckets), on port 8086.</p>
+          <p>Time-series database (Performance, Tests and Proxmox buckets), with its own login.</p>
           <span class="go">Open &rarr;</span>
         </a>
         <a class="card tile" href="/portainer/">
@@ -1408,7 +1603,7 @@ EOF
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 and 5 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Then set up where research runs: <a href="#clouds">Cloud Providers</a> and/or <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
+      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); step 4 lets Claude design research on your GO-EUC Claude Team seat, and step 5 connects the appliance to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Then set up where research runs: <a href="#clouds">Cloud Providers</a> and/or <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
       <h3 class="subhead">Access</h3>
       <div class="grid wide">
       <div class="card step" id="hostnameCard">
@@ -1446,7 +1641,7 @@ EOF
       </div>
       <div class="card step" id="subnetsCard">
         <h3>Internal networks <span id="subnetsBadge" class="badge">checking...</span></h3>
-        <p>Networks the appliance trusts as internal. On them <code>/config.txt</code> (every appliance password) answers without a login, and, with Google sign-in on, the appliance login keeps working instead of Google. Requests through a reverse proxy never count as internal.</p>
+        <p>Networks the appliance trusts as internal. On them the appliance password works and <code>/config.txt</code> (every appliance password) answers without a login. <strong>From outside</strong> (a client on another network, a reverse proxy, port forwarding or the GO-EUC tunnel), only <em>Continue with Google</em> by a GO-EUC member gets in: this page, the Research Builder, Grafana (signed in as the Google address), Portainer and GO-EUC Web. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads. Requests through a reverse proxy never count as internal. Add your own other subnets here, so the password keeps working there.</p>
         <table class="kv" id="subnetsOwn"></table>
         <form id="subnetsForm">
           <label for="subnetsExtra">Trust another network</label>
@@ -1455,19 +1650,78 @@ EOF
           <button class="primary" type="submit">Add network</button>
         </form>
       </div>
+      <div class="card step" id="networkCard">
+        <h3>Network <span id="netBadge" class="badge">checking...</span></h3>
+        <p>The appliance's own address. It starts on DHCP; with a DHCP reservation for its MAC address it keeps the same address. A static address doesn't need the DHCP server.</p>
+        <table class="kv" id="netNow" hidden></table>
+        <form id="netForm">
+          <label class="check"><input type="radio" name="netMode" value="dhcp" id="netModeDhcp"> DHCP</label>
+          <label class="check"><input type="radio" name="netMode" value="static" id="netModeStatic"> Static address</label>
+          <div id="netStatic" hidden>
+            <label for="netAddress">Address with prefix</label>
+            <input id="netAddress" type="text" placeholder="192.168.1.50/24" autocomplete="off" spellcheck="false">
+            <label for="netGateway">Gateway</label>
+            <input id="netGateway" type="text" placeholder="192.168.1.1" autocomplete="off" spellcheck="false">
+            <label for="netDns">DNS servers</label>
+            <input id="netDns" type="text" placeholder="192.168.1.1, 1.1.1.1" autocomplete="off" spellcheck="false">
+          </div>
+          <button class="primary" type="submit">Apply</button>
+        </form>
+        <p class="hint">Safe to try: unless you reach this page at the new address within 5 minutes (it confirms by itself once it loads there), the appliance goes back to its current settings. Telegraf configs and <code>config.txt</code> follow the new address; Telegraf already installed on Windows machines needs the new config, unless a public host name is set (step 1).</p>
+        <p class="hint" id="netInfo"></p>
+      </div>
+      <div class="card step" id="tunnelCard">
+        <h3>GO-EUC tunnel <span id="tunnelBadge" class="badge">checking...</span></h3>
+        <p>Open this appliance from anywhere at <strong>https://&lt;your first name&gt;.go-euc.com</strong>: no public IP, port forwarding or certificate needed. Sign in with your GO-EUC Google account and GO-EUC's sign-in relay creates a Cloudflare Tunnel for you; the appliance only connects out, to Cloudflare.</p>
+        <p class="hint" id="tunnelLinkLine" hidden>Address: <a id="tunnelLink" target="_blank" rel="noopener"></a></p>
+        <table class="kv" id="tunnelNow" hidden></table>
+        <form id="tunnelAccessForm" hidden>
+          <label>Who can open it through the tunnel</label>
+          <label class="check"><input type="radio" name="tunnelAccess" value="owner"> Only <span id="tunnelOwner">the person who set it up</span></label>
+          <label class="check"><input type="radio" name="tunnelAccess" value="list"> The owner and these GO-EUC members</label>
+          <div id="tunnelAllowPart" hidden>
+            <input id="tunnelAllow" type="text" placeholder="alice@go-euc.com, bob@go-euc.com" autocomplete="off" spellcheck="false">
+          </div>
+          <label class="check"><input type="radio" name="tunnelAccess" value="members"> Every GO-EUC member</label>
+          <button class="primary" type="submit">Save</button>
+        </form>
+        <p class="hint">Through the tunnel only <strong>Continue with Google</strong> by the people chosen above gets in (this page, the Research Builder, Grafana, Portainer, GO-EUC Web); the password works on the local network only. Machines keep their own access: the InfluxDB API with its token, and the Telegraf downloads. <code>config.txt</code> is never served through it. The address becomes the <a href="#hostnameCard">public host name</a>, so the Telegraf configs use it. One tunnel per member: setting one up on another appliance moves your address there.</p>
+        <p class="hint" id="tunnelInfo"></p>
+        <button id="tunnelStartBtn" class="primary" type="button">Set up with Google</button>
+        <button id="tunnelRemoveBtn" type="button" hidden>Remove</button>
+      </div>
       </div>
 
-      <h3 class="subhead">GitHub, Anthropic and sign-in</h3>
+      <h3 class="subhead">Claude and GitHub</h3>
       <div class="grid wide">
-        <div class="card step" id="anthropicCard">
-          <h3><span class="step__no">4</span> Anthropic API key <span id="anthropicBadge" class="badge">checking...</span></h3>
-          <p>Used by the analysis after each research (conclusion and website charts) as the <code>ANTHROPIC_API_KEY</code> secret of your environment, and by the Research Builder's <em>Ask Claude</em>. Stored on the appliance and listed in <code>config.txt</code>. Optional; save it before step 5 so the environment gets it (or run step 5 again later).</p>
-          <form id="anthropicForm">
-            <label for="anthropicKey">API key</label>
-            <input id="anthropicKey" name="key" type="password" autocomplete="off" placeholder="sk-ant-...">
-            <button class="primary" type="submit">Save key</button>
-            <button id="anthropicClearBtn" type="button">Remove</button>
+        <div class="card step" id="claudeCard">
+          <h3><span class="step__no">4</span> Claude (GO-EUC Team seat) <span id="claudeBadge" class="badge">checking...</span></h3>
+          <p>With your own seat of GO-EUC's Claude Team plan, the Research Builder's <em>Ask Claude</em> runs Claude Code as an agent on the appliance: it reads benchmarkle's guides itself and checks its design with the builder's rules before you see it. It runs in a throwaway container that can only read the guides. Stored root-only, never in <code>config.txt</code>.</p>
+          <ol class="hint">
+            <li>On your own computer, with Claude Code signed in to your GO-EUC account: <code>claude setup-token</code></li>
+            <li>Paste the token it prints (<code>sk-ant-oat...</code>, valid for a year) below. Saving needs a sign-in with <strong>Continue with Google</strong> (your GO-EUC account).</li>
+          </ol>
+          <form id="claudeForm">
+            <label for="claudeToken">Claude token</label>
+            <input id="claudeToken" name="token" type="password" autocomplete="off" placeholder="sk-ant-oat...">
+            <button class="primary" type="submit">Save token</button>
+            <button id="claudeClearBtn" type="button">Remove</button>
           </form>
+          <details id="mcpDetails">
+            <summary>Connect your own Claude Code to this appliance</summary>
+            <p>Lets Claude Code on your computer hand Testing work to the appliance: design a research with the appliance's agent, check it, open the pull request, start and follow runs. Claude Code asks you before each step unless you allow it. Works on the appliance's own network only.</p>
+            <form id="mcpForm">
+              <label for="mcpName">Name of the new access token</label>
+              <input id="mcpName" name="name" type="text" maxlength="60" placeholder="my laptop">
+              <button class="primary" type="submit">Make a token</button>
+            </form>
+            <div id="mcpNew" hidden>
+              <p>Run this on your computer (the token is shown only now):</p>
+              <pre id="mcpCommand" class="cmd"></pre>
+              <p class="hint">A self-signed certificate on the appliance: start Claude Code with <code>NODE_EXTRA_CA_CERTS</code> pointing at a copy of the appliance's certificate, or use its Let's Encrypt address.</p>
+            </div>
+            <ul id="mcpTokens" class="hint"></ul>
+          </details>
         </div>
         <div class="card step" id="githubCard">
           <h3><span class="step__no">5</span> GitHub access <span id="githubBadge" class="badge">checking...</span> <span id="envBadge" class="badge">no environment</span></h3>
@@ -1492,7 +1746,7 @@ EOF
             <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
           </details>
           <h4>Your environment</h4>
-          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1), a token for its Tests, Performance and OBUX buckets, and the Anthropic key (step 4). Run it again after changing the key or the public host name.</p>
+          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1) and a token for its Tests, Performance and OBUX buckets. Run it again after changing the public host name.</p>
           <form id="envForm">
             <label for="bmName">Your full name</label>
             <input id="bmName" name="name" type="text" placeholder="Jane Doe">
@@ -1508,14 +1762,6 @@ EOF
             <button id="runnerSetupBtn" class="primary small" type="button">Start runner</button>
             <button id="runnerRemoveBtn" class="small" type="button" hidden>Remove runner</button>
           </div>
-        </div>
-        <div class="card step" id="ssoCard">
-          <h3><span class="step__no">6</span> Google sign-in <span id="ssoBadge" class="badge">checking...</span></h3>
-          <p>Everything people open from outside your network (through your reverse proxy or port forwarding) asks for a Google sign-in by an address you allow, with Google's 2-step verification, instead of the appliance password: this page, the Research Builder, Grafana, Portainer and GO-EUC Web. Your local network keeps the appliance login, so a Google problem can't lock you out. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads.</p>
-          <p class="hint" id="ssoInfo"></p>
-          <button id="ssoSetupBtn" class="primary" type="button">Set up Google sign-in...</button>
-          <button id="ssoOffBtn" type="button" hidden>Switch off</button>
-          <button id="ssoForgetBtn" type="button" hidden>Remove</button>
         </div>
       </div>
 
@@ -1785,7 +2031,7 @@ EOF
             <div class="hint" id="bmResearchInfo"></div>
             <div class="hint" id="bmReadyInfo" style="color:#f0b429"></div>
             <label class="check"><input type="checkbox" id="bmValidateOnly" checked> Validate only (no cloud resources, no cost)</label>
-            <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards (statistics, and with the Anthropic key a conclusion and charts)</label>
+            <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards</label>
             <button id="bmRunBtn" class="primary" type="button">Start</button>
           </div>
           <div>
@@ -1825,12 +2071,12 @@ EOF
       <div class="grid wide">
       <div class="card">
         <h3>Full appliance update</h3>
-        <p>Updates Ubuntu packages, refreshes the pinned container images (InfluxDB, Grafana, Portainer, GO-EUC Web, nginx and any enabled collectors), reloads the dashboard bundle, refreshes the Telegraf package and configs, and updates the local-subnet access list. This can take a while.</p>
+        <p>Updates Ubuntu packages, updates the containers (see <em>Containers</em>: a restore point first, and a rollback when one doesn't come back), reloads the dashboard bundle, refreshes the Telegraf package and configs, and updates the local-subnet access list. This can take a while.</p>
         <button id="fullUpdateBtn" type="button">Run Full Appliance Update</button>
       </div>
       <div class="card" id="releaseCard">
         <h3>Appliance release <span id="relBadge" class="badge">checking...</span></h3>
-        <p>The appliance's own scripts and pages come with its release. When GitHub has a newer one, <em>Update appliance</em> runs the full update and then installs the new release's scripts and pages in place, restarting the appliance's services (every replaced file is backed up first, and put back if a step fails). The page also shows a notice when benchmarkle supports something this appliance doesn't know yet.</p>
+        <p>The appliance's own scripts and pages come with its release. When GitHub has a newer one, <em>Update appliance</em> runs the full update and then installs the new release's scripts and pages in place, restarting the appliance's services (a restore point is made and every replaced file is backed up first; the files are put back if a step fails). The page also shows a notice when benchmarkle supports something this appliance doesn't know yet.</p>
         <table class="kv" id="relSummary" hidden></table>
         <div class="iso__actions">
           <button id="relUpdateBtn" class="primary" type="button" hidden>Update appliance</button>
@@ -1861,6 +2107,48 @@ EOF
         </form>
         <table class="kv" id="schedSummary" hidden></table>
       </div>
+      <div class="card span" id="scanCard">
+        <h3>Security scan <span id="scanBadge" class="badge">checking...</span></h3>
+        <p>Trivy checks the images of the running containers (InfluxDB, Grafana, nginx, Portainer, GO-EUC Web, the Telegraf collectors, the tunnel, the runner) for known vulnerabilities: every day, and when you ask. It only reports, it never changes a container. <em>Containers</em> brings the fixes: each image follows the newest release of its line, so a finding with a fix usually goes away with the next container update.</p>
+        <table class="kv" id="scanSummary" hidden></table>
+        <table class="scan" id="scanTable" hidden>
+          <thead><tr><th>Image</th><th>Containers</th><th>Critical</th><th>High</th><th>Medium + low</th><th>Base OS</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="scan-findings" id="scanFindings"></div>
+        <label class="check"><input id="scanEnabled" type="checkbox"> Scan every day (a random moment between 03:00 and 06:00)</label>
+        <div class="iso__actions">
+          <button id="scanBtn" type="button">Scan now</button>
+        </div>
+      </div>
+      <div class="card span" id="ctrCard">
+        <h3>Containers <span id="ctrBadge" class="badge">checking...</span></h3>
+        <p>Each container image follows a line: the newest release within a version the appliance is made for (InfluxDB stays on 2.x, Grafana on 13.x, Telegraf on 1.x; nginx and Telegraf on Alpine), so updates bring security fixes without waiting for an appliance release. An update first makes a restore point, then updates one container at a time and waits until it is healthy. A container that doesn't come back goes back to its previous image and data, and that version is skipped until a newer one comes out. The full appliance update and the schedule run it too.</p>
+        <table class="kv" id="ctrSummary" hidden></table>
+        <table class="scan" id="ctrTable" hidden>
+          <thead><tr><th>Container</th><th>Follows</th><th>Runs</th><th>State</th><th>Update</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="iso__actions">
+          <button id="ctrUpdateBtn" class="primary" type="button">Update containers</button>
+          <button id="ctrCheckBtn" type="button">Check for updates</button>
+        </div>
+      </div>
+      <div class="card span" id="bkCard">
+        <h3>Backups <span id="bkBadge" class="badge">checking...</span></h3>
+        <p>A <strong>restore point</strong> holds the InfluxDB, Grafana and Portainer data and the container versions of one moment. One is made before every container update and appliance release (the newest 5 of those are kept), and whenever you make one. Restoring it puts the data and versions back exactly as they were, on this appliance. An <strong>export</strong> is for moving to a new appliance: upload it there and import it. <strong>Appliance files</strong> are the scripts and pages an appliance release replaced. A backup holds the appliance's data and passwords: downloads are logged, keep the file private.</p>
+        <table class="kv" id="bkSummary" hidden></table>
+        <table class="scan" id="bkTable" hidden>
+          <thead><tr><th>Made</th><th>Kind</th><th>Holds</th><th>Size</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="iso__actions">
+          <button id="bkCreateBtn" class="primary" type="button">Make a restore point</button>
+          <button id="bkExportBtn" type="button">Export for a new appliance</button>
+          <button id="bkUploadBtn" type="button">Upload a backup</button>
+          <input id="bkFile" type="file" accept=".tar,.gz,.tgz" hidden>
+        </div>
+      </div>
       </div>
     </section>
 
@@ -1882,55 +2170,6 @@ EOF
       <div id="activityLog"></div>
     </aside>
   </main>
-  <dialog id="ssoWizard" class="wizard" aria-labelledby="ssoTitle">
-    <div class="wizard__head">
-      <h2 id="ssoTitle">Set up Google sign-in</h2>
-      <button id="ssoClose" class="small" type="button">Close</button>
-    </div>
-    <ol class="wizard__steps">
-      <li data-step="1">1 Google client</li><li data-step="2">2 Save</li><li data-step="3">3 Test</li><li data-step="4">4 Switch on</li>
-    </ol>
-    <div class="wizard__body">
-      <section data-step="1">
-        <p class="error" id="ssoProblem" hidden></p>
-        <p>Create a sign-in client for the appliance in the Google Cloud Console, in any project of yours (it costs nothing). Google doesn't let the appliance create it for you.</p>
-        <ol>
-          <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> and click <strong>Get started</strong> if it asks: app name <em>GO-EUC Appliance</em>, your email, and the audience: <strong>Internal</strong> with Google Workspace (your organisation's accounts only), otherwise <strong>External</strong>. With External, add the allowed addresses under <em>Audience &rarr; Test users</em>.</li>
-          <li><a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Create a client</a>: application type <strong>Web application</strong>, with
-            <table class="kv">
-              <tr><td>Authorized JavaScript origin</td><td><code id="ssoOrigin"></code></td></tr>
-              <tr><td>Authorized redirect URI</td><td><code id="ssoRedirect"></code></td></tr>
-            </table>
-          </li>
-          <li>Copy the client ID and the client secret into the next step.</li>
-        </ol>
-        <p class="hint">2-step verification is Google's to enforce. With Google Workspace an admin can require it for everyone (Admin console &rarr; Security &rarr; 2-Step Verification &rarr; Enforcement); with a personal account, turn it on at myaccount.google.com &rarr; Security. The appliance can't see whether it was used.</p>
-      </section>
-      <section data-step="2" hidden>
-        <label for="ssoClientId">Client ID</label>
-        <input id="ssoClientId" type="text" placeholder="123456789-abc.apps.googleusercontent.com" autocomplete="off" spellcheck="false">
-        <label for="ssoSecret">Client secret</label>
-        <input id="ssoSecret" type="password" placeholder="GOCSPX-..." autocomplete="new-password">
-        <label for="ssoEmails">Allowed Google addresses</label>
-        <textarea id="ssoEmails" rows="3" placeholder="you@example.com, colleague@example.com" spellcheck="false"></textarea>
-        <p class="hint">Only these addresses get in. The secret is kept root-only on the appliance; leave it empty to keep the saved one.</p>
-      </section>
-      <section data-step="3" hidden>
-        <p>Open the test sign-in and sign in with one of the allowed addresses. It ends on a short page that shows your address. Nothing is enforced yet.</p>
-        <p><button id="ssoTestBtn" class="primary" type="button">Open the test sign-in</button></p>
-        <p class="hint" id="ssoTestState">Waiting for a sign-in...</p>
-      </section>
-      <section data-step="4" hidden>
-        <p>Google sign-in is on. Everything opened from outside your network now needs a Google sign-in by an allowed address; your local network keeps the appliance login.</p>
-        <p class="hint" id="ssoOnInfo"></p>
-      </section>
-      <p class="error" id="ssoError" hidden></p>
-    </div>
-    <div class="wizard__foot">
-      <button id="ssoBack" type="button">Back</button>
-      <button id="ssoNext" class="primary" type="button">Next</button>
-    </div>
-  </dialog>
   <dialog id="vsWizard" class="wizard" aria-labelledby="vsTitle">
     <div class="wizard__head">
       <h2 id="vsTitle">Set up VMware vSphere</h2>
@@ -2093,8 +2332,31 @@ EOF
     </div>
   </dialog>
   <script>
-    // InfluxDB's UI runs on its own port (it cannot be served under /influx/).
-    document.getElementById('influxTile').href = `https://${location.hostname}:8086/`;
+    // Signed in through the /login page: a session that ends (signed out elsewhere, expired, password changed)
+    // makes the appliance's API answer 401; go back to the sign-in page instead of showing errors.
+    (() => {
+      const nativeFetch = window.fetch.bind(window);
+      let leaving = false;
+      window.fetch = async (...args) => {
+        const res = await nativeFetch(...args);
+        const url = String(args[0] && args[0].url ? args[0].url : args[0]);
+        if (res.status === 401 && !leaving && (url.startsWith('/api/') || url.startsWith(location.origin + '/api/'))) {
+          leaving = true;
+          location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+        }
+        return res;
+      };
+      const signOut = document.getElementById('signOut');
+      nativeFetch('/api/session/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : {}).then((s) => {
+        if (s.login_page) signOut.hidden = false;
+      }).catch(() => {});
+      signOut.addEventListener('click', async (e) => {
+        e.preventDefault();
+        leaving = true;
+        try { await nativeFetch('/api/session/logout', { method: 'POST' }); } catch (err) { /* signed out below anyway */ }
+        location.href = '/login';
+      });
+    })();
     // Activity panel: one entry per action, newest first, with a timer, progress and output.
     const activity = document.getElementById('activity');
     const activityLog = document.getElementById('activityLog');
@@ -2219,7 +2481,7 @@ EOF
     }
 
     function setBusyState(disabled) {
-      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard, #vsWizard, #pveWizard, #ssoWizard')) button.disabled = disabled; });
+      document.querySelectorAll('button').forEach((button) => { if (button.id !== 'activityClear' && !button.closest('.act-tabs, #ntxWizard, #vsWizard, #pveWizard')) button.disabled = disabled; });
     }
 
     // Run an API call as an Activity entry and return { res, payload, entry }. keepOpen: on success the
@@ -2386,112 +2648,6 @@ EOF
       }
     }
     loadHostname();
-
-    // Setup step 6: Google sign-in for everything opened from outside (go-euc-sso.py, /api/sso/...).
-    const sso = { status: null, step: 1, poll: null };
-    const ssoEl = (id) => document.getElementById(id);
-    async function loadSso() {
-      let s = null;
-      try { s = await (await fetch('/api/sso/status', { cache: 'no-store' })).json(); } catch (err) { s = null; }
-      if (!s || s.ok === false) {
-        setBadge(ssoEl('ssoBadge'), 'unavailable', 'err');
-        ssoEl('ssoInfo').textContent = (s && s.message) || 'This appliance has no Google sign-in yet.';
-        ssoEl('ssoSetupBtn').disabled = true;
-        return null;
-      }
-      sso.status = s;
-      const badge = { on: ['on', 'ok'], testing: ['testing: not enforced yet', ''], off: ['off', ''] }[s.state] || [s.state, ''];
-      setBadge(ssoEl('ssoBadge'), badge[0], badge[1]);
-      const info = ssoEl('ssoInfo');
-      info.textContent = '';
-      if (s.state === 'on') {
-        info.append(`Allowed: ${s.emails.join(', ')}. Local networks (appliance login): ${s.local_networks.join(', ') || 'none'}. `,
-          link(`${s.public_base}/oauth2/sign_out`, 'Sign out of Google sign-in'));
-      } else if (s.state === 'testing') info.textContent = 'Saved but not enforced: finish the test in the setup to switch it on.';
-      else info.textContent = s.problem || `Uses ${s.public_base}.`;
-      ssoEl('ssoSetupBtn').textContent = s.client_id ? (s.state === 'testing' ? 'Continue the setup...' : 'Change Google sign-in...') : 'Set up Google sign-in...';
-      ssoEl('ssoOffBtn').hidden = s.state === 'off';
-      ssoEl('ssoForgetBtn').hidden = !s.client_id;
-      return s;
-    }
-    function ssoShow(step) {
-      sso.step = step;
-      const s = sso.status || {};
-      document.querySelectorAll('#ssoWizard section[data-step]').forEach((sec) => { sec.hidden = Number(sec.dataset.step) !== step; });
-      document.querySelectorAll('#ssoWizard .wizard__steps li').forEach((li) => {
-        const n = Number(li.dataset.step);
-        li.classList.toggle('on', n === step); li.classList.toggle('done', n < step);
-      });
-      ssoEl('ssoError').hidden = true;
-      ssoEl('ssoBack').hidden = step === 1 || step === 4;
-      const next = ssoEl('ssoNext');
-      next.disabled = false;
-      if (step === 1) { next.textContent = 'Next'; next.disabled = !!s.problem; }
-      if (step === 2) next.textContent = 'Save and test';
-      if (step === 3) { next.textContent = 'Switch on'; ssoTestState(); ssoWatch(); }
-      if (step === 4) next.textContent = 'Done';
-    }
-    function ssoTestState() {
-      const s = sso.status || {};
-      ssoEl('ssoTestState').textContent = s.test ? `Signed in as ${s.test.email}: it works. Switch it on.` : 'Waiting for a sign-in by an allowed address...';
-      ssoEl('ssoNext').disabled = !s.test;
-    }
-    function ssoWatch() {
-      clearTimeout(sso.poll);
-      if (!ssoEl('ssoWizard').open || sso.step !== 3) return;
-      sso.poll = setTimeout(async () => { await loadSso(); if (sso.step === 3) ssoTestState(); ssoWatch(); }, 3000);
-    }
-    function ssoError(text) { const e = ssoEl('ssoError'); e.textContent = text; e.hidden = !text; }
-    ssoEl('ssoSetupBtn').addEventListener('click', async () => {
-      const s = await loadSso();
-      if (!s) return;
-      ssoEl('ssoOrigin').textContent = s.origin || '(no public address)';
-      ssoEl('ssoRedirect').textContent = s.redirect_uri || '(no public address)';
-      ssoEl('ssoProblem').textContent = s.problem || ''; ssoEl('ssoProblem').hidden = !s.problem;
-      ssoEl('ssoClientId').value = s.client_id || '';
-      ssoEl('ssoSecret').value = '';
-      ssoEl('ssoSecret').placeholder = s.client_secret_set ? 'saved: leave empty to keep it' : 'GOCSPX-...';
-      ssoEl('ssoEmails').value = (s.emails || []).join(', ');
-      ssoEl('ssoWizard').showModal();
-      ssoShow(s.state === 'testing' ? 3 : 1);
-    });
-    ssoEl('ssoClose').addEventListener('click', () => { clearTimeout(sso.poll); ssoEl('ssoWizard').close(); loadSso(); });
-    ssoEl('ssoBack').addEventListener('click', () => ssoShow(Math.max(1, sso.step - 1)));
-    ssoEl('ssoTestBtn').addEventListener('click', () => { if (sso.status && sso.status.test_url) window.open(sso.status.test_url, '_blank', 'noopener'); });
-    ssoEl('ssoNext').addEventListener('click', async () => {
-      const next = ssoEl('ssoNext');
-      if (sso.step === 1) { ssoShow(2); return; }
-      if (sso.step === 4) { ssoEl('ssoWizard').close(); loadSso(); return; }
-      next.disabled = true;
-      if (sso.step === 2) {
-        const r = await runAction('Saving Google sign-in...', '/api/sso/save', { headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ client_id: ssoEl('ssoClientId').value.trim(), client_secret: ssoEl('ssoSecret').value.trim(), emails: ssoEl('ssoEmails').value }) },
-          (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
-        next.disabled = false;
-        if (!r || r.payload.ok === false) { ssoError((r && r.payload.message) || 'Could not save.'); return; }
-        ssoEl('ssoSecret').value = '';
-        await loadSso();
-        if (r.payload.state === 'on') { ssoEl('ssoOnInfo').textContent = r.payload.message; ssoShow(4); } else ssoShow(3);
-        return;
-      }
-      const r = await runAction('Switching on Google sign-in...', '/api/sso/enable', {}, (res, p) => p.message || (res.ok ? 'On.' : 'Could not switch it on.'));
-      next.disabled = false;
-      if (!r || r.payload.ok === false) { ssoError((r && r.payload.message) || 'Could not switch it on.'); return; }
-      await loadSso();
-      ssoEl('ssoOnInfo').textContent = `Allowed: ${(sso.status.emails || []).join(', ')}. To check from outside, open ${sso.status.public_base}/ on a phone without Wi-Fi.`;
-      ssoShow(4);
-    });
-    ssoEl('ssoOffBtn').addEventListener('click', async () => {
-      if (!confirm('Switch Google sign-in off? Everything opened from outside then asks for the appliance password again. The Google settings are kept.')) return;
-      await runAction('Switching off Google sign-in...', '/api/sso/disable', {}, (res, p) => p.message || 'Done.');
-      loadSso();
-    });
-    ssoEl('ssoForgetBtn').addEventListener('click', async () => {
-      if (!confirm('Remove Google sign-in and delete its settings on the appliance? Delete the client in the Google Cloud Console as well.')) return;
-      await runAction('Removing Google sign-in...', '/api/sso/forget', {}, (res, p) => p.message || 'Done.');
-      loadSso();
-    });
-    loadSso();
 
     async function saveHostname(value) {
       await runAction(value ? `Setting the public host name to ${value}...` : 'Clearing the public host name...',
@@ -2791,7 +2947,11 @@ EOF
       document.querySelectorAll('a[data-doc]').forEach((a) => {
         a.href = `https://github.com/${s.repo}/blob/${encodeURIComponent(s.ref || 'main')}/${a.dataset.doc}`;
       });
-      setBadge(document.getElementById('anthropicBadge'), s.anthropic.configured ? `saved ${s.anthropic.hint}` : 'not set', s.anthropic.configured ? 'ok' : '');
+      const cl = s.claude || {};
+      setBadge(document.getElementById('claudeBadge'),
+        cl.configured ? `seat of ${cl.member || '?'} ${cl.hint}` + (cl.installed ? '' : ' (Claude Code not installed yet)') : 'not set',
+        cl.configured ? (cl.installed ? 'ok' : 'err') : '');
+      loadMcpTokens();
       setBadge(document.getElementById('githubBadge'), s.github.configured ? `signed in as ${s.github.login || '?'}` : 'not set', s.github.configured ? 'ok' : '');
       const env = s.environment;
       setBadge(document.getElementById('envBadge'), env.slug ? `environment ${env.slug}` : 'no environment', env.slug ? 'ok' : '');
@@ -3488,6 +3648,331 @@ EOF
     });
     loadSchedule();
 
+    // Maintenance > Security scan (go-euc-security-scan.py, /api/security-scan): the last scan, and its Activity entry.
+    const scan = { status: null, entry: null, timer: null, shown: '', before: '' };
+    const scanEl = (id) => document.getElementById(id);
+    const scanCount = (c) => c.total ? `${c.total} (${c.fixable} with a fix)` : '0';
+    function renderScan() {
+      const s = scan.status;
+      if (!s) return;
+      const last = s.last, t = (last && last.totals) || null;
+      const when = (iso) => iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      if (s.running) setBadge(scanEl('scanBadge'), 'scanning...', '');
+      else if (!last) setBadge(scanEl('scanBadge'), 'not scanned yet', '');
+      else if (last.state === 'failed') setBadge(scanEl('scanBadge'), 'scan failed', 'err');
+      else if (t.critical_fixable) setBadge(scanEl('scanBadge'), `${t.critical_fixable} critical with a fix`, 'err');
+      else if ((t.eol || []).length) setBadge(scanEl('scanBadge'), 'end-of-life OS', 'err');
+      else setBadge(scanEl('scanBadge'), t.critical ? `${t.critical} critical, no fix yet` : 'no critical findings', 'ok');
+      kvRows(scanEl('scanSummary'), [
+        last ? ['Last scan', `${when(last.finished || last.started)}: ${last.message || last.state}`] : null,
+        last && last.trivy ? ['Scanner', `Trivy ${last.trivy}${last.db_updated ? `, vulnerability database of ${when(last.db_updated + 'Z')}` : ''}`] : null,
+        s.enabled ? ['Next scan', s.next_run ? when(s.next_run) : 'within a day'] : ['Daily scan', 'off'],
+      ].filter(Boolean));
+      scanEl('scanEnabled').checked = !!s.enabled;
+      const images = (last && last.images) || [];
+      const body = scanEl('scanTable').querySelector('tbody');
+      body.replaceChildren(...images.map((i) => {
+        const tr = document.createElement('tr');
+        const cell = (text, bad) => { const td = document.createElement('td'); td.textContent = text; if (bad) td.className = 'bad'; return td; };
+        if (i.error) { tr.append(cell(i.image), cell(i.containers.join(', ')), cell(`not scanned: ${i.error}`, true)); tr.lastChild.colSpan = 4; return tr; }
+        const c = i.counts, ml = { total: c.MEDIUM.total + c.LOW.total, fixable: c.MEDIUM.fixable + c.LOW.fixable };
+        tr.append(cell(i.image), cell(i.containers.join(', ')), cell(scanCount(c.CRITICAL), c.CRITICAL.fixable > 0),
+          cell(scanCount(c.HIGH)), cell(scanCount(ml)), cell(`${i.os || 'none'}${i.os_eol ? ' (end of life)' : ''}`, i.os_eol));
+        return tr;
+      }));
+      scanEl('scanTable').hidden = !images.length;
+      scanEl('scanFindings').replaceChildren(...images.filter((i) => (i.findings || []).length).map((i) => {
+        const d = document.createElement('details');
+        const sum = document.createElement('summary');
+        sum.textContent = `${i.image}: critical and high findings`;
+        const ul = document.createElement('ul');
+        i.findings.forEach((f) => {
+          const li = document.createElement('li');
+          li.append(f.url ? link(f.url, f.id) : f.id, ` ${f.severity.toLowerCase()} · ${f.package} ${f.installed}`);
+          const fix = document.createElement('span');
+          fix.textContent = `${f.fixed ? ` → fixed in ${f.fixed}` : ' · no fix yet'}${f.title ? ` · ${f.title}` : ''}`;
+          li.append(fix); ul.append(li);
+        });
+        if (i.more) { const li = document.createElement('li'); li.textContent = `and ${i.more} more`; ul.append(li); }
+        d.append(sum, ul); return d;
+      }));
+    }
+    function scanOutcome(last) {
+      const ok = last.state === 'succeeded';
+      return [ok, last.message || (ok ? 'Done.' : 'The scan failed.')];
+    }
+    function followScan(firstLoad) {
+      const s = scan.status;
+      if (!s) return;
+      if (s.running) {
+        if (!scan.entry || !scan.entry.running) scan.entry = act.add('Security scan', true);
+        scan.entry.output(s.log || '').status(lastLine(s.log) || 'Scanning...');
+        clearTimeout(scan.timer); scan.timer = setTimeout(() => loadScan(false), 5000);
+        return;
+      }
+      const last = s.last;
+      if (!last || !last.finished) return;
+      if (scan.entry && scan.entry.running) {
+        if (last.finished === scan.before) { clearTimeout(scan.timer); scan.timer = setTimeout(() => loadScan(false), 3000); return; }  // not started yet
+        scan.entry.finish(...scanOutcome(last)); scan.shown = last.finished; return;
+      }
+      // A scan that ran without this page (the daily one): its result in Activity, once, unless cleared since.
+      const cleared = activityClearedAt();
+      if (firstLoad && scan.shown !== last.finished && !(cleared && Date.parse(last.finished) <= cleared)) {
+        scan.shown = last.finished;
+        const e = act.add('Security scan', true);
+        e.finish(...scanOutcome(last));
+        const at = new Date(last.finished), ms = at - new Date(last.started || last.finished);
+        e.timeEl.textContent = `${at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${fmtElapsed(ms)}`;
+      }
+    }
+    async function loadScan(firstLoad) {
+      try { const s = await (await fetch('/api/security-scan', { cache: 'no-store' })).json(); if (s && s.ok !== false) scan.status = s; } catch (err) { /* ignore */ }
+      renderScan();
+      followScan(firstLoad);
+    }
+    scanEl('scanBtn').addEventListener('click', async () => {
+      scan.before = (scan.status && scan.status.last && scan.status.last.finished) || '';
+      const r = await runAction('Security scan...', '/api/security-scan/start', null, (res, p) => p.message || 'The scan could not start.', true);
+      if (r && r.res.ok && r.payload.ok) { scan.entry = r.entry; setTimeout(() => loadScan(false), 2000); }
+    });
+    scanEl('scanEnabled').addEventListener('change', async (e) => {
+      const r = await runAction(e.target.checked ? 'Turning the daily security scan on...' : 'Turning the daily security scan off...', '/api/security-scan',
+        { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) },
+        (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
+      if (r && r.payload && r.payload.ok !== false) scan.status = r.payload;
+      renderScan();
+    });
+    loadScan(true);
+
+    // Maintenance > Containers (go-euc-containers.py, /api/containers) and Backups (go-euc-backup.py, /api/backups).
+    // Updates, restore points, exports and restores run as one background job at a time; Activity follows it.
+    const maint = { ctr: null, bk: null, entry: null, timer: null, shownJob: '', shownCtr: '', before: '' };
+    const mEl = (id) => document.getElementById(id);
+    const mWhen = (iso) => iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const mSize = (n) => (n === null || n === undefined) ? '?' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+    const mParts = { influxdb: 'InfluxDB', grafana: 'Grafana', portainer: 'Portainer' };
+    function mCell(lines, cls) {
+      const td = document.createElement('td');
+      [].concat(lines).filter(Boolean).forEach((text, n) => {
+        const div = document.createElement('div'); div.textContent = text; if (n) div.className = 'sub'; td.append(div);
+      });
+      if (cls) td.className = cls;
+      return td;
+    }
+    function mButton(text, onClick, disabled, title) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'small'; b.textContent = text;
+      b.disabled = !!disabled; if (title) b.title = title; b.addEventListener('click', onClick); return b;
+    }
+    function mBusy() { return !!(maint.bk && maint.bk.job && maint.bk.job.running); }
+    function renderContainers() {
+      const s = maint.ctr;
+      if (!s) return;
+      const last = s.last, busy = mBusy(), job = (maint.bk && maint.bk.job) || {};
+      const avail = s.images.filter((i) => i.update).length;
+      if (busy && job.action === 'update') setBadge(mEl('ctrBadge'), 'updating...', '');
+      else if (last && last.state === 'failed') setBadge(mEl('ctrBadge'), 'needs attention', 'err');
+      else if (avail) setBadge(mEl('ctrBadge'), `${avail} update${avail > 1 ? 's' : ''} available`, '');
+      else if (last && last.state === 'attention') setBadge(mEl('ctrBadge'), 'rolled back', 'err');
+      else setBadge(mEl('ctrBadge'), s.checked ? 'up to date' : 'not checked yet', s.checked ? 'ok' : '');
+      kvRows(mEl('ctrSummary'), [
+        ['Last update', last ? `${mWhen(last.finished)}: ${last.message}` : 'none yet'],
+        last && last.restore_point ? ['Restore point', last.restore_point] : null,
+        ['Last check', s.checked ? mWhen(s.checked) : 'not yet'],
+      ].filter(Boolean));
+      mEl('ctrTable').querySelector('tbody').replaceChildren(...s.images.map((i) => {
+        const tr = document.createElement('tr');
+        const to = i.target && i.target !== i.ref ? `→ ${i.target.split(':').pop()}` : 'a newer image';
+        const upd = i.update ? to : i.skipped ? 'skips a version that was rolled back' : i.note ? i.note : (s.checked ? 'up to date' : '');
+        tr.append(mCell(i.name), mCell(i.line), mCell([i.version, i.ref]), mCell(i.state, i.state === 'running' || i.state === 'not set up' ? '' : 'bad'),
+          mCell(upd, i.skipped ? 'bad' : ''));
+        return tr;
+      }));
+      mEl('ctrTable').hidden = !s.images.length;
+      mEl('ctrUpdateBtn').disabled = mEl('ctrCheckBtn').disabled = busy;
+    }
+    function bkHolds(b) {
+      if (b.kind === 'restore-point') {
+        const p = b.parts || {};
+        const data = Object.keys(p).map((k) => `${mParts[k] || k} ${mSize(p[k].data)}`).join(', ');
+        const versions = Object.values(b.images || {}).map((i) => `${i.name} ${i.version}`).join(', ');
+        return [data || 'no data', (b.buckets || []).length ? `Buckets: ${b.buckets.join(', ')}` : '',
+          versions ? `Versions: ${versions}` : '', b.release ? `Appliance ${b.release}${b.files ? ', with its files of before that release' : ''}` : '',
+          b.note ? `(${b.note})` : ''];
+      }
+      if (b.kind === 'export') {
+        if (b.unreadable) return ['Not readable'];
+        const pts = (b.buckets || []).map((x) => `${x.name} (${Number(x.points).toLocaleString()} points)`).join(', ');
+        return [`From ${b.source || 'another appliance'}`, pts ? `Buckets: ${pts}` : 'No buckets', b.grafana ? 'With Grafana' : ''];
+      }
+      return [b.branch ? `Files from before a branch install (${b.release})` : `Appliance files of ${b.release || 'an earlier release'}`];
+    }
+    function renderBackups() {
+      const s = maint.bk;
+      if (!s) return;
+      const busy = mBusy(), list = s.backups || [];
+      const points = list.filter((b) => b.kind === 'restore-point');
+      setBadge(mEl('bkBadge'), busy ? `${s.job.title || 'working'}...` : points.length ? `newest restore point ${mWhen(points[0].created)}` : 'no restore point yet',
+        busy ? '' : points.length ? 'ok' : '');
+      kvRows(mEl('bkSummary'), [
+        ['Disk', `${mSize(s.disk.free)} free of ${mSize(s.disk.total)}`],
+        ['Backups use', `${mSize(s.used)} (${list.length} backup${list.length === 1 ? '' : 's'})`],
+        ['Data now', `${mSize(s.data_size)} (InfluxDB, Grafana, Portainer)`],
+      ]);
+      mEl('bkTable').querySelector('tbody').replaceChildren(...list.map((b) => {
+        const tr = document.createElement('tr');
+        const kind = b.kind === 'restore-point' ? ['Restore point', b.reason_text] : b.kind === 'export' ? ['Export'] : ['Appliance files'];
+        const actions = mCell([], 'actions');
+        actions.append(mButton('Download', () => bkDownload(b), busy));
+        if (b.kind === 'restore-point') actions.append(mButton('Restore', () => bkRestore(b), busy || !b.this_appliance, b.this_appliance ? '' : 'Made on another appliance'));
+        else if (b.kind === 'export') actions.append(mButton('Import', () => bkRestore(b), busy || b.unreadable));
+        else actions.append(mButton('Put back', () => bkRestore(b), busy));
+        actions.append(mButton('Delete', () => bkDelete(b), busy));
+        tr.append(mCell(mWhen(b.created)), mCell(kind), mCell(bkHolds(b)), mCell(mSize(b.size)), actions);
+        return tr;
+      }));
+      mEl('bkTable').hidden = !list.length;
+      ['bkCreateBtn', 'bkExportBtn', 'bkUploadBtn'].forEach((id) => { mEl(id).disabled = busy; });
+    }
+    function mStamp(e, started, finished) {
+      const at = new Date(finished), ms = at - new Date(started || finished);
+      e.timeEl.textContent = `${at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${fmtElapsed(ms)}`;
+    }
+    function followMaint(firstLoad) {
+      const job = maint.bk && maint.bk.job;
+      if (!job) return;
+      if (job.running) {
+        if (!maint.entry || !maint.entry.running) maint.entry = act.add(job.title || 'Maintenance', true);
+        maint.entry.output(job.log || '').status(lastLine(job.log) || 'Working...');
+        clearTimeout(maint.timer); maint.timer = setTimeout(() => loadMaint(false, true), 3000);
+        return;
+      }
+      if (maint.entry && maint.entry.running) {
+        if ((job.started || '') === maint.before) { clearTimeout(maint.timer); maint.timer = setTimeout(() => loadMaint(false, true), 2000); return; }
+        maint.entry.output(job.log || '').finish(job.state === 'succeeded', job.message || '');
+        maint.shownJob = job.finished || '';
+        loadMaint(false);
+        return;
+      }
+      // Finished without this page (or before it was opened): once in Activity, unless cleared since.
+      const cleared = activityClearedAt();
+      if (firstLoad && job.finished && maint.shownJob !== job.finished && !(cleared && Date.parse(job.finished) <= cleared)) {
+        maint.shownJob = job.finished;
+        const e = act.add(job.title || 'Maintenance', true);
+        e.output(job.log || '').finish(job.state === 'succeeded', job.message || '');
+        mStamp(e, job.started, job.finished);
+      }
+      // A container update that the full update or the schedule ran.
+      const last = maint.ctr && maint.ctr.last;
+      const viaJob = job.action === 'update' && job.started && last && last.started >= job.started && last.started <= (job.finished || last.started);
+      if (firstLoad && last && last.finished && !viaJob && maint.shownCtr !== last.finished && !(cleared && Date.parse(last.finished) <= cleared)) {
+        maint.shownCtr = last.finished;
+        const e = act.add('Container update', true);
+        e.finish(last.state === 'succeeded', last.message || '');
+        mStamp(e, last.started, last.finished);
+      }
+    }
+    async function loadMaint(firstLoad, jobOnly) {
+      const get = async (url) => { try { const r = await (await fetch(url, { cache: 'no-store' })).json(); return r && r.ok !== false ? r : null; } catch (err) { return null; } };
+      const [bk, ctr] = await Promise.all([get('/api/backups'), jobOnly ? Promise.resolve(null) : get('/api/containers')]);
+      if (bk) maint.bk = bk;
+      if (ctr) maint.ctr = ctr;
+      if (!maint.bk) setBadge(mEl('bkBadge'), 'unknown', 'err');
+      if (!maint.ctr) setBadge(mEl('ctrBadge'), 'unknown', 'err');
+      renderBackups();
+      renderContainers();
+      followMaint(firstLoad);
+    }
+    async function startMaint(label, url, body) {
+      maint.before = (maint.bk && maint.bk.job && maint.bk.job.started) || '';
+      const r = await runAction(label, url, body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : null,
+        (res, p) => p.message || 'It could not start.', true);
+      if (r && r.res.ok && r.payload.ok) { maint.entry = r.entry; setTimeout(() => loadMaint(false, true), 1500); }
+      else loadMaint(false);
+    }
+    function bkDownload(b) {
+      const e = act.add(`Download ${b.id}`, true);
+      const a = document.createElement('a'); a.href = `/api/backups/download?id=${encodeURIComponent(b.id)}`; a.download = '';
+      document.body.append(a); a.click(); a.remove();
+      e.finish(true, `Started in your browser (${mSize(b.size)}). The file holds the appliance's data and passwords: keep it private.`);
+    }
+    function bkRestore(b) {
+      const body = { id: b.id };
+      let label;
+      if (b.kind === 'restore-point') {
+        if (!confirm(`Restore the restore point of ${mWhen(b.created)}?\n\nThe InfluxDB, Grafana and Portainer data go back to that moment: what was written since is lost. A restore point of how things are now is made first, so this can be undone.`)) return;
+        if (Object.keys(b.images || {}).length || b.files) {
+          body.data_only = !confirm(`Also put the container versions back to those of then${b.files ? ', and the appliance files to those of before that release' : ''}?\n\nOK: data and versions, exactly as they were (the newer versions are then skipped until a newer one comes out). Cancel: only the data; the containers stay on their current versions.`);
+        }
+        label = body.data_only ? 'Restoring the data...' : 'Restoring...';
+      } else if (b.kind === 'export') {
+        if (!confirm(`Import the export from ${b.source || 'another appliance'}?\n\nIts points are written into this appliance's buckets of the same name (created when missing), and its collector settings are restored. Importing twice is harmless.`)) return;
+        body.with_grafana = !!b.grafana && confirm('Also replace this appliance\'s Grafana (users, dashboards made in Grafana) with the one in the export?\n\nCancel keeps this appliance\'s Grafana.');
+        label = 'Importing the export...';
+      } else {
+        if (!confirm(`Put back the appliance files of ${b.branch ? 'before that branch install' : b.release || 'that release'}?\n\nThe appliance's scripts and page go back to that version; its data and containers stay as they are. Its services restart: reload the page in a minute.`)) return;
+        label = 'Putting back the appliance files...';
+      }
+      startMaint(label, '/api/backups/restore', body);
+    }
+    async function bkDelete(b) {
+      if (!confirm(`Delete ${b.kind === 'restore-point' ? 'the restore point' : b.kind === 'export' ? 'the export' : 'the appliance files'} of ${mWhen(b.created)}? This can't be undone.`)) return;
+      await runAction('Deleting a backup...', '/api/backups/delete', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.id }) },
+        (res, p) => p.message || 'Could not delete it.');
+      loadMaint(false);
+    }
+    async function bkUpload(file) {
+      const entry = act.add(`Uploading ${file.name}`);
+      const post = async (url, body, raw) => (await fetch(url, { method: 'POST', headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }, body })).json();
+      let start;
+      try { start = await post('/api/backups/upload/start', JSON.stringify({ name: file.name, size: file.size })); } catch (err) { start = { ok: false, message: String(err) }; }
+      if (!start.ok) { entry.finish(false, start.message || 'The upload could not start.'); return; }
+      const CHUNK = 16 * 1024 * 1024;
+      let offset = 0;
+      try {
+        while (offset < file.size) {
+          let body = null;
+          for (let attempt = 0; ; attempt++) {
+            try { body = await post(`/api/backups/upload?offset=${offset}`, file.slice(offset, Math.min(offset + CHUNK, file.size)), true); } catch (err) { body = null; }
+            if (body && (body.ok || typeof body.offset === 'number')) break;
+            if (body && body.message && !body.ok) throw new Error(body.message);
+            if (attempt >= 5) throw new Error('the connection keeps failing');
+            entry.status(`Connection lost, retrying in ${3 * (attempt + 1)}s...`);
+            await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+          }
+          offset = body.offset;
+          entry.status(`${Math.floor(100 * offset / file.size)}% of ${mSize(file.size)}`);
+          entry.progress(offset / file.size);
+        }
+      } catch (err) {
+        entry.finish(false, `Upload stopped: ${err.message || err}. Upload the file again.`);
+        return;
+      }
+      entry.status('Checking the file...');
+      let done;
+      try { done = await post('/api/backups/upload/finish', '{}'); } catch (err) { done = { ok: false, message: String(err) }; }
+      entry.finish(!!done.ok, done.message || 'The file could not be checked.');
+      loadMaint(false);
+    }
+    mEl('ctrUpdateBtn').addEventListener('click', () => {
+      if (!confirm('Update the containers now?\n\nA restore point is made first. Each container that has a newer image restarts on it (a few seconds each); one that doesn\'t come back is rolled back.')) return;
+      startMaint('Updating the containers...', '/api/containers/update');
+    });
+    mEl('ctrCheckBtn').addEventListener('click', async () => {
+      const r = await runAction('Checking Docker Hub for container updates...', '/api/containers/check', null, (res, p) => {
+        if (!res.ok || p.ok === false) return p.message || 'The check failed.';
+        const n = (p.images || []).filter((i) => i.update).length;
+        return n ? `${n} container${n > 1 ? 's have' : ' has'} a newer image: Update containers.` : 'Every container is on the newest image of its line.';
+      });
+      if (r && r.payload && r.payload.ok !== false && r.payload.images) maint.ctr = r.payload;
+      renderContainers();
+    });
+    mEl('bkCreateBtn').addEventListener('click', () => startMaint('Making a restore point...', '/api/backups/create', { kind: 'restore-point' }));
+    mEl('bkExportBtn').addEventListener('click', () => startMaint('Exporting for a new appliance...', '/api/backups/create', { kind: 'export' }));
+    mEl('bkUploadBtn').addEventListener('click', () => mEl('bkFile').click());
+    mEl('bkFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) bkUpload(f); });
+    loadMaint(true);
+
     // Setup > Internal networks: the appliance's own subnets (information) and the extra ones (APPLIANCE_EXTRA_LOCAL_SUBNETS).
     const subnets = { extra: [] };
     async function saveSubnets(list, start) {
@@ -3509,7 +3994,7 @@ EOF
           const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'small'; btn.textContent = 'Remove';
           btn.style.marginLeft = '10px';
           btn.addEventListener('click', () => {
-            if (!confirm(`Stop trusting ${value}? Machines there then need the login for /config.txt, and Google sign-in when it is on.`)) return;
+            if (!confirm(`Stop trusting ${value}? Machines there then need the login for /config.txt, and people there Continue with Google.`)) return;
             saveSubnets(subnets.extra.filter((x) => x !== value), `Removing ${value} from the internal networks...`);
           });
           b.append(btn);
@@ -3525,11 +4010,180 @@ EOF
       const input = document.getElementById('subnetsExtra');
       const add = input.value.trim().split(/[\s,;]+/).filter(Boolean);
       if (!add.length) return;
-      if (!confirm(`Trust ${add.join(', ')} as internal? Anyone on these networks can read every appliance password in /config.txt without a login, and keeps the appliance login when Google sign-in is on.`)) return;
+      if (!confirm(`Trust ${add.join(', ')} as internal? Anyone on these networks can read every appliance password in /config.txt without a login, and the appliance password works there.`)) return;
       input.value = '';
       saveSubnets([...subnets.extra, ...add.filter((x) => !subnets.extra.includes(x))], 'Adding to the internal networks...');
     });
     loadSubnets();
+
+    // Setup > Network: DHCP or a static address (go-euc-change-ip --try through /api/network). A change waits for a
+    // confirmation; this page sends it as soon as it loads at the new address (or keeps reaching the same one).
+    const netEl = (id) => document.getElementById(id);
+    let netFilled = false, netTimer = null;
+    function netShowStatic() { netEl('netStatic').hidden = !netEl('netModeStatic').checked; }
+    async function confirmNetwork() {
+      try {
+        const r = await (await fetch('/api/network/confirm', { method: 'POST', cache: 'no-store' })).json();
+        if (r.confirmed) {
+          netEl('netInfo').textContent = 'The new network settings work and are kept.';
+          act.add('Network change kept').finish(true, 'The new settings work.');
+        }
+      } catch (err) { /* not reachable (yet): try again on the next poll */ }
+    }
+    async function loadNetwork() {
+      clearTimeout(netTimer);
+      let s = null;
+      try { s = await (await fetch('/api/network', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      if (!s || s.ok === false) {
+        setBadge(netEl('netBadge'), 'unknown', 'err');
+        netTimer = setTimeout(loadNetwork, 5000);
+        return;
+      }
+      const p = s.pending;
+      setBadge(netEl('netBadge'), p ? 'change waiting' : (s.mode === 'dhcp' ? 'DHCP' : 'static'), p ? '' : 'ok');
+      kvRows(netEl('netNow'), [
+        ['Address', s.address || 'none'],
+        ['Gateway', s.gateway || 'none'],
+        ['DNS', (s.dns || []).join(', ') || 'none'],
+        ['Interface', `${s.iface || '?'}${s.mac ? ` (MAC ${s.mac})` : ''}`],
+      ]);
+      if (!netFilled) {
+        netFilled = true;
+        netEl(s.mode === 'static' ? 'netModeStatic' : 'netModeDhcp').checked = true;
+        netEl('netAddress').value = s.address || '';
+        netEl('netGateway').value = s.gateway || '';
+        netEl('netDns').value = (s.dns || []).join(', ');
+        netShowStatic();
+      }
+      if (p && p.applied) await confirmNetwork();
+      else if (p) netEl('netInfo').textContent = 'Applying the network change...';
+      else if (s.configured && s.configured !== s.mode) netEl('netInfo').textContent = `The saved settings say ${s.configured === 'dhcp' ? 'DHCP' : 'a static address'}, but the appliance uses ${s.mode === 'dhcp' ? 'DHCP' : 'a static address'}: Apply once to make them match.`;
+      if (p) netTimer = setTimeout(loadNetwork, 3000);
+    }
+    netEl('netModeDhcp').addEventListener('change', netShowStatic);
+    netEl('netModeStatic').addEventListener('change', netShowStatic);
+    netEl('netForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const mode = netEl('netModeStatic').checked ? 'static' : 'dhcp';
+      const body = mode === 'static'
+        ? { mode, address: netEl('netAddress').value.trim(), gateway: netEl('netGateway').value.trim(), dns: netEl('netDns').value.trim() }
+        : { mode };
+      const what = mode === 'static' ? `the static address ${body.address}` : 'DHCP';
+      if (!confirm(`Switch the appliance to ${what}? If the address changes, open the new one within 5 minutes and sign in; otherwise it goes back to its current settings.`)) return;
+      const entry = act.add(`Switching the network to ${what}`);
+      let r = null;
+      try { r = await (await fetch('/api/network', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json(); } catch (err) { r = null; }
+      if (!r || r.ok === false) { entry.finish(false, (r && r.message) || 'Could not change the network.'); return; }
+      if (!r.changed) { entry.finish(true, r.message || 'Nothing to change.'); return; }
+      const info = netEl('netInfo');
+      info.replaceChildren();
+      if (r.url && !r.same_address) {
+        const a = document.createElement('a'); a.href = r.url; a.textContent = r.url.replace(/#.*$/, '');
+        info.append('Open ', a, ' within 5 minutes and sign in, so the appliance keeps the new address.');
+        entry.finish(true, `Open ${r.url.replace(/#.*$/, '')} within 5 minutes.`);
+      } else if (r.url) {
+        info.textContent = 'The address stays the same: this page confirms the change by itself in a moment.';
+        entry.finish(true, 'Applying: confirmed by this page once it is live.');
+      } else {
+        info.textContent = 'The appliance asks DHCP for an address. If it gets a new one, the VM console shows it: open it within 5 minutes and sign in. If it keeps this one, this page confirms the change by itself.';
+        entry.finish(true, 'Applying: confirmed by this page once it is live.');
+      }
+      netTimer = setTimeout(loadNetwork, 5000);
+    });
+    loadNetwork();
+
+    // Setup > Access > GO-EUC tunnel (go-euc-tunnel.py, /api/tunnel): set up with a GO-EUC member's Google sign-in
+    // through the relay, which comes back to /api/tunnel/callback and lands here (?tunnel=ok|failed#tunnelCard).
+    const tunEl = (id) => document.getElementById(id);
+    let tunTimer = null;
+    let tunAccessDirty = false;  // the owner is editing the access choice: a refresh doesn't overwrite it
+    async function loadTunnel() {
+      clearTimeout(tunTimer);
+      let s = null;
+      try { s = await (await fetch('/api/tunnel', { cache: 'no-store' })).json(); } catch (err) { s = null; }
+      const info = tunEl('tunnelInfo');
+      if (!s || s.ok === false) {
+        setBadge(tunEl('tunnelBadge'), 'unavailable', 'err');
+        info.textContent = (s && s.message) || 'Not available on this appliance.';
+        tunEl('tunnelStartBtn').disabled = true;
+        return;
+      }
+      const connected = s.on && s.running && s.connections > 0;
+      if (!s.on) setBadge(tunEl('tunnelBadge'), 'off', '');
+      else if (connected) setBadge(tunEl('tunnelBadge'), 'on', 'ok');
+      else if (s.running) setBadge(tunEl('tunnelBadge'), 'connecting...', '');
+      else setBadge(tunEl('tunnelBadge'), 'stopped', 'err');
+      tunEl('tunnelLinkLine').hidden = !s.on;
+      tunEl('tunnelLink').href = s.url || '#';
+      tunEl('tunnelLink').textContent = (s.url || '').replace(/\/$/, '');
+      kvRows(tunEl('tunnelNow'), s.on ? [
+        ['Set up by', s.email || 'unknown'],
+        ['Since', s.since ? new Date(s.since).toLocaleString() : 'unknown'],
+        ['cloudflared', s.running ? `running, ${s.connections} connection${s.connections === 1 ? '' : 's'} to Cloudflare` : 'not running'],
+      ] : []);
+      const access = s.access || { mode: 'owner', allow: [], owner: '' };
+      tunEl('tunnelAccessForm').hidden = !s.on;
+      if (!tunAccessDirty) {
+        tunEl('tunnelOwner').textContent = access.owner ? `the owner (${access.owner})` : 'the person who set it up';
+        document.querySelectorAll('input[name="tunnelAccess"]').forEach((r) => { r.checked = r.value === access.mode; });
+        tunEl('tunnelAllow').value = (access.allow || []).join(', ');
+        tunEl('tunnelAllowPart').hidden = access.mode !== 'list';
+      }
+      if (s.last && s.last.ok === false) info.textContent = s.last.message || 'Setting up the tunnel didn\'t work.';
+      else if (s.on && !s.running) info.textContent = 'cloudflared isn\'t running: Set up again, or Remove.';
+      else if (s.on && !connected) info.textContent = 'Connecting to Cloudflare: this takes up to a minute.';
+      else if (s.on) info.textContent = 'Open the address and sign in with Continue with Google.';
+      else info.textContent = '';
+      tunEl('tunnelStartBtn').hidden = s.on && s.running;
+      tunEl('tunnelStartBtn').textContent = s.on ? 'Set up again' : 'Set up with Google';
+      tunEl('tunnelRemoveBtn').hidden = !s.on;
+      if (s.on && !connected) tunTimer = setTimeout(loadTunnel, 5000);
+    }
+    tunEl('tunnelStartBtn').addEventListener('click', async () => {
+      if (!confirm('Set up a GO-EUC tunnel? You sign in with your GO-EUC Google account; the appliance then gets https://<your first name>.go-euc.com, and a tunnel you set up elsewhere moves here.')) return;
+      const entry = act.add('Setting up the GO-EUC tunnel');
+      let r = null;
+      try { r = await (await fetch('/api/tunnel/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ origin: location.origin }) })).json(); } catch (err) { r = null; }
+      if (!r || r.ok === false || !r.url) { entry.finish(false, (r && r.message) || 'Could not start.'); return; }
+      entry.finish(true, 'Signing in with Google...');
+      location.href = r.url;
+    });
+    tunEl('tunnelAccessForm').addEventListener('input', () => {
+      tunAccessDirty = true;
+      const mode = (document.querySelector('input[name="tunnelAccess"]:checked') || {}).value;
+      tunEl('tunnelAllowPart').hidden = mode !== 'list';
+    });
+    tunEl('tunnelAccessForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const mode = (document.querySelector('input[name="tunnelAccess"]:checked') || {}).value || 'owner';
+      const allow = tunEl('tunnelAllow').value.split(/[\s,;]+/).filter(Boolean);
+      const { res } = await runAction('Saving who can open the tunnel...', '/api/tunnel/access',
+        { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, allow }) },
+        (r, p) => p.message || (r.ok ? 'Saved.' : 'Could not save it.'));
+      if (res && res.ok) { tunAccessDirty = false; loadTunnel(); }
+    });
+    tunEl('tunnelRemoveBtn').addEventListener('click', async () => {
+      if (!confirm('Remove the GO-EUC tunnel? Its address stops working right away.')) return;
+      await runAction('Removing the GO-EUC tunnel...', '/api/tunnel/remove', {}, (res, p) => p.message || (res.ok ? 'Removed.' : 'Could not remove it.'));
+      loadTunnel();
+    });
+    (() => {
+      const q = new URLSearchParams(location.search);
+      const t = q.get('tunnel');
+      if (!t) return;
+      const entry = act.add('GO-EUC tunnel');
+      if (t === 'ok') entry.finish(true, 'Set up: Cloudflare connects within a minute.');
+      else entry.finish(false, ({
+        cancelled: 'You cancelled the Google sign-in.',
+        google: 'Google didn\'t complete the sign-in: try again.',
+        unverified: 'Google didn\'t confirm that account.',
+        'not-member': 'Only GO-EUC members (go-euc.com Google accounts) can set up a GO-EUC tunnel.',
+        expired: 'That took too long, or started in another browser: try again.',
+        note: 'The relay\'s answer wasn\'t valid for this appliance.',
+      })[q.get('why')] || 'Setting up the tunnel didn\'t work: see the GO-EUC tunnel card.');
+      history.replaceState(null, '', location.pathname + location.hash);
+    })();
+    loadTunnel();
 
     // On-Prem Providers > Hypervisor connections > Proxmox VE: card and wizard (go-euc-benchmarkle proxmox-*).
     const pve = { ctx: null, step: 1, conn: null, polling: false, timer: null, session: 0 };
@@ -3923,20 +4577,55 @@ EOF
       const timer = setInterval(() => { if (!w || w.closed) { clearInterval(timer); loadPrs(); } }, 2000);
     });
 
-    document.getElementById('anthropicForm').addEventListener('submit', async (e) => {
+    document.getElementById('claudeForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const input = e.target.elements.key;
-      await runAction('Saving the Anthropic API key...', '/api/anthropic-key', {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: input.value.trim() })
+      const input = e.target.elements.token;
+      await runAction('Checking the Claude token with Claude Code (up to a minute)...', '/api/claude-token', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: input.value.trim() })
       }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Error.'));
       input.value = ''; loadTesting();
     });
-    document.getElementById('anthropicClearBtn').addEventListener('click', async () => {
-      if (!confirm('Remove the Anthropic API key from the appliance?')) return;
-      await runAction('Removing the Anthropic API key...', '/api/anthropic-key', {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: '' })
+    document.getElementById('claudeClearBtn').addEventListener('click', async () => {
+      if (!confirm('Remove the Claude token from the appliance? Ask Claude is then unavailable until a token is saved again.')) return;
+      await runAction('Removing the Claude token...', '/api/claude-token', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: '' })
       }, (res, p) => p.message || 'Done.');
       loadTesting();
+    });
+    // Setup > Claude > Connect your own Claude Code (go-euc-mcp.py): access tokens for the appliance's MCP server.
+    async function loadMcpTokens() {
+      const list = document.getElementById('mcpTokens');
+      try {
+        const r = await fetch('/api/mcp-tokens', { cache: 'no-store' });
+        const p = await r.json();
+        list.replaceChildren(...(p.tokens || []).map((tk) => {
+          const li = document.createElement('li');
+          li.textContent = `${tk.name} (...${tk.hint}), made ${tk.created.slice(0, 10)}${tk.by ? ' by ' + tk.by : ''}, ${tk.used ? 'last used ' + tk.used.slice(0, 16).replace('T', ' ') : 'not used yet'} `;
+          const b = document.createElement('button');
+          b.type = 'button'; b.textContent = 'Revoke';
+          b.addEventListener('click', async () => {
+            if (!confirm(`Revoke the token “${tk.name}”? Claude Code using it loses access to the appliance.`)) return;
+            await runAction('Revoking the token...', '/api/mcp-tokens/revoke', {
+              headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tk.id })
+            }, (res, q) => q.message || 'Done.');
+            loadMcpTokens();
+          });
+          li.append(b);
+          return li;
+        }));
+      } catch (err) { list.replaceChildren(); }
+    }
+    document.getElementById('mcpForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = e.target.elements.name.value.trim() || 'Claude Code';
+      const r = await fetch('/api/mcp-tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+      const p = await r.json().catch(() => ({}));
+      if (!r.ok || !p.token) { alert(p.message || 'Could not make a token.'); return; }
+      document.getElementById('mcpCommand').textContent =
+        `claude mcp add --transport http go-euc-appliance ${location.origin}/mcp --header "Authorization: Bearer ${p.token}"`;
+      document.getElementById('mcpNew').hidden = false;
+      e.target.elements.name.value = '';
+      loadMcpTokens();
     });
     document.getElementById('githubForm').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -4500,4 +5189,6 @@ add_login_user_to_docker_group
 "${LE_RENEW_SCRIPT}" auto || true
 publish_final_summary
 
+# The address everything was set up with: go-euc-address-changed.sh refreshes it all when DHCP gives a new one.
+/usr/local/bin/go-euc-address-changed.sh --record || true
 date -u +"%Y-%m-%dT%H:%M:%SZ" > "${MARKER_FILE}"

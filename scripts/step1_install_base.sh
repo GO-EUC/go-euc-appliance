@@ -50,12 +50,21 @@ API_SOCKET_DIR="${INSTALL_ROOT}/run"
 DASHBOARD_URL_CONFIG_FILE="/etc/go-euc/dashboard-url"
 DEFAULT_DASHBOARDS_ZIP_URL="https://goeucartifacts4hiu9i.blob.core.windows.net/files/Dashboards.zip"
 
-# Pinned container images (bump deliberately; Grafana/Portainer cannot be downgraded safely).
-INFLUXDB_IMAGE="influxdb:2.7"
-GRAFANA_IMAGE="grafana/grafana:13.3"
-PORTAINER_IMAGE="portainer/portainer-ce:2.45.4"
-GOEUCWEB_IMAGE="goeuc/webserver:2004.01"
-NGINX_IMAGE="nginx:1.27-alpine"
+# Container images: each follows a line (/opt/go-euc-installer/images.json). go-euc-containers.py says which image
+# a container is to use (the one it runs now, else the line's default), so writing the compose file again never moves
+# a container back; the full update moves them forward. The values below are for when the appliance's tools are absent.
+image_ref() {
+  local ref=""
+  if [[ -x /usr/local/bin/go-euc-containers.py ]]; then
+    ref="$(/usr/local/bin/go-euc-containers.py ref "$1" 2>/dev/null || true)"
+  fi
+  printf '%s' "${ref:-$2}"
+}
+INFLUXDB_IMAGE="$(image_ref influxdb influxdb:2-alpine)"
+GRAFANA_IMAGE="$(image_ref grafana grafana/grafana:13.4)"
+PORTAINER_IMAGE="$(image_ref portainer portainer/portainer-ce:lts)"
+GOEUCWEB_IMAGE="$(image_ref goeucweb goeuc/webserver:latest)"
+NGINX_IMAGE="$(image_ref nginx nginx:alpine)"
 
 # Load previously generated credentials/settings so reruns are stable.
 if [[ -f "${CREDENTIALS_FILE}" ]]; then
@@ -660,11 +669,17 @@ services:
       - ${API_SOCKET_DIR}:/run/go-euc
     networks:
       - monitoring_net
+      - goeuc_tunnel
     depends_on:
       - influxdb
       - grafana
 
 networks:
+  # The GO-EUC tunnel's cloudflared and nginx only (go-euc-tunnel.py): cloudflared reaches nothing else.
+  goeuc_tunnel:
+    name: goeuc_tunnel_net
+    driver_opts:
+      com.docker.network.bridge.name: br-goeuctun
   monitoring_net:
     external: true
     name: monitoring_net

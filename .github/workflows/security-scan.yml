@@ -1,0 +1,137 @@
+name: Security scan
+
+# Trivy scans the repository (dependencies, Dockerfile and Terraform misconfigurations, secrets) and every container
+# image the appliance runs, as pinned here (.github/scripts/pinned-images.py), plus the runner image built from
+# appliance/runner/Dockerfile. Weekly as well: new vulnerabilities are published without any change on our side.
+#
+# A check fails on what can be fixed now: a critical vulnerability with a fix or an end-of-life base OS in an image;
+# a high or critical vulnerability with a fix, a secret or a high or critical misconfiguration in the repository.
+# Accepted findings, with the reason: .trivyignore.yaml (repository) and .github/trivy-accepted-images.txt (images,
+# with an end date). Each job's summary lists the findings; the high and critical ones also go to the repository's
+# Security tab (code scanning). The appliance runs the same scanner daily on its own containers (Maintenance >
+# Security scan, appliance/maintenance/go-euc-security-scan.py).
+#
+# Trivy runs from its own container image, pinned by digest (keep it in step with TRIVY_IMAGE in
+# go-euc-security-scan.py), rather than through a third-party action.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - dev
+      - main
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  # Fork pull requests can't write to the Security tab; their summaries still show everything.
+  UPLOAD_SARIF: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+jobs:
+  repository:
+    name: Repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Scan
+        run: |
+          mkdir -p "${RUNNER_TEMP}/trivy-cache" trivy-out
+          trivy() { docker run --rm -v "${GITHUB_WORKSPACE}:/src" -v "${RUNNER_TEMP}/trivy-cache:/root/.cache" -w /src "${TRIVY_IMAGE}" "$@"; }
+          trivy fs --quiet --scanners vuln,secret,misconfig --ignorefile .trivyignore.yaml --skip-dirs .git \
+            --format json --output trivy-out/repo.json .
+          trivy convert --severity HIGH,CRITICAL --format sarif --output trivy-out/repo.sarif trivy-out/repo.json
+
+      - name: Upload to code scanning
+        if: always() && env.UPLOAD_SARIF == 'true' && hashFiles('trivy-out/repo.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-out/repo.sarif
+          category: trivy-repository
+
+      - name: Report
+        run: python3 .github/scripts/trivy-report.py repo trivy-out/repo.json
+
+  list-images:
+    name: List the images
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.list.outputs.images }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: List
+        id: list
+        run: echo "images=$(python3 .github/scripts/pinned-images.py)" >> "${GITHUB_OUTPUT}"
+
+  image:
+    name: Image ${{ matrix.image.name }}
+    needs: list-images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.list-images.outputs.images) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build the runner image
+        if: matrix.image.build != ''
+        env:
+          BUILD_DIR: ${{ matrix.image.build }}
+        run: |
+          docker build -t goeuc-scan:local "${BUILD_DIR}"
+          mkdir -p trivy-out && docker save -o trivy-out/image.tar goeuc-scan:local
+
+      - name: Scan
+        env:
+          REF: ${{ matrix.image.ref }}
+          NAME: ${{ matrix.image.name }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/trivy-cache" trivy-out
+          trivy() { docker run --rm -v "${GITHUB_WORKSPACE}:/src" -v "${RUNNER_TEMP}/trivy-cache:/root/.cache" -w /src "${TRIVY_IMAGE}" "$@"; }
+          if [[ -n "${REF}" ]]; then
+            trivy image --quiet --scanners vuln --image-src remote --platform linux/amd64 \
+              --format json --output "trivy-out/${NAME}.json" "${REF}"
+          else
+            trivy image --quiet --scanners vuln --input trivy-out/image.tar --format json --output "trivy-out/${NAME}.json"
+          fi
+          trivy convert --severity HIGH,CRITICAL --format sarif --output "trivy-out/${NAME}.sarif" "trivy-out/${NAME}.json"
+
+      - name: Upload to code scanning
+        if: always() && env.UPLOAD_SARIF == 'true' && hashFiles(format('trivy-out/{0}.sarif', matrix.image.name)) != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-out/${{ matrix.image.name }}.sarif
+          category: trivy-image-${{ matrix.image.key }}
+
+      - name: Report
+        env:
+          REF: ${{ matrix.image.ref }}
+          NAME: ${{ matrix.image.name }}
+          SOURCE: ${{ matrix.image.source }}
+          FOLLOWS: ${{ matrix.image.follows }}
+        run: python3 .github/scripts/trivy-report.py image "trivy-out/${NAME}.json" "${REF}" "${SOURCE}" "${FOLLOWS}"

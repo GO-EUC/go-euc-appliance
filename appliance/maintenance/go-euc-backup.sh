@@ -91,5 +91,8 @@ EOF
 
 ( umask 077; tar -C "${WORK}" -czf "${ARCHIVE}" . )
 chmod 600 "${ARCHIVE}"
+# The manifest next to the archive too, so Maintenance > Backups lists it without reading the whole archive.
+install -m 600 "${WORK}/manifest.json" "${ARCHIVE%.tar.gz}.json"
 echo "[backup] Wrote ${ARCHIVE} ($(du -h "${ARCHIVE}" | cut -f1)). It contains collector passwords: keep it private."
-echo "[backup] Restore on the new appliance: sudo go-euc-restore.sh $(basename "${ARCHIVE}")"
+echo "[backup] Restore on the new appliance: sudo go-euc-restore.sh $(basename "${ARCHIVE}"), or upload it in Maintenance > Backups"
+echo "[backup] RESULT: Export $(basename "${ARCHIVE}") made ($(du -h "${ARCHIVE}" | cut -f1))."

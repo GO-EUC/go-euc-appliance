@@ -22,10 +22,10 @@ flowchart LR
         end
         subgraph docker["Docker network monitoring_net"]
             nginx["nginx (goeuc-nginx)<br/>:80 :443 :8086<br/>(alternative: :8080 :4443 :8086)"]
-            influx[("InfluxDB 2.7<br/>influxdb:8086")]
+            influx[("InfluxDB 2<br/>influxdb:8086")]
             grafana["Grafana<br/>grafana:3000"]
             portainer["Portainer<br/>portainer:9443"]
-            goeucweb["GO-EUC Web<br/>goeucweb:80"]
+            goeucweb["GO-EUC Web<br/>goeucweb:8080"]
             coll["Collectors (optional)<br/>telegraf-vsphere / -nutanix / -proxmox"]
         end
     end
@@ -66,10 +66,10 @@ flowchart LR
 
 | Port | Listens | Service | Who connects |
 |---|---|---|---|
-| 22 | host | SSH (`goeucadmin`, break-glass; password login after the setup wizard) | admins |
+| 22 | host | SSH (`goeucadmin`, break-glass; password login once first boot has set the password) | admins |
 | 80 (alternative: 8080) | nginx | Redirects to HTTPS; Let's Encrypt HTTP validation (`/.well-known/acme-challenge/`) | browsers; Let's Encrypt (from the internet) |
 | 443 (alternative: 4443) | nginx | Landing page, Grafana, Portainer, GO-EUC Web, InfluxDB API (`/influx` and `/api/v2`), API backend | browsers; Telegraf clients; Proxmox Metric Server; test tooling |
-| 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | admins; tools that want InfluxDB at the root of a host:port |
+| 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | tools that want InfluxDB at the root of a host:port (the UI is also at `/influx/` on 443) |
 | 9443 | Portainer | Portainer direct (HTTPS) | admins (optional) |
 | 8090 | host (`go-euc-iso-server`) | Windows installation ISOs, plain HTTP, read-only, private addresses only | Prism Central (Nutanix CE image builds) |
 | 3000 | `127.0.0.1` only | Grafana (local health checks) | the appliance itself |
@@ -98,25 +98,26 @@ flowchart LR
     p443 -- "/influx/  (prefix stripped)" --> i1["influxdb:8086/"]
     p443 -- "/api/v2/  (token)" --> i3["influxdb:8086/api/v2/"]
     p443 -- "/portainer/  (prefix stripped)" --> pt["portainer:9443/"]
-    p443 -- "/goeucweb/" --> gw["goeucweb:80/"]
+    p443 -- "/goeucweb/" --> gw["goeucweb:8080/"]
 
     p8086 -- "/ (everything)" --> i2["influxdb:8086"]
 ```
 
 | Path on 443 | Goes to | Access control |
 |---|---|---|
-| `/` | Landing page (static files) | appliance login (`goeucadmin`, HTTP basic auth); from outside, Google sign-in instead when it is on ([Security](security.md#google-sign-in-for-access-from-outside)) |
-| `/telegraf/` | Telegraf package and configs, with a file listing | appliance login |
+| `/` | Landing page (static files) | appliance login (`goeucadmin`): the sign-in page `/login` (session cookie, checked by `go-euc-webfiles.py`), or HTTP basic auth from scripts; or *Continue with Google* through the sign-in relay; from outside, only Google when that is on ([Security](security.md#google-sign-in)) |
+| `/login` | The sign-in page, its logo and favicon; `/api/session/login`, `logout`, `status` | none (the login itself; five wrong passwords pause sign-in for a minute) |
+| `/telegraf/` | Telegraf package and configs, with a file listing | appliance login (HTTP basic auth) |
 | `/config.txt` | All appliance credentials | **no login, local subnet only** (allow-list from `go-euc-local-access.sh`), never through a reverse proxy; everyone else gets 403 |
-| `/api/` | API backend: collectors, full update, Let's Encrypt, Telegraf refresh, web ports (`/api/v2/` is InfluxDB, see below) | appliance login; from outside, Google sign-in instead when it is on |
-| `/oauth2/` | Google sign-in (oauth2-proxy, container `goeuc-oauth2`) while it is being tested or on | – |
-| `/grafana/` | Grafana | Grafana's own login; from outside, Google sign-in first when it is on |
+| `/api/` | API backend: collectors, full update, Let's Encrypt, Telegraf refresh, web ports (`/api/v2/` is InfluxDB, see below) | appliance login; from outside, only Google when that is on |
+| `/login/google/callback` | Back from *Continue with Google*: the sign-in relay's signed note (`go-euc-webfiles.py` checks it) | none (the note is the login) |
+| `/grafana/` | Grafana | Grafana's own login; from outside, Google first when *only Google* is on (then signed in as the Google address) |
 | `/influx/` | InfluxDB API (the `/influx` prefix is stripped; InfluxDB has no base-path setting) | InfluxDB token |
 | `/api/v2/` | InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries) | InfluxDB token |
-| `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google sign-in first when it is on |
-| `/goeucweb/` | GO-EUC Web | none; from outside, Google sign-in when it is on |
+| `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
+| `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 
-The InfluxDB **web UI** only works at the root of a host:port, so it's on `https://<appliance>:8086/`. The `/influx` path carries the API only.
+The InfluxDB **web UI** runs under `/influx/`: InfluxDB has no base-path option, so nginx rewrites the UI's page and script loader (`sub_filter`) to load from `/influx/`; the UI's own API calls go to `/api/v2/` and its health check to `/health`. Through a reverse proxy or the GO-EUC tunnel it works the same way. `https://<appliance>:8086/` still serves InfluxDB at the root of a host:port, for tools that need that.
 
 ## Data flow
 
@@ -202,16 +203,18 @@ Things to know before forwarding:
 | `packages.microsoft.com`, `cli.github.com` | 443 | PowerShell, Azure CLI and GitHub CLI packages (first boot, full update) |
 | `awscli.amazonaws.com` | 443 | AWS CLI v2 installer (first boot, every full update) |
 | `packages.cloud.google.com` | 443 | Google Cloud CLI packages and their signing key (first boot, full update) |
-| `pypi.org`, `files.pythonhosted.org` | 443 | The Anthropic Python SDK for the Research Builder's *Ask Claude* (first boot, full update) |
 | `api.github.com`, `github.com` | 443 | Setup and Testing: your benchmarkle environment, research runs |
 | `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Cloud Providers → Azure: sign-in, `scripts/azure/Setup.ps1`; the Research Builder's Azure check |
 | `<region>.signin.aws.amazon.com`, `signin.aws.amazon.com`, `sts.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `aws login` and the account shown on the page |
 | `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
 | `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Cloud Providers → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
 | `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
-| `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
+| `api.anthropic.com` | 443 | Setup → 4 Claude: checking the Claude token; the Research Builder's *Ask Claude* (Claude Code on the member's Claude seat) |
+| `claude.ai` and the download host its installer names | 443 | Claude Code's installer and its download (first boot, full update) |
 | vCenter (your lab) and its ESXi hosts | 443 | On-Prem Providers → VMware vSphere: the wizard (REST, read-only) and benchmarkle's `Setup.ps1` / `Test-Environment.ps1` in the runner image; Packer uploads ISOs to the datastore through the hosts |
-| `quay.io`, `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | 443 | Setup → Google sign-in: the oauth2-proxy image, and the sign-in itself (code exchange and the user's address) |
+| `region1.v2.argotunnel.com`, `region2.v2.argotunnel.com` | 7844 (TCP and UDP) | GO-EUC tunnel: `cloudflared` (container `goeuc-cloudflared`) connects to Cloudflare |
+| `auth.go-euc.com` | 443 | GO-EUC tunnel: the appliance asks GO-EUC's relay for its tunnel, and to remove it |
+| `auth.go-euc.com`, `accounts.google.com` | 443 | *Continue with Google*: the browser (not the appliance) goes to GO-EUC's sign-in relay and Google; the appliance checks the relay's note offline |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
 | Prism Central | 9440 | On-Prem Providers → Nutanix CE: the wizard's look-ups and `scripts/nutanix/Setup.ps1`; the runner's image builds, deploys and cleanup |
 | Research and Packer build VMs (on the Nutanix subnet) | 5985, 3389 | the self-hosted runner: WinRM and the OBUX RDP session |

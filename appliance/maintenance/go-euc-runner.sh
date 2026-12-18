@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GO-EUC appliance: the self-hosted GitHub Actions runner that runs benchmarkle's on-prem jobs (Nutanix CE image
-# builds, scenarios, cleanup and the janitor sweep) in a container.
+# builds, scenarios and cleanup) in a container.
 #
 #   go-euc-runner.sh build                         build the runner image (tools only) from /opt/go-euc-installer/runner
 #   go-euc-runner.sh image                         create the state folders and build the image if it isn't there yet

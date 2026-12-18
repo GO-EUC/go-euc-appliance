@@ -5,9 +5,9 @@ One virtual machine with InfluxDB, Grafana, Telegraf downloads, a landing page t
 ## Set it up
 
 1. **Deploy** the OVA (VMware) or VHD (Hyper-V, Nutanix, Proxmox) from [Releases](https://github.com/GO-EUC/go-euc-appliance/releases). → [Getting started](getting-started.md#4-import-the-appliance)
-2. **Answer the console wizard:** host name, static IP, gateway, DNS and a new `goeucadmin` password. It sets itself up in about 10 minutes. → [First boot](getting-started.md#5-first-boot-and-the-setup-wizard)
+2. **Power it on:** it gets an address from DHCP and sets itself up in about 10 minutes. The VM console shows the address and the generated `goeucadmin` password. → [First boot](getting-started.md#5-first-boot)
 3. **Open `https://<appliance>/`** and log in as `goeucadmin`. → [First login](getting-started.md#6-first-login)
-4. **Work through *Setup* 1-6:** public host name, web ports, certificate, Anthropic key, GitHub access (your environment and the self-hosted runner), Google sign-in.
+4. **Work through *Setup* 1-6:** public host name, web ports, certificate, Claude (your GO-EUC Team seat), GitHub access (your environment and the self-hosted runner), Google sign-in.
 5. **Connect where research runs:** *Cloud Providers* (Azure, AWS, Google Cloud) and/or *On-Prem Providers* (installation ISOs, Nutanix CE, VMware vSphere, Proxmox VE). → [Testing with benchmarkle](testing-with-benchmarkle.md)
 6. **Run or design a research** under *Testing* (the Research Builder helps). → [Research Builder](testing-with-benchmarkle.md#research-builder)
 
@@ -15,7 +15,7 @@ Reaching it from the internet (for cloud research VMs, Let's Encrypt, Grafana fr
 
 ## Keep it safe
 
-- **Switch on Google sign-in** (*Setup → 6*) as soon as the appliance is reachable from outside: everything people open from outside then needs your Google account and its 2-step verification.
+- **Add your own networks under *Setup → Internal networks*:** from outside them (a reverse proxy, the GO-EUC tunnel, another subnet), only *Continue with Google* by a GO-EUC member (go-euc.com, with 2-step verification) gets in; the password works only on the internal networks. Always on.
 - **Forward only 80 and 443.** Never SSH, InfluxDB's UI or Portainer.
 - **Your local network is trusted:** `/config.txt` there holds every appliance password, with no login. It is never served through a reverse proxy.
 - **Store little:** sign the appliance out of each cloud after its setup, give the Builder read-only hypervisor accounts, and give the GitHub token an expiry date.
@@ -26,6 +26,9 @@ Reaching it from the internet (for cloud research VMs, Let's Encrypt, Grafana fr
 ## Keep it current
 
 - **Scheduled updates** (*Maintenance*): OS, containers, dashboards and Telegraf in a window you pick (daily, weekly or monthly), restarting only when an OS update needs it.
+- **Security scan** (*Maintenance*): a daily Trivy scan of the running containers' images, with the findings that have a fix first; it reports, it doesn't change anything.
+- **Containers** (*Maintenance*): each container follows the newest image of its line (InfluxDB 2.x, Grafana 13.x, Alpine where it exists), so security fixes come with the regular update. A restore point is made first, and a container that doesn't come back healthy is rolled back.
+- **Backups** (*Maintenance*): restore points (data and container versions, made before every update and release, or by hand), exports for a new appliance, and the files a release replaced. Download, restore, upload or delete them there.
 - **Appliance releases:** a banner appears when GitHub has a newer release, or when benchmarkle supports something this appliance doesn't. *Update appliance* installs it in place, backed up and rolled back if a step fails.
 - **Or move to a fresh appliance** and migrate your data.
 

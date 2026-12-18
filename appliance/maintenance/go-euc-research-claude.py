@@ -1,22 +1,15 @@
-#!/opt/go-euc/python/bin/python3
-"""Research Builder: ask Claude to design (or repair) a GO-EUC/benchmarkle research file.
+#!/usr/bin/env python3
+"""Research Builder: what Claude is told to design a GO-EUC/benchmarkle research file, per cloud.
 
-Called by go-euc-benchmarkle (command "claude-research") with JSON on stdin; the Anthropic API key comes in the
-environment (ANTHROPIC_API_KEY), never on the command line. Runs in the appliance's own Python environment
-(/opt/go-euc/python, created by go-euc-install-test-tools.sh), which has the Anthropic SDK.
+Not run on its own: go-euc-claude-agent.py loads it for the instructions (INSTRUCTIONS), the answer's format
+(OUTPUT_SCHEMA) and the request (user_message), then runs Claude Code on the member's Claude seat.
 
-stdin:  {"mode": "design" | "repair", "cloud": "azure" | "aws" | "gcp" | "nutanix" | "vsphere" | "proxmox", "prompt": str, "docs": {repo path: text}, "context": {...},
-         "current": research-dict-or-null, "problems": [str]}
-stdout: {"ok": true, "research": {...}, "explanation": str, "caveats": [str], "usage": {...}}
-        or {"ok": false, "message": str}
+user_message's request: {"mode": "design" | "repair", "cloud": "azure" | "aws" | "gcp" | "nutanix" | "vsphere" | "proxmox",
+                         "prompt": str, "context": {...}, "current": research-dict-or-null, "problems": [str]}
 """
 
 import json
-import sys
 
-import anthropic
-
-MODEL = "claude-opus-5-5"
 
 # The answer: the research file as a JSON string (validated by the caller against benchmarkle's schema and the
 # builder's rules), plus what Claude wants the person to know.
@@ -32,7 +25,7 @@ OUTPUT_SCHEMA = {
     },
 }
 
-COMMON = """Follow the documents below exactly: "designing-a-research.md" is the method (shared by every platform), the \
+COMMON = """Follow the documents exactly: "designing-a-research.md" is the method (shared by every platform), the \
 cloud's README.md has the settings reference, its "test-scenario-catalogue.md" has a worked example for every test \
 type, the two "framework-limits.md" files say what the framework cannot do, and the schema is enforced. In particular:
 - One question with one variable where possible; put the question in research.description.
@@ -139,15 +132,6 @@ INSTRUCTIONS = {
 }
 
 
-def system_blocks(cloud, docs):
-    """The stable part of every request (instructions + documents), cached so follow-up requests reuse it."""
-    parts = [INSTRUCTIONS.get(cloud, INSTRUCTIONS["azure"])]
-    for name, text in docs.items():
-        if text:
-            parts.append(f'<document name="{name}">\n{text}\n</document>')
-    return [{"type": "text", "text": "\n\n".join(parts), "cache_control": {"type": "ephemeral"}}]
-
-
 def user_message(req):
     ctx = req.get("context") or {}
     cloud = req.get("cloud") or "azure"
@@ -171,53 +155,3 @@ def user_message(req):
         where = {"aws": "AWS account", "gcp": "GCP project", "nutanix": "Nutanix environment", "vsphere": "vSphere environment", "proxmox": "Proxmox VE environment"}.get(cloud, "Azure subscription")
         lines.append(f"Their {where}: {ctx['account']}")
     return "\n".join(lines)
-
-
-def main():
-    req = json.load(sys.stdin)
-    client = anthropic.Anthropic(timeout=280.0, max_retries=2)  # key from ANTHROPIC_API_KEY
-    try:
-        with client.beta.messages.stream(
-            model=MODEL,
-            max_tokens=32000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",  # a declined request is re-run on Anthropic's recommended fallback model
-            output_config={"effort": "high", "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
-            system=system_blocks(req.get("cloud") or "azure", req.get("docs") or {}),
-            messages=[{"role": "user", "content": user_message(req)}],
-        ) as stream:
-            message = stream.get_final_message()
-    except anthropic.AuthenticationError:
-        return {"ok": False, "message": "Anthropic rejected the API key: check it under Setup > Anthropic API key."}
-    except anthropic.PermissionDeniedError:
-        return {"ok": False, "message": "The Anthropic API key isn't allowed to use this model."}
-    except anthropic.RateLimitError:
-        return {"ok": False, "message": "Anthropic's rate limit was reached: try again in a minute."}
-    except anthropic.BadRequestError as err:
-        return {"ok": False, "message": f"Anthropic refused the request: {err.message}"}
-    except anthropic.APIStatusError as err:
-        return {"ok": False, "message": f"Anthropic answered {err.status_code}: {err.message}"}
-    except anthropic.APIConnectionError:
-        return {"ok": False, "message": "Can't reach api.anthropic.com from the appliance."}
-
-    if message.stop_reason == "refusal":
-        category = getattr(message.stop_details, "category", None) if message.stop_details else None
-        return {"ok": False, "message": f"Claude declined this request{f' ({category})' if category else ''}. Rephrase it as a test scenario."}
-    if message.stop_reason == "max_tokens":
-        return {"ok": False, "message": "Claude's answer was cut off: ask for a smaller research (fewer scenarios)."}
-    text = next((b.text for b in message.content if b.type == "text"), "")
-    try:
-        answer = json.loads(text)
-        research = json.loads(answer["research_json"])
-    except (ValueError, KeyError, TypeError):
-        return {"ok": False, "message": "Claude's answer wasn't a readable research file: try again."}
-    u = message.usage
-    usage = {"input": u.input_tokens, "output": u.output_tokens,
-             "cache_read": getattr(u, "cache_read_input_tokens", 0) or 0,
-             "cache_write": getattr(u, "cache_creation_input_tokens", 0) or 0, "model": message.model}
-    return {"ok": True, "research": research, "explanation": answer.get("explanation", ""),
-            "caveats": answer.get("caveats") or [], "usage": usage}
-
-
-if __name__ == "__main__":
-    print(json.dumps(main()))

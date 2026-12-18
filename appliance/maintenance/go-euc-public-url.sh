@@ -6,7 +6,8 @@
 #   PUBLIC_HOST        host name or IP address
 #   PUBLIC_PORT        HTTPS port
 #   PUBLIC_BASE        https://<host>[:<port>]   (port left out when it is 443)
-#   PUBLIC_TLS_VERIFY  true when the appliance's own Let's Encrypt certificate is for PUBLIC_HOST
+#   PUBLIC_TLS_VERIFY  true when the appliance's own Let's Encrypt certificate is for PUBLIC_HOST, or PUBLIC_HOST is
+#                      the GO-EUC tunnel's address (Cloudflare's certificate for *.go-euc.com)
 #
 # Which address, in order:
 #   1. APPLIANCE_PUBLIC_HOSTNAME (go-euc-set-hostname): host name, or host name:port
@@ -19,6 +20,7 @@ set -euo pipefail
 
 CONFIG_FILE="/etc/go-euc/config.env"
 CERT_DIR="/opt/influx-grafana/nginx/certs"
+TUNNEL_SETTINGS="/etc/go-euc/tunnel.env"
 
 if [[ -r "${CONFIG_FILE}" ]]; then
   # shellcheck source=/dev/null
@@ -51,6 +53,9 @@ fi
 
 verify=false
 [[ "${le_active}" == true && "${host}" == "${le_domain}" ]] && verify=true
+tunnel_host=""
+[[ -r "${TUNNEL_SETTINGS}" ]] && tunnel_host="$(sed -n 's/^TUNNEL_HOSTNAME=//p' "${TUNNEL_SETTINGS}" | tr -d "'\"" | head -n1)"
+[[ -n "${tunnel_host}" && "${host}" == "${tunnel_host}" && "${port}" == 443 ]] && verify=true
 
 base="https://${host}"
 [[ "${port}" != 443 ]] && base="${base}:${port}"

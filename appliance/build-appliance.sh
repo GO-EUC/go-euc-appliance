@@ -86,7 +86,7 @@ EOF" \
   --run-command "cat >/etc/issue <<'EOF'
 GO-EUC APPLIANCE - INITIALIZING
 
-If setup is pending, log in on console and complete the first login wizard.
+The appliance sets itself up on first boot; this screen then shows its address and login.
 If setup is still running or failed, log in with break-glass account:
   username: ${BREAK_GLASS_USER}
   password: ${BREAK_GLASS_PASSWORD}
@@ -95,14 +95,37 @@ First-boot status:
   sudo systemctl status go-euc-firstboot.service
   sudo journalctl -u go-euc-firstboot.service -n 200 --no-pager
 EOF" \
+  --run-command "cat >/etc/netplan/01-go-euc-dhcp.yaml <<'EOF'
+# GO-EUC appliance: DHCP on the wired interfaces (go-euc-change-ip <ip/prefix> switches to a static address).
+network:
+  version: 2
+  ethernets:
+    go-euc-en:
+      match: {name: en*}
+      dhcp4: true
+      dhcp-identifier: mac
+      optional: true
+    go-euc-eth:
+      match: {name: eth*}
+      dhcp4: true
+      dhcp-identifier: mac
+      optional: true
+EOF" \
+  --run-command "chmod 600 /etc/netplan/01-go-euc-dhcp.yaml" \
+  --run-command "cat >/etc/cloud/cloud.cfg.d/99-go-euc-network.cfg <<'EOF'
+# GO-EUC appliance: the network is the appliance's own (DHCP from /etc/netplan/01-go-euc-dhcp.yaml, or the static
+# address in /etc/go-euc/config.env). Without this, cloud-init writes 50-cloud-init.yaml where it finds a datasource
+# (Nutanix, Proxmox, OVF properties), which netplan prefers, and asks DHCP again with a different client id.
+network:
+  config: disabled
+EOF" \
   --copy-in "${ROOT_DIR}/scripts/step1_install_base.sh:/opt/go-euc-installer/scripts" \
   --copy-in "${ROOT_DIR}/Dashboards.zip:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/Telegraf:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/appliance/web:/opt/go-euc-installer" \
+  --copy-in "${ROOT_DIR}/appliance/images.json:/opt/go-euc-installer" \
   --copy-in "${ROOT_DIR}/appliance/firstboot/go-euc-firstboot.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/firstboot/go-euc-firstboot.service:/etc/systemd/system" \
-  --copy-in "${ROOT_DIR}/appliance/firstboot/go-euc-console-wizard.sh:/usr/local/bin" \
-  --copy-in "${ROOT_DIR}/appliance/firstboot/go-euc-login-hook.sh:/etc/profile.d" \
   --copy-in "${ROOT_DIR}/appliance/firstboot/config.env.example:/etc/go-euc" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-autogrow.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-autogrow.service:/etc/systemd/system" \
@@ -126,6 +149,7 @@ EOF" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-restore.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-migrate.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-change-ip.sh:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-address-changed.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-set-ports.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-grafana-url.sh:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-public-url.sh:/usr/local/bin" \
@@ -139,10 +163,20 @@ EOF" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-sso.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-tunnel.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-release.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-update-schedule.py:/usr/local/bin" \
   --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-iso-server.service:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-tunnel-firewall.service:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-security-scan.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-security-scan.service:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-security-scan.timer:/etc/systemd/system" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-containers.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-backup.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-claude-agent.py:/usr/local/bin" \
+  --copy-in "${ROOT_DIR}/appliance/maintenance/go-euc-mcp.py:/usr/local/bin" \
   --run-command "ln -sf /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-change-ip" \
+  --run-command "ln -sf /usr/local/bin/go-euc-address-changed.sh /etc/networkd-dispatcher/routable.d/50-go-euc-address-changed" \
   --run-command "ln -sf /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-set-ports" \
   --run-command "ln -sf /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-set-hostname" \
   --run-command "ln -sf /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-benchmarkle" \
@@ -151,12 +185,15 @@ EOF" \
   --run-command "ln -sf /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso" \
   --copy-in "${ROOT_DIR}/appliance/collectors:/opt/go-euc-installer" \
   --run-command "chmod 644 /opt/go-euc-installer/collectors/*.conf" \
-  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-console-wizard.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso-server.py /usr/local/bin/go-euc-sso.py /usr/local/bin/go-euc-release.py /usr/local/bin/go-euc-update-schedule.py /opt/go-euc-installer/scripts/step1_install_base.sh /etc/profile.d/go-euc-login-hook.sh" \
+  --run-command "chmod +x /usr/local/bin/go-euc-firstboot.sh /usr/local/bin/go-euc-autogrow.sh /usr/local/bin/go-euc-upgrade.sh /usr/local/bin/go-euc-appliance-update.sh /usr/local/bin/go-euc-webfiles.py /usr/local/bin/go-euc-ensure-ssh.sh /usr/local/bin/go-euc-postsetup-cleanup.sh /usr/local/bin/go-euc-publish-telegraf-config.sh /usr/local/bin/go-euc-letsencrypt-deploy-hook.sh /usr/local/bin/go-euc-collector.sh /usr/local/bin/go-euc-local-access.sh /usr/local/bin/go-euc-grafana-dashboards.py /usr/local/bin/go-euc-status.sh /usr/local/bin/go-euc-backup.sh /usr/local/bin/go-euc-restore.sh /usr/local/bin/go-euc-migrate.py /usr/local/bin/go-euc-change-ip.sh /usr/local/bin/go-euc-address-changed.sh /usr/local/bin/go-euc-set-ports.sh /usr/local/bin/go-euc-grafana-url.sh /usr/local/bin/go-euc-public-url.sh /usr/local/bin/go-euc-set-hostname.sh /usr/local/bin/go-euc-benchmarkle.py /usr/local/bin/go-euc-install-test-tools.sh /usr/local/bin/go-euc-research-claude.py /usr/local/bin/go-euc-runner.sh /usr/local/bin/go-euc-iso.py /usr/local/bin/go-euc-iso-server.py /usr/local/bin/go-euc-sso.py /usr/local/bin/go-euc-tunnel.py /usr/local/bin/go-euc-release.py /usr/local/bin/go-euc-update-schedule.py /usr/local/bin/go-euc-security-scan.py /usr/local/bin/go-euc-containers.py /usr/local/bin/go-euc-backup.py /usr/local/bin/go-euc-claude-agent.py /usr/local/bin/go-euc-mcp.py /opt/go-euc-installer/scripts/step1_install_base.sh" \
   --run-command "ln -sf /etc/systemd/system/go-euc-firstboot.service /etc/systemd/system/multi-user.target.wants/go-euc-firstboot.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-autogrow.service /etc/systemd/system/multi-user.target.wants/go-euc-autogrow.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-ensure-ssh.service /etc/systemd/system/multi-user.target.wants/go-euc-ensure-ssh.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-postsetup-cleanup.service /etc/systemd/system/multi-user.target.wants/go-euc-postsetup-cleanup.service" \
   --run-command "ln -sf /etc/systemd/system/go-euc-iso-server.service /etc/systemd/system/multi-user.target.wants/go-euc-iso-server.service" \
+  --run-command "ln -sf /etc/systemd/system/go-euc-tunnel-firewall.service /etc/systemd/system/multi-user.target.wants/go-euc-tunnel-firewall.service" \
+  --run-command "mkdir -p /etc/systemd/system/timers.target.wants" \
+  --run-command "ln -sf /etc/systemd/system/go-euc-security-scan.timer /etc/systemd/system/timers.target.wants/go-euc-security-scan.timer" \
   --run-command "cat >/etc/cloud/cloud.cfg.d/99-go-euc-growpart.cfg <<'EOF'
 growpart:
   mode: auto
@@ -164,9 +201,15 @@ growpart:
   ignore_growroot_disabled: false
 resize_rootfs: true
 EOF" \
+  --run-command "# The OVA boots from a VMware Paravirtual SCSI controller: its driver must be in the initramfs.
+grep -qx vmw_pvscsi /etc/initramfs-tools/modules || echo vmw_pvscsi >> /etc/initramfs-tools/modules" \
+  --run-command "update-initramfs -u -k all" \
+  --run-command "for i in /boot/initrd.img-*; do v=\"\${i#/boot/initrd.img-}\"; grep -q '/vmw_pvscsi\\.ko' \"/lib/modules/\$v/modules.builtin\" 2>/dev/null || lsinitramfs \"\$i\" | grep -q '/vmw_pvscsi\\.ko' || { echo \"vmw_pvscsi missing from \$i\" >&2; exit 1; }; done" \
   --run-command "truncate -s 0 /etc/machine-id" 2>&1 | tee "${VIRT_CUSTOMIZE_LOG}"
 
 echo "Converting disk to VMDK for OVA..."
+# The OVF gives the disk a VMware Paravirtual (pvscsi) controller. qemu-img has no pvscsi adapter type; the VMDK's
+# adapter type is only a hint and vSphere attaches the disk to the controller the OVF names.
 qemu-img convert -O vmdk -o adapter_type=lsilogic,subformat=streamOptimized "${QCOW2_PATH}" "${VMDK_PATH}"
 
 echo "Converting disk to VHD for Hyper-V..."
@@ -238,20 +281,20 @@ cat > "${OVF_PATH}" <<EOF
         <rasd:ResourceType>17</rasd:ResourceType>
       </Item>
       <Item>
-        <rasd:Description>SCSI Controller</rasd:Description>
+        <rasd:Description>VMware Paravirtual SCSI Controller</rasd:Description>
         <rasd:ElementName>SCSI Controller 0</rasd:ElementName>
         <rasd:InstanceID>4</rasd:InstanceID>
-        <rasd:ResourceSubType>lsilogic</rasd:ResourceSubType>
+        <rasd:ResourceSubType>VirtualSCSI</rasd:ResourceSubType>
         <rasd:ResourceType>6</rasd:ResourceType>
       </Item>
       <Item>
         <rasd:AddressOnParent>7</rasd:AddressOnParent>
         <rasd:AutomaticAllocation>true</rasd:AutomaticAllocation>
         <rasd:Connection>VM Network</rasd:Connection>
-        <rasd:Description>E1000 Ethernet adapter</rasd:Description>
+        <rasd:Description>VMXNET3 Ethernet adapter</rasd:Description>
         <rasd:ElementName>Ethernet 1</rasd:ElementName>
         <rasd:InstanceID>5</rasd:InstanceID>
-        <rasd:ResourceSubType>E1000</rasd:ResourceSubType>
+        <rasd:ResourceSubType>VmxNet3</rasd:ResourceSubType>
         <rasd:ResourceType>10</rasd:ResourceType>
       </Item>
     </VirtualHardwareSection>

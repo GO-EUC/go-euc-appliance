@@ -1,7 +1,8 @@
 name: Build Virtual Appliance
 
 # Pushes to dev and main build the appliance and upload the images (main also publishes the
-# dashboard bundle). GitHub Releases are only created when you ask for one: run this workflow
+# dashboard bundle). Run by hand on any other branch, it uploads a test build to the same storage
+# under test/ (never to GitHub: images fill the organization's storage). GitHub Releases are only created when you ask for one: run this workflow
 # by hand on main (Actions > Build Virtual Appliance > Run workflow) with "Create release"
 # ticked. See docs/development.md, "Releasing".
 
@@ -46,7 +47,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -128,20 +129,23 @@ jobs:
           echo "vhd_sha256=$(cut -d' ' -f1 "${VHD_CHECKSUM_FILE}")" >> "${GITHUB_OUTPUT}"
 
       - name: Azure Login (OIDC)
-        if: github.ref_name == 'dev' || github.ref_name == 'main'
-        uses: azure/login@v2
+        if: github.ref_name == 'dev' || github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Upload appliance images to Azure Blob
-        if: github.ref_name == 'dev' || github.ref_name == 'main'
+        if: github.ref_name == 'dev' || github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
+        env:
+          # dev and main at the top of the container; a hand-started build of another branch under test/.
+          PREFIX: ${{ (github.ref_name == 'dev' || github.ref_name == 'main') && '' || 'test/' }}
         run: |
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${{ steps.files.outputs.ova_name }}" \
+            --name "${PREFIX}${{ steps.files.outputs.ova_name }}" \
             --file "${{ steps.files.outputs.ova_file }}" \
             --auth-mode login \
             --overwrite true
@@ -149,7 +153,7 @@ jobs:
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${{ steps.files.outputs.ova_checksum_name }}" \
+            --name "${PREFIX}${{ steps.files.outputs.ova_checksum_name }}" \
             --file "${{ steps.files.outputs.ova_checksum_file }}" \
             --auth-mode login \
             --overwrite true
@@ -157,7 +161,7 @@ jobs:
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${{ steps.files.outputs.vhd_name }}" \
+            --name "${PREFIX}${{ steps.files.outputs.vhd_name }}" \
             --file "${{ steps.files.outputs.vhd_file }}" \
             --auth-mode login \
             --overwrite true
@@ -165,7 +169,7 @@ jobs:
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${{ steps.files.outputs.vhd_checksum_name }}" \
+            --name "${PREFIX}${{ steps.files.outputs.vhd_checksum_name }}" \
             --file "${{ steps.files.outputs.vhd_checksum_file }}" \
             --auth-mode login \
             --overwrite true
@@ -184,9 +188,9 @@ jobs:
             --overwrite true
 
       - name: Show download URLs
-        if: github.ref_name == 'dev' || github.ref_name == 'main'
+        if: github.ref_name == 'dev' || github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
         env:
-          BASE: https://${{ vars.AZURE_STORAGE_ACCOUNT }}.blob.core.windows.net/${{ vars.AZURE_STORAGE_CONTAINER }}
+          BASE: https://${{ vars.AZURE_STORAGE_ACCOUNT }}.blob.core.windows.net/${{ vars.AZURE_STORAGE_CONTAINER }}${{ (github.ref_name == 'dev' || github.ref_name == 'main') && '' || '/test' }}
         run: |
           {
             echo "### Appliance images"
@@ -235,7 +239,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: env.RELEASE_REQUESTED == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.release_tag }}
           name: GO-EUC Appliance ${{ steps.version.outputs.release_tag }}

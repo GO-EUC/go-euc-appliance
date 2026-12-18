@@ -90,7 +90,15 @@ fi
 
 # An older appliance's nginx config: give Grafana 300 s to answer (nginx's default is 60 s, and the OBUX score panels
 # take over a minute), rewritten in place like the rule above and undone if nginx rejects it.
-if [[ -f "${NGINX_CONF}" ]] && ! grep -A1 'proxy_pass http://grafana:3000/grafana/;' "${NGINX_CONF}" | grep -q 'proxy_read_timeout'; then
+# The check looks at the whole location block: a newer config has a comment between proxy_pass and the timeout, and
+# adding a second one made nginx refuse the config on every update.
+if [[ -f "${NGINX_CONF}" ]] && ! python3 - "${NGINX_CONF}" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"proxy_pass http://grafana:3000/grafana/;(.*?)\n\s*}", text, re.S)
+sys.exit(0 if m is None or "proxy_read_timeout" in m.group(1) else 1)  # 1: the timeout is missing
+PY
+then
   backup="$(mktemp)"
   cp -p "${NGINX_CONF}" "${backup}"
   python3 - "${NGINX_CONF}" <<'PY'
@@ -108,6 +116,66 @@ PY
     echo "[local-access] WARN: nginx rejected the Grafana timeout; its config is unchanged." >&2
   elif grep -q 'proxy_read_timeout 300s;' "${NGINX_CONF}"; then
     echo "[local-access] Grafana requests may now take up to 300 s"
+  fi
+  rm -f "${backup}"
+fi
+
+# An older appliance's nginx config: backup uploads in 16 MB chunks (Maintenance > Backups), a copy of the ISO upload
+# location for its own path, rewritten in place like the rules above and undone if nginx rejects it.
+if [[ -f "${NGINX_CONF}" ]] && grep -q 'location = /api/iso/upload {' "${NGINX_CONF}" && ! grep -q 'location = /api/backups/upload {' "${NGINX_CONF}"; then
+  backup="$(mktemp)"
+  cp -p "${NGINX_CONF}" "${backup}"
+  python3 - "${NGINX_CONF}" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+m = re.search(r"^  location = /api/iso/upload \{\n(?:.*\n)*?  \}\n", text, re.M)
+if m:
+    block = m.group(0).replace("/api/iso/upload", "/api/backups/upload")
+    text = text[:m.end()] + "\n  # Backup uploads (Maintenance > Backups): 16 MB chunks too.\n" + block + text[m.end():]
+    with open(path, "r+", encoding="utf-8") as fh:  # same inode
+        fh.seek(0); fh.write(text); fh.truncate()
+PY
+  if [[ "${running}" == true ]] && ! docker exec goeuc-nginx nginx -t >/dev/null 2>&1; then
+    cat "${backup}" > "${NGINX_CONF}"
+    echo "[local-access] WARN: nginx rejected the backup upload location; its config is unchanged." >&2
+  elif grep -q 'location = /api/backups/upload {' "${NGINX_CONF}"; then
+    echo "[local-access] Backup uploads may now come in 16 MB chunks"
+  fi
+  rm -f "${backup}"
+fi
+
+# An older appliance's nginx config: GO-EUC Web's newer image listens on 8080 (the older one on 80). Proxy to an
+# upstream that tries 8080 and falls back to 80, so the site works whichever image runs, before and after the
+# container update. Rewritten in place like the rules above and undone if nginx rejects it.
+if [[ -f "${NGINX_CONF}" ]] && grep -q -E 'proxy_pass http://goeucweb(:80|_site)/;' "${NGINX_CONF}" \
+   && ! grep -q 'proxy_redirect / /goeucweb/;' "${NGINX_CONF}"; then
+  backup="$(mktemp)"
+  cp -p "${NGINX_CONF}" "${backup}"
+  python3 - "${NGINX_CONF}" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+upstream = ("# GO-EUC Web: the image since December 2026 (nginx, unprivileged) listens on 8080; the older one on 80. Both are\n"
+            "# listed so the site keeps working whichever image runs (go-euc-local-access.sh adds this to older configs).\n"
+            "upstream goeucweb_site {\n  server goeucweb:8080;\n  server goeucweb:80 backup;\n}\n\n")
+if "upstream goeucweb_site {" not in text:
+    m = re.search(r"^server \{", text, re.M)
+    if not m:
+        sys.exit(0)
+    text = text[:m.start()] + upstream + text[m.start():]
+text = text.replace("proxy_pass http://goeucweb:80/;", "proxy_pass http://goeucweb_site/;")
+if "proxy_redirect / /goeucweb/;" not in text:  # its redirects are root-relative (/news/): keep them under /goeucweb/
+    text = text.replace("    proxy_pass http://goeucweb_site/;\n", "    proxy_pass http://goeucweb_site/;\n"
+                        "    # Its redirects are root-relative (/news/): keep them under /goeucweb/.\n    proxy_redirect / /goeucweb/;\n", 1)
+with open(path, "r+", encoding="utf-8") as fh:  # same inode
+    fh.seek(0); fh.write(text); fh.truncate()
+PY
+  if [[ "${running}" == true ]] && ! docker exec goeuc-nginx nginx -t >/dev/null 2>&1; then
+    cat "${backup}" > "${NGINX_CONF}"
+    echo "[local-access] WARN: nginx rejected the GO-EUC Web port change; its config is unchanged." >&2
+  elif grep -q 'proxy_redirect / /goeucweb/;' "${NGINX_CONF}"; then
+    echo "[local-access] GO-EUC Web is proxied to port 8080 (80 as fallback)"
   fi
   rm -f "${backup}"
 fi

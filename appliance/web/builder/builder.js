@@ -391,6 +391,10 @@ async function api(path, body) {
   const opts = body === undefined ? { cache: 'no-store' } :
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const res = await fetch(API + path, opts);
+  if (res.status === 401) {  // the appliance session ended: sign in again, then come back here
+    location.href = '/login?next=' + encodeURIComponent(location.pathname);
+    return { ok: false, message: 'Signed out.' };
+  }
   let data;
   try { data = await res.json(); } catch (err) { data = { ok: false, message: `The appliance answered ${res.status}.` }; }
   return data;
@@ -943,8 +947,8 @@ function stepStart() {
       h('button', { type: 'button', class: 'primary', onclick: () => { startCloud = cloudOf(draft); draft.step = 1; changed(true); } }, 'Continue')));
   }
   const ai = ctx.claude || {};
-  if (ai.key) cards.unshift(askClaudeCard(ai));
-  else out.push(h('p', { class: 'hint' }, 'Save an Anthropic API key under Setup > Anthropic API key on the appliance page to let Claude design a research from your own words.'));
+  if (ai.seat) cards.unshift(askClaudeCard(ai));
+  else out.push(h('p', { class: 'hint' }, 'Save a Claude token on the appliance page (Setup > 4 Claude, your GO-EUC Team seat) to let Claude design a research from your own words.'));
   cards.push(h('div', { class: 'card' }, h('h3', {}, `Blank ${label} research`), h('p', {}, `${label} built-in defaults, 10 VMs per scenario; you add the scenarios.`),
     h('button', { type: 'button', onclick: () => startFrom(blankDraft(startCloud)) }, 'Start blank')));
   const files = (ctx.research || []);
@@ -1008,12 +1012,10 @@ function stepStart() {
 
 // ----------------------------------------------------------------------------- Ask Claude
 
-const PRICE = { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }; // claude-opus-5-5, $ per million tokens
-function aiCost(usage) {
-  const list = [].concat(usage || []);
-  const sum = (k) => list.reduce((n, u) => n + (u[k] || 0), 0);
-  const dollars = (sum('input') * PRICE.input + sum('output') * PRICE.output + sum('cache_read') * PRICE.cacheRead + sum('cache_write') * PRICE.cacheWrite) / 1e6;
-  return `${list.length} request(s), ${(sum('input') + sum('cache_read') + sum('cache_write')).toLocaleString()} tokens in, ${sum('output').toLocaleString()} out, about $${dollars.toFixed(2)}`;
+function aiCost(usage) {  // Claude Code on the person's seat: no bill per request, it counts towards the seat's limits
+  const u = [].concat(usage || [])[0] || {};
+  if (!u.seat) return 'Designed with an Anthropic API key (an earlier appliance release)';
+  return `Claude Code on your Claude seat, ${u.turns || '?'} turn(s) in ${Math.floor((u.seconds || 0) / 60)}:${String((u.seconds || 0) % 60).padStart(2, '0')}`;
 }
 function askClaudeCard(ai) {
   const hasDraft = draft && (draft.title || draft.scenarios.length);
@@ -1040,12 +1042,19 @@ function askClaudeCard(ai) {
     button.disabled = true;
     status.className = 'hint';
     const started = Date.now();
+    let step = '';
     const tick = setInterval(() => {
       const s = Math.round((Date.now() - started) / 1000);
-      status.textContent = `Claude is designing the ${CLOUDS[target].label} research with the benchmarkle guides... ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} (usually one to three minutes)`;
+      status.textContent = `Claude is designing the ${CLOUDS[target].label} research with the benchmarkle guides... ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} (usually one to three minutes)${step ? ` · ${step}` : ''}`;
     }, 1000);
+    const poll = setInterval(async () => {  // the agent's steps (go-euc-claude-agent.py progress)
+      const p = await api('claude-progress');
+      const steps = (p && p.running && p.steps) || [];
+      if (steps.length) step = steps[steps.length - 1].text;
+    }, 3000);
     const r = await api('claude-research', { prompt: text, cloud: target, current: useCurrent ? toFile(draft) : null });
     clearInterval(tick);
+    clearInterval(poll);
     button.disabled = false;
     if (!r.ok) { status.textContent = r.message; status.className = 'error'; return; }
     const keep = useCurrent ? { mode: draft.mode, path: draft.path, branch: draft.branch, prNumber: draft.prNumber, prUrl: draft.prUrl, origId: draft.origId, keepInflux: true } : { mode: 'new' };
@@ -1055,18 +1064,18 @@ function askClaudeCard(ai) {
     const d = draftFromFile(research, keep);
     if (useCurrent) { d.influx = clone(draft.influx); d.submitted = draft.submitted; } else d.influx = clone(ctx.influx_placeholder);
     if (/@example\.com$/.test(d.defaults['obux.email'] || '')) d.defaults['obux.email'] = '';
-    d.ai = { prompt: text, explanation: r.explanation, caveats: r.caveats || [], problems: r.problems || [], repaired: r.repaired, usage: r.usage, at: new Date().toISOString() };
+    d.ai = { prompt: text, explanation: r.explanation, caveats: r.caveats || [], problems: r.problems || [], usage: r.usage, steps: r.steps || [], at: new Date().toISOString() };
     if (useCurrent) { draft = d; draft.step = 1; changed(true); } else startFrom(d);
   } }, 'Design with Claude');
   return h('div', { class: 'card wide ai' },
-    h('h3', {}, `Ask Claude for ${an(label)} ${label} research `, h('span', { class: 'badge ok' }, 'uses your Anthropic API key')),
-    h('p', {}, `Describe the test in your own words. Claude designs the research with benchmarkle's own guides (Designing a research, and the ${label} settings reference, scenario catalogue, framework limits and schema); the builder then checks it, and you review and adjust it in the steps before anything is submitted.`),
+    h('h3', {}, `Ask Claude for ${an(label)} ${label} research `, h('span', { class: 'badge ok' }, `agent on your Claude seat${ai.member ? ` (${ai.member})` : ''}`)),
+    h('p', {}, `Describe the test in your own words. Claude Code designs the research as an agent on the appliance: it reads benchmarkle's own guides (Designing a research, and the ${label} settings reference, scenario catalogue, framework limits and schema) and checks its design with the builder's rules; you review and adjust it in the steps before anything is submitted.`),
     prompt,
     hasDraft ? h('label', { class: 'check' }, change, `Change my current ${cloud().label} draft instead of starting a new research`) : null,
     button,
-    !ai.available ? h('p', { class: 'error' }, "The Anthropic SDK isn't installed on the appliance yet: run Maintenance > Run Full Appliance Update.") : null,
+    !ai.available ? h('p', { class: 'error' }, "Claude Code isn't installed on the appliance yet: run Maintenance > Run Full Appliance Update.") : null,
     status,
-    h('p', { class: 'hint' }, 'Each design is one or two requests to Claude Opus 5.5, typically a few tens of cents; the guides are cached between requests.'));
+    h('p', { class: 'hint' }, 'Runs Claude Opus 5.5 on your Claude seat: no API bill, it counts towards your seat\'s usage limits. Typically one to five minutes.'));
 }
 function aiNotes() {
   const a = draft.ai;
@@ -1077,7 +1086,8 @@ function aiNotes() {
     a.explanation ? h('p', {}, a.explanation) : null,
     a.caveats.length ? [h('h4', {}, 'Caveats'), h('ul', {}, a.caveats.map((c) => h('li', {}, c)))] : null,
     a.problems.length ? [h('h4', {}, 'Still to fix'), h('ul', { class: 'checks inline' }, a.problems.map((p) => h('li', { class: 'fail' }, p)))] : null,
-    h('p', { class: 'hint' }, `${a.repaired ? 'The first design failed validation and Claude repaired it. ' : ''}${aiCost(a.usage)}. Review every step: Claude's design is a starting point, not a check.`),
+    (a.steps || []).length ? h('details', {}, h('summary', {}, `What the agent did (${a.steps.length} steps)`), h('ol', {}, a.steps.map((s) => h('li', {}, s.text)))) : null,
+    h('p', { class: 'hint' }, `${aiCost(a.usage)}. Review every step: Claude's design is a starting point, not a check.`),
     h('button', { type: 'button', onclick: () => { draft.ai = null; changed(true); } }, 'Hide'));
 }
 

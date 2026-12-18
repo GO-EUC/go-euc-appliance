@@ -1,0 +1,13 @@
+[Unit]
+Description=GO-EUC tunnel: firewall rules for cloudflared's network (before Docker starts it)
+Before=docker.service
+After=ufw.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/go-euc-tunnel.py firewall
+
+[Install]
+WantedBy=multi-user.target

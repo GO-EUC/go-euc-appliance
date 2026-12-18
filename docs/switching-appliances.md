@@ -34,7 +34,7 @@ Not copied: the preloaded GO-EUC dashboards (the new appliance has its own, newe
 
 ### 1. Deploy the new appliance
 
-Follow [getting-started.md](getting-started.md) sections 4–6 on the **new** IP address: import, setup wizard, first login. Don't set up the infrastructure collectors yet.
+Follow [getting-started.md](getting-started.md) sections 4–6 on the **new** IP address: import, first boot, first login. Don't set up the infrastructure collectors yet.
 
 ### 2. Copy the data
 
@@ -103,7 +103,7 @@ Two appliances can't share an address while both are running, so move the new ap
    ```bash
    sudo go-euc-change-ip <old-ip>/<prefix>          # e.g. sudo go-euc-change-ip 192.168.10.50/24
    ```
-   Gateway and DNS stay as they are, unless you add them: `sudo go-euc-change-ip 192.168.10.50/24 192.168.10.1 192.168.10.1`. The command refuses to run while another device still answers on that address. It updates the network settings, the `config.txt` subnet list, the Telegraf downloads and the console banner.
+   Gateway and DNS stay as they are, unless you add them: `sudo go-euc-change-ip 192.168.10.50/24 192.168.10.1 192.168.10.1`. The command refuses to run while another device still answers on that address. It updates the network settings, the `config.txt` subnet list, the Telegraf downloads and the console banner. `sudo go-euc-change-ip dhcp` goes back to DHCP.
 4. Do step 4. Windows machines still need the new appliance's Telegraf config: the address is the same, but the token is new.
 
 ## Troubleshooting

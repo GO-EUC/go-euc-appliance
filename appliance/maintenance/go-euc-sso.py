@@ -1,46 +1,50 @@
 #!/usr/bin/env python3
-"""GO-EUC appliance: Google sign-in (with Google's 2-step verification) for everything people open from outside.
+"""GO-EUC appliance: who gets in, rendered for nginx, and Google as the only way in from outside.
 
-    go-euc-sso.py status                      JSON: state, public address, client, allowed emails, last test sign-in
-    go-euc-sso.py save     {client_id, client_secret, emails}   save the Google OAuth client and start testing
-    go-euc-sso.py enable                      require Google for external requests (needs a test sign-in since save)
-    go-euc-sso.py disable                     back to the appliance login everywhere (the settings are kept)
-    go-euc-sso.py forget                      disable and delete the settings
-    go-euc-sso.py render                      write the nginx include files for the saved state (first boot)
-    go-euc-sso.py apply                       render, add the includes to an older nginx config, (re)start or stop the
-                                              sign-in container, check and reload nginx (go-euc-local-access.sh)
+    go-euc-sso.py status       JSON: the last Google sign-in on this appliance, the local networks
+    go-euc-sso.py render       write the nginx include files (first boot)
+    go-euc-sso.py apply        render, add the includes to an older nginx config, remove the old sign-in container,
+                               check and reload nginx, Grafana's single sign-on (go-euc-local-access.sh, releases)
 
-Commands that take input read JSON on stdin and answer JSON on stdout.
+The appliance login is the sign-in page (/login): the password, or Continue with Google through GO-EUC's sign-in
+relay (go-euc-webfiles.py checks both and keeps the sessions). nginx asks /goeuc-gate before the landing page, /api/
+and the Research Builder; Grafana, Portainer and GO-EUC Web keep their own logins on the local network.
 
-What it protects (state "on"): a request is external when it came through a reverse proxy (X-Forwarded-For or
-Forwarded header) or from an address outside the appliance's local subnets. External requests for the landing page,
-/api/, /builder/, Grafana, Portainer and GO-EUC Web need a Google sign-in by one of the allowed email addresses
-(oauth2-proxy, container goeuc-oauth2); the appliance login doesn't let them in. Local requests keep the appliance
-login, so a Google problem can't lock you out. Not behind Google, because machines use them: the InfluxDB API
-(/api/v2/, /influx/: tokens), /telegraf/ downloads (appliance login), Let's Encrypt and /config.txt (local only).
+From outside, only Google (always on, not a setting): a request is external when it came
+through a reverse proxy (X-Forwarded-For or Forwarded header) or from an address outside the appliance's local
+subnets. External requests for the landing
+page, /api/, /builder/, Grafana, Portainer and GO-EUC Web need a session started with Continue with Google by a GO-EUC
+member (the relay's Google client is internal to the go-euc.com Workspace); the password and basic auth don't let
+them in. Grafana signs them in as their Google address. Local requests keep the password, so a Google problem can't lock you out. Not behind Google, because
+machines use them: the InfluxDB API (/api/v2/, /influx/: tokens), /telegraf/ downloads (basic auth), Let's Encrypt and
+/config.txt (local only).
+
+GO-EUC tunnel (go-euc-tunnel.py): while one is set up, sso-server.conf adds nginx's tunnel-only port 8443, which
+only the appliance's cloudflared container reaches (it isn't published). Every request on it is external, and /config.txt
+refuses it.
 
 nginx: default.conf includes /etc/nginx/auth/sso-http.conf (http level: who is external) and sso-server.conf (the
-gate, the sign-in redirect and /oauth2/). Both always exist; in state "off" they let everything through to the usual
-logins. Settings: /etc/go-euc/sso.env (root-only); the container reads its secrets from /etc/go-euc/sso/oauth2.env.
+gate, the sign-in page and its endpoints). Both always exist. Settings: /etc/go-euc/sso.env (root-only).
+Until v5.0 Google sign-in used the appliance's own Google client and an oauth2-proxy container (goeuc-oauth2): apply
+removes the container and its settings. Earlier releases had two switches (Setup > 6 Google sign-in): Continue with
+Google for GO-EUC members (/etc/go-euc/google-login.env) and from outside, only Google (SSO_STATE in sso.env, off by
+default). Both are always on now: the GO-EUC tunnel and Grafana's single sign-on depend on them; apply removes them.
 """
-import base64
 import ipaddress
 import json
 import os
 import re
-import secrets
 import shlex
 import subprocess
 import sys
-from datetime import datetime, timezone
 
-IMAGE = "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6"
-CONTAINER = "goeuc-oauth2"
+CONTAINER = "goeuc-oauth2"  # the sign-in container until v5.0: removed by apply
 NGINX = "goeuc-nginx"
-SETTINGS = "/etc/go-euc/sso.env"
-SSO_DIR = "/etc/go-euc/sso"
-CONTAINER_ENV = os.path.join(SSO_DIR, "oauth2.env")
-EMAILS_FILE = os.path.join(SSO_DIR, "emails")
+SETTINGS = "/etc/go-euc/sso.env"  # an earlier release's switch (SSO_STATE): removed by apply
+SSO_DIR = "/etc/go-euc/sso"  # the old container's settings: removed by apply
+# An earlier release's switch for Continue with Google (removed by apply), and the last Google sign-in here.
+GOOGLE_LOGIN_FILE = "/etc/go-euc/google-login.env"
+GOOGLE_LAST_OK = "/var/lib/go-euc/google-last-ok.json"
 AUTH_DIR = "/opt/influx-grafana/nginx/auth"  # /etc/nginx/auth in the nginx container
 HTTP_CONF = os.path.join(AUTH_DIR, "sso-http.conf")
 SERVER_CONF = os.path.join(AUTH_DIR, "sso-server.conf")
@@ -54,11 +58,47 @@ STACK_NETWORK = "monitoring_net"
 GRAFANA_HEADERS = ("    auth_request_set $goeuc_user $upstream_http_x_auth_request_email;\n"
                    "    proxy_set_header X-WEBAUTH-USER $goeuc_user;\n"
                    "    proxy_set_header X-WEBAUTH-ROLE Admin;\n")  # used only with a user: allowed Google users are admins
-PUBLIC_URL_CMD = "/usr/local/bin/go-euc-public-url.sh"
+# The /login page: installed with the release under LOGIN_SOURCE, served from the web root (render copies it).
+LOGIN_SOURCE = "/opt/go-euc-installer/web/login"
+LOGIN_DIR = "/opt/influx-grafana/public/login"
+# GO-EUC tunnel (go-euc-tunnel.py): cloudflared sends its traffic to this nginx port on the stack network.
+TUNNEL_SETTINGS = "/etc/go-euc/tunnel.env"
+TUNNEL_TOKEN = "/etc/go-euc/tunnel-token.env"
+TUNNEL_PORT = 8443
+# /config.txt holds appliance credentials: never through the tunnel (added to default.conf by patch_nginx).
+CONFIG_TXT_TUNNEL = "    if ($goeuc_tunnel) { return 403; }\n"
+# InfluxDB marks its scripts public for hours: a cache (Cloudflare in front of the GO-EUC tunnel, the browser) would keep a
+# copy from before the rewrite, which loads the UI from / and leaves the page blank.
+INFLUX_NO_CACHE = ("    # Not kept by Cloudflare or the browser: a copy from before the rewrite leaves the page blank.\n"
+                   "    proxy_hide_header Cache-Control;\n"
+                   "    add_header Cache-Control \"private, no-cache\" always;\n")
+INFLUX_SW = "    add_header Service-Worker-Allowed \"/api/v2/\";\n"
+# InfluxDB's web interface under /influx/ (it expects the root of a host): its page and script loader are told the path;
+# its own API calls go to /api/v2/ and /health, which nginx sends to InfluxDB as well. Added after the /influx/ proxy_pass.
+INFLUX_UI = (
+    "    # InfluxDB's web interface under /influx/ (go-euc-sso.py): its page and script loader are told the path.\n"
+    "    proxy_set_header Accept-Encoding \"\";\n"
+    "    sub_filter_types text/javascript application/javascript;\n"
+    "    sub_filter_once off;\n"
+    "    sub_filter '<base href=\"/\">' '<base href=\"/influx/\">';\n"
+    "    sub_filter '<base href=\"\">' '';\n"
+    "    sub_filter 'data-basepath=\"\"' 'data-basepath=\"/influx\"';\n"
+    "    sub_filter 'src=\"/' 'src=\"/influx/';\n"
+    "    sub_filter 'href=\"/favicon' 'href=\"/influx/favicon';\n"
+    "    sub_filter 'o.p=\"/\"' 'o.p=\"/influx/\"';\n"
+    "    # Its query service worker (a script under /influx/) works on /api/v2/query.\n"
+    "    add_header Service-Worker-Allowed \"/api/v2/\";\n" + INFLUX_NO_CACHE)
+INFLUX_UI_ANCHOR = "    proxy_pass http://influxdb:8086/;\n"
+# InfluxDB from outside: an API token or the appliance's sign-in ($goeuc_influx_open, sso-http.conf).
+INFLUX_GATE = ("    # From outside: an API token, or the appliance's sign-in (go-euc-sso.py).\n"
+               "    auth_request /goeuc-influx-gate;\n    error_page 401 = @goeuc_signin;\n")
+INFLUX_GATE_ANCHORS = ("  location /influx/ {\n", "  location /api/v2/ {\n")
+# /telegraf/ from outside: at most 30 requests a minute per visitor (password guessing), a burst of 20 for downloads.
+TELEGRAF_LIMIT = "    limit_req zone=goeuc_files burst=20 nodelay;\n"
+# /telegraf/: a signed-in browser (session) gets in too; Windows machines keep the username and password.
+TELEGRAF_SESSION = "    satisfy any;\n    auth_request /goeuc-telegraf-session;\n"
+TELEGRAF_ANCHOR = "  location ^~ /telegraf/ {\n"
 REALM = "GO-EUC Appliance"
-CLIENT_ID_RE = re.compile(r"^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$")
-CLIENT_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
-EMAIL_RE = re.compile(r"^[^@\s,;]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 # The includes nginx's default.conf needs (first boot writes them; apply adds them to an older appliance's config)
 HTTP_INCLUDE = "include /etc/nginx/auth/sso-http.conf;"
 SERVER_INCLUDE = "include /etc/nginx/auth/sso-server.conf;"
@@ -96,8 +136,6 @@ def write_file(path, text, mode):
     os.replace(tmp, path)
 
 
-def save_settings(values):
-    write_file(SETTINGS, "".join(f"{k}={shlex.quote(str(v))}\n" for k, v in values.items()), 0o600)
 
 
 def run(*args, timeout=120, check=False):
@@ -105,27 +143,6 @@ def run(*args, timeout=120, check=False):
     if check and r.returncode != 0:
         raise Fail(f"{args[0]} {args[1] if len(args) > 1 else ''} failed: {(r.stderr or r.stdout).strip()[-300:]}")
     return r
-
-
-def public_base():
-    """The appliance's public address (go-euc-public-url.sh): (https://host[:port], host, problem or "")."""
-    try:
-        out = run(PUBLIC_URL_CMD, timeout=15).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        out = ""
-    pub = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-    base, host = pub.get("PUBLIC_BASE", "").rstrip("/"), pub.get("PUBLIC_HOST", "")
-    problem = ""
-    try:
-        ipaddress.ip_address(host)
-        problem = ("Google sign-in needs a DNS name for the appliance (Google doesn't accept an IP address): set one "
-                   "under Maintenance > Public host name, or get a Let's Encrypt certificate.")
-    except ValueError:
-        if not host:
-            problem = "The appliance has no public address yet: set one under Maintenance > Public host name."
-    if base and not base.startswith("https://"):
-        problem = problem or "The public address must use https."
-    return base, host, problem
 
 
 def local_networks():
@@ -140,53 +157,134 @@ def local_networks():
     return nets
 
 
-def settings():
-    s = read_env(SETTINGS)
-    s.setdefault("SSO_STATE", "off")
-    return s
+def state():
+    """"on" (from outside, only Google; Grafana's single sign-on) wherever the sign-in page is; without it (an older
+    release's files) HTTP basic auth everywhere."""
+    return "on" if ensure_login_page() else "off"
 
 
 # ----------------------------------------------------------------------------- nginx
 
+def ensure_login_page():
+    """The /login page in the web root, from the installed release's files (an in-place update's installer only
+    copies assets and builder). Returns True when the page is there."""
+    source = os.path.join(LOGIN_SOURCE, "index.html")
+    target = os.path.join(LOGIN_DIR, "index.html")
+    try:
+        new = open(source, encoding="utf-8").read()
+    except OSError:
+        return os.path.exists(target)
+    try:
+        old = open(target, encoding="utf-8").read()
+    except OSError:
+        old = None
+    if new != old:
+        os.makedirs(LOGIN_DIR, exist_ok=True)
+        os.chmod(LOGIN_DIR, 0o755)
+        write_file(target, new, 0o644)
+    return True
+
+
+def tunnel_on():
+    return bool(read_env(TUNNEL_SETTINGS).get("TUNNEL_HOSTNAME")) and os.path.exists(TUNNEL_TOKEN)
+
+
 def render():
-    """The two include files for the saved state. They always exist: in "off" (and "testing") every request is
-    local to nginx's eyes, so the usual logins apply exactly as before."""
-    s = settings()
-    state = s["SSO_STATE"]
-    base, _host, _problem = public_base()
-    lines = ["# Generated by go-euc-sso.py: which requests are external (they need a Google sign-in when it is on).",
-             "map $uri $goeuc_api { ~^/api/ 1; default 0; }"]
-    if state == "on":
+    """The two include files. They always exist. Without the login page (an older release's
+    files) it is HTTP basic auth everywhere, as before the sign-in page. default.conf doesn't change: its locations ask
+    /goeuc-gate, and $goeuc_basic switches nginx's basic auth off once the page is there."""
+    login_page = ensure_login_page()
+    lines = ["# Generated by go-euc-sso.py: which requests are external (from outside, only Google).",
+             "map $uri $goeuc_api { ~^/api/ 1; default 0; }",
+             "# The GO-EUC tunnel's port (cloudflared): always external.",
+             f"map $server_port $goeuc_tunnel {{ {TUNNEL_PORT} 1; default 0; }}"]
+    if login_page:
         lines.append("geo $goeuc_local_net {\n  default 0;\n" + "".join(f"  {n} 1;\n" for n in local_networks()) + "}")
-        lines.append('map "$goeuc_local_net:$http_x_forwarded_for$http_forwarded" $goeuc_external { "1:" 0; default 1; }')
+        lines.append('map "$goeuc_tunnel:$goeuc_local_net:$http_x_forwarded_for$http_forwarded" $goeuc_external '
+                     '{ "0:1:" 0; default 1; }')
     else:
-        lines.append("map $uri $goeuc_external { default 0; }")
-    lines.append(f'map $goeuc_external $goeuc_basic {{ 0 "{REALM}"; default off; }}')
+        lines.append("map $goeuc_tunnel $goeuc_external { 1 1; default 0; }")
+    if login_page:
+        lines += ["map $uri $goeuc_basic { default off; }",
+                  "# Locations whose app has its own login: open on the local network; from outside, Google.",
+                  "map $request_uri $goeuc_login_needed { ~^/(grafana|portainer|goeucweb)(/|$) 0; default 1; }",
+                  'map "$goeuc_external:$goeuc_login_needed" $goeuc_gate { "0:0" open; default session; }']
+    else:
+        lines.append(f'map $goeuc_external $goeuc_basic {{ 0 "{REALM}"; default off; }}')
+    lines += [
+        "# InfluxDB from outside (go-euc-sso.py): with an API token (Telegraf, Proxmox, tools), or behind the appliance's",
+        "# sign-in: its web UI and its own sign-in (/api/v2/signin, basic auth) aren't open to the internet. Health checks are.",
+        "# $request_uri: the visitor's (in the auth subrequest $uri is the gate's own).",
+        'map "$goeuc_external#$request_uri#$http_authorization" $goeuc_influx_open {',
+        '  "~^0#" 1;',
+        '  "~^1#/influx/(health|ping)(\\?[^#]*)?#" 1;',
+        '  "~*^1#[^#]*#(token|bearer) " 1;',
+        "  default 0;",
+        "}",
+        "# Rate limits for requests from outside only (empty key: not counted). Through the tunnel every request comes from",
+        "# cloudflared, so the visitor is Cloudflare's CF-Connecting-IP (only cloudflared reaches the tunnel port).",
+        "map $goeuc_tunnel $goeuc_client { 1 $http_cf_connecting_ip; default $binary_remote_addr; }",
+        'map $goeuc_external $goeuc_limit { 1 $goeuc_client; default ""; }',
+        "limit_req_zone $goeuc_limit zone=goeuc_files:1m rate=30r/m;",
+        "limit_req_status 429;",
+    ]
     http_conf = "\n".join(lines) + "\n"
 
-    oauth2 = ("    resolver 127.0.0.11 valid=30s ipv6=off;\n"
-              f"    set $goeuc_oauth2 {CONTAINER}:4180;\n")
-    headers = ("    proxy_set_header Host $host;\n"
-               "    proxy_set_header X-Real-IP $remote_addr;\n"
-               "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-               "    proxy_set_header X-Forwarded-Proto https;\n"
-               "    proxy_set_header X-Forwarded-Host $host;\n")
-    challenge = f'add_header WWW-Authenticate \'Basic realm="{REALM}"\' always; return 401;'
-    server = ["# Generated by go-euc-sso.py (state: %s)." % state]
-    if state == "on":
-        server.append("location = /goeuc-gate {\n    internal;\n    if ($goeuc_external = 0) { return 204; }\n" + oauth2
-                      + "    proxy_pass http://$goeuc_oauth2/oauth2/auth;\n    proxy_pass_request_body off;\n"
-                      + '    proxy_set_header Content-Length "";\n    proxy_set_header X-Forwarded-Uri $request_uri;\n'
-                      + headers + "}")
-        server.append("location @goeuc_signin {\n"
-                      f"    if ($goeuc_external = 0) {{ {challenge} }}\n"
-                      "    if ($goeuc_api) { return 401; }\n"
-                      f"    return 302 {base}/oauth2/start?rd=$uri;\n}}")
+    tunnel = login_page and tunnel_on()  # without the sign-in page nothing would keep the tunnel's visitors out
+    server = ["# Generated by go-euc-sso.py (from outside, only Google: %s; appliance login: %s; GO-EUC tunnel: %s)."
+              % ("on" if login_page else "off", "page" if login_page else "basic", "on" if tunnel else "off")]
+    if tunnel:
+        # Only cloudflared reaches it (not published by the compose file). Redirects keep the visitor's port (443).
+        server.append(f"listen {TUNNEL_PORT} ssl;\nport_in_redirect off;")
+    # The internal gate locations below have no body limit of their own (client_max_body_size 0): nginx checks the limit
+    # again in each location a request passes, also an auth_request subrequest, and the gates never read the body. The
+    # public location keeps its limit (20 MB for uploads, 32 MB for InfluxDB writes).
+    if login_page:
+        api = "http://unix:/run/go-euc/api.sock:/api/session"
+        session_api = ("    proxy_set_header Host $host;\n"
+                       "    proxy_set_header X-Real-IP $remote_addr;\n"
+                       "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
+                       "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
+                       '    add_header Cache-Control "no-store" always;\n')
+        server.append("location = /goeuc-gate {\n    internal;\n    client_max_body_size 0;\n    if ($goeuc_gate = open) { return 204; }\n"
+                      "    rewrite ^ /goeuc-session last;\n}")
+        # The session check: from outside only a session started with Google; it answers the Google address
+        # in X-Auth-Request-Email, which /grafana/ passes on to Grafana's auth proxy.
+        server.append("location = /goeuc-session {\n    internal;\n    client_max_body_size 0;\n"
+                      f"    proxy_pass {api}/check;\n    proxy_pass_request_body off;\n"
+                      '    proxy_set_header Content-Length "";\n    proxy_set_header X-Real-IP $remote_addr;\n'
+                      "    proxy_set_header X-GOEUC-External $goeuc_external;\n"
+                      "    proxy_set_header X-GOEUC-Tunnel $goeuc_tunnel;\n"
+                      "    proxy_set_header X-Original-URI $request_uri;\n}")
+        # InfluxDB (/influx/, /api/v2/): open on the local network and with an API token; otherwise the session.
+        server.append("location = /goeuc-influx-gate {\n    internal;\n    client_max_body_size 0;\n    if ($goeuc_influx_open) { return 204; }\n"
+                      "    rewrite ^ /goeuc-session last;\n}")
+        # /telegraf/ (satisfy any): a session opens it in a browser; the password stays for Windows machines.
+        server.append("location = /goeuc-telegraf-session {\n    internal;\n    client_max_body_size 0;\n    rewrite ^ /goeuc-session last;\n}")
+        server.append("location @goeuc_signin {\n    if ($goeuc_api) { return 401; }\n    return 302 /login?next=$uri;\n}")
+        server.append("location = /login {\n    root /usr/share/nginx/html;\n"
+                      "    try_files /login/index.html =404;\n" + '    add_header Cache-Control "no-store" always;\n}')
+        # InfluxDB's web interface (under /influx/) checks InfluxDB's /health at the root.
+        server.append("location = /health {\n    proxy_pass http://influxdb:8086/health;\n}")
+        server.append("location = /assets/goeuc-logo-white.png {\n    root /usr/share/nginx/html;\n}")
+        server.append("location = /assets/favicon.ico {\n    root /usr/share/nginx/html;\n}")
+        server.append("location = /api/session/status {\n" f"    proxy_pass {api}/status;\n" + session_api + "}")
+        for name in ("login", "logout", "google/start"):
+            server.append(f"location = /api/session/{name} {{\n    client_max_body_size 8k;\n"
+                          f"    proxy_pass {api}/{name};\n" + session_api + "}")
+        server.append("location = /login/google/callback {\n" f"    proxy_pass {api}/google/callback;\n" + session_api + "}")
+        # MCP (go-euc-mcp.py, Setup > Claude): a client such as Claude Code has no session; go-euc-webfiles.py checks its
+        # bearer token and refuses anything external. A design by the appliance's agent takes minutes.
+        server.append("location = /mcp {\n    client_max_body_size 1m;\n    proxy_read_timeout 1800s;\n"
+                      "    proxy_send_timeout 1800s;\n    proxy_buffering off;\n"
+                      "    proxy_pass http://unix:/run/go-euc/api.sock:/mcp;\n" + session_api + "}")
     else:
-        server.append("location = /goeuc-gate {\n    internal;\n    return 204;\n}")
+        challenge = f'add_header WWW-Authenticate \'Basic realm="{REALM}"\' always; return 401;'
+        server.append("location = /goeuc-gate {\n    internal;\n    client_max_body_size 0;\n    return 204;\n}")
+        server.append("location = /goeuc-influx-gate {\n    internal;\n    client_max_body_size 0;\n    return 204;\n}")  # as before the sign-in page
+        # No sign-in page, no sessions: /telegraf/ keeps the password only.
+        server.append("location = /goeuc-telegraf-session {\n    internal;\n    client_max_body_size 0;\n    return 401;\n}")
         server.append(f"location @goeuc_signin {{\n    {challenge}\n}}")
-    if state in ("testing", "on"):
-        server.append("location /oauth2/ {\n" + oauth2 + "    proxy_pass http://$goeuc_oauth2;\n" + headers + "}")
     server_conf = "\n".join(server) + "\n"
     write_file(HTTP_CONF, http_conf, 0o644)
     write_file(SERVER_CONF, server_conf, 0o644)
@@ -200,7 +298,7 @@ def patch_nginx():
     except OSError:
         return None
     if SERVER_INCLUDE in text:
-        new = patch_grafana_location(text)
+        new = patch_telegraf_limit(patch_telegraf_session(patch_influx_gate(patch_influx_ui(patch_config_txt(patch_grafana_location(text))))))
         if new == text:
             return None
         with open(NGINX_CONF, "r+", encoding="utf-8") as fh:
@@ -224,7 +322,7 @@ def patch_nginx():
     new = re.sub(r'(location [^{\n]*\{\n(\s+)auth_basic "' + REALM + r'";\n\s+auth_basic_user_file [^\n]*;)', login, new)
     for loc in ("location /grafana/ {", "location /portainer/ {", "location /goeucweb/ {"):
         new = new.replace(f"  {loc}\n", f"  {loc}\n    {GATE.format(i='    ')}\n", 1)
-    new = patch_grafana_location(new)
+    new = patch_telegraf_limit(patch_telegraf_session(patch_influx_gate(patch_influx_ui(patch_config_txt(patch_grafana_location(new))))))
     if new == text:
         return None
     with open(NGINX_CONF, "r+", encoding="utf-8") as fh:
@@ -232,6 +330,47 @@ def patch_nginx():
         fh.write(new)
         fh.truncate()
     return text
+
+
+def patch_influx_ui(text):
+    """InfluxDB's web interface under /influx/ (once)."""
+    if "data-basepath" in text:  # an earlier version of the rules: add what it lacks
+        if INFLUX_NO_CACHE not in text and INFLUX_SW in text:
+            return text.replace(INFLUX_SW, INFLUX_SW + INFLUX_NO_CACHE, 1)
+        return text
+    if INFLUX_UI_ANCHOR not in text:
+        return text
+    return text.replace(INFLUX_UI_ANCHOR, INFLUX_UI_ANCHOR + INFLUX_UI, 1)
+
+
+def patch_telegraf_session(text):
+    """/telegraf/ takes a session as well as the password (once)."""
+    if TELEGRAF_SESSION in text or TELEGRAF_ANCHOR not in text:  # anywhere: the rate limit line comes first
+        return text
+    return text.replace(TELEGRAF_ANCHOR, TELEGRAF_ANCHOR + TELEGRAF_SESSION, 1)
+
+
+def patch_influx_gate(text):
+    """/influx/ and /api/v2/ from outside: an API token or the sign-in (once)."""
+    for anchor in INFLUX_GATE_ANCHORS:
+        if anchor in text and anchor + INFLUX_GATE not in text:
+            text = text.replace(anchor, anchor + INFLUX_GATE, 1)
+    return text
+
+
+def patch_telegraf_limit(text):
+    """/telegraf/ from outside: rate limited (once). After patch_telegraf_session: the limit comes first."""
+    if TELEGRAF_LIMIT in text or TELEGRAF_ANCHOR not in text:
+        return text
+    return text.replace(TELEGRAF_ANCHOR, TELEGRAF_ANCHOR + TELEGRAF_LIMIT, 1)
+
+
+def patch_config_txt(text):
+    """/config.txt refuses the GO-EUC tunnel (once)."""
+    if CONFIG_TXT_TUNNEL in text:
+        return text
+    anchor = "  location = /config.txt {\n    auth_basic off;\n"
+    return text.replace(anchor, anchor + CONFIG_TXT_TUNNEL, 1) if anchor in text else text
 
 
 def patch_grafana_location(text):
@@ -319,87 +458,44 @@ def apply_grafana(state):
 
 # ----------------------------------------------------------------------------- the sign-in container
 
-def nginx_network():
-    r = run("docker", "inspect", "-f", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}\n{{end}}", NGINX, timeout=30)
-    nets = [n for n in r.stdout.split() if n]
-    if r.returncode != 0 or not nets:
-        raise Fail("The appliance's web server (goeuc-nginx) isn't running.")
-    return nets[0]
-
-
 def container_state():
     r = run("docker", "inspect", "-f", "{{.State.Status}}", CONTAINER, timeout=30)
     return r.stdout.strip() if r.returncode == 0 else "none"
-
-
-def start_container():
-    s = settings()
-    base, host, problem = public_base()
-    if problem:
-        raise Fail(problem)
-    emails = [e for e in s.get("SSO_EMAILS", "").split(",") if e]
-    write_file(EMAILS_FILE, "".join(e + "\n" for e in emails), 0o644)
-    os.chmod(SSO_DIR, 0o755)
-    env = {
-        "OAUTH2_PROXY_PROVIDER": "google",
-        "OAUTH2_PROXY_CLIENT_ID": s["SSO_CLIENT_ID"],
-        "OAUTH2_PROXY_CLIENT_SECRET": s["SSO_CLIENT_SECRET"],
-        "OAUTH2_PROXY_COOKIE_SECRET": s["SSO_COOKIE_SECRET"],
-        "OAUTH2_PROXY_REDIRECT_URL": f"{base}/oauth2/callback",
-        "OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE": "/etc/oauth2-proxy/emails",
-        "OAUTH2_PROXY_HTTP_ADDRESS": "0.0.0.0:4180",
-        "OAUTH2_PROXY_REVERSE_PROXY": "true",
-        "OAUTH2_PROXY_UPSTREAMS": "static://202",
-        "OAUTH2_PROXY_SKIP_PROVIDER_BUTTON": "true",
-        "OAUTH2_PROXY_COOKIE_NAME": "_goeuc_signin",
-        "OAUTH2_PROXY_COOKIE_SECURE": "true",
-        "OAUTH2_PROXY_COOKIE_EXPIRE": "12h",
-        "OAUTH2_PROXY_WHITELIST_DOMAINS": host,
-        "OAUTH2_PROXY_SET_XAUTHREQUEST": "true",
-        "OAUTH2_PROXY_REQUEST_LOGGING": "false",
-        "OAUTH2_PROXY_CODE_CHALLENGE_METHOD": "S256",
-        "OAUTH2_PROXY_PROMPT": "select_account",  # Google's account picker, not its consent screen at every sign-in
-    }
-    write_file(CONTAINER_ENV, "".join(f"{k}={v}\n" for k, v in env.items()), 0o600)
-    network = nginx_network()
-    run("docker", "rm", "-f", CONTAINER, timeout=60)
-    run("docker", "run", "-d", "--name", CONTAINER, "--network", network, "--restart", "unless-stopped",
-        "--env-file", CONTAINER_ENV, "-v", f"{EMAILS_FILE}:/etc/oauth2-proxy/emails:ro",
-        "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", IMAGE, timeout=300, check=True)
 
 
 def stop_container():
     run("docker", "rm", "-f", CONTAINER, timeout=60)
 
 
-def last_sign_in(since):
-    """The newest successful Google sign-in of an allowed address since a time (container log), or None."""
-    if container_state() != "running" or not since:
-        return None
-    r = run("docker", "logs", "--since", since, CONTAINER, timeout=30)
-    found = None
-    for line in (r.stdout + r.stderr).splitlines():
-        if "[AuthSuccess]" in line:
-            m = re.search(r"(\S+@\S+) \[([^\]]+)\] \[AuthSuccess\]", line)
-            if m:
-                found = {"email": m.group(1), "at": m.group(2)}
-    return found
-
-
 # ----------------------------------------------------------------------------- commands
 
+def last_google():
+    try:
+        data = json.load(open(GOOGLE_LAST_OK, encoding="utf-8"))
+        return data if isinstance(data, dict) and data.get("email") else None
+    except (OSError, ValueError):
+        return None
+
+
+def migrate_old_google():
+    """Until v5.0 the appliance's own Google client and the oauth2-proxy container: the client settings and the
+    container go. Then the switches of earlier releases: Google sign-in is always on."""
+    if container_state() != "none":
+        stop_container()
+    for path in (os.path.join(SSO_DIR, "oauth2.env"), os.path.join(SSO_DIR, "emails"), SETTINGS, GOOGLE_LOGIN_FILE):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def apply(_=None):
-    s = settings()
+    migrate_old_google()
     render()
     original = patch_nginx()
     try:
-        if s["SSO_STATE"] in ("testing", "on") and s.get("SSO_CLIENT_ID"):
-            if container_state() != "running":
-                start_container()
-        else:
-            stop_container()
         nginx_check_reload()
-        apply_grafana(s["SSO_STATE"])
+        apply_grafana(state())
     except Fail:
         if original is not None:
             with open(NGINX_CONF, "r+", encoding="utf-8") as fh:
@@ -407,87 +503,11 @@ def apply(_=None):
                 fh.write(original)
                 fh.truncate()
         raise
-    return {"ok": True, "state": s["SSO_STATE"], "patched": original is not None}
+    return {"ok": True, "state": state(), "patched": original is not None}
 
 
 def cmd_status(_):
-    s = settings()
-    base, host, problem = public_base()
-    emails = [e for e in s.get("SSO_EMAILS", "").split(",") if e]
-    return {"ok": True, "state": s["SSO_STATE"], "public_base": base, "problem": problem,
-            "redirect_uri": f"{base}/oauth2/callback" if base else "", "origin": base,
-            "test_url": f"{base}/oauth2/start?rd=/oauth2/userinfo" if base else "",
-            "client_id": s.get("SSO_CLIENT_ID", ""), "client_secret_set": bool(s.get("SSO_CLIENT_SECRET")),
-            "emails": emails, "saved": s.get("SSO_SAVED_AT", ""), "container": container_state(),
-            "test": last_sign_in(s.get("SSO_SAVED_AT", "")), "local_networks": local_networks()}
-
-
-def cmd_save(data):
-    s = settings()
-    client_id = str(data.get("client_id", "")).strip()
-    secret = str(data.get("client_secret", "")).strip() or s.get("SSO_CLIENT_SECRET", "")
-    emails = sorted({e.strip().lower() for e in re.split(r"[\s,;]+", str(data.get("emails", ""))) if e.strip()})
-    if not CLIENT_ID_RE.match(client_id):
-        raise Fail("The client ID looks like 123456789-abc.apps.googleusercontent.com.")
-    if not CLIENT_SECRET_RE.match(secret):
-        raise Fail("Paste the client secret (it starts with GOCSPX-).")
-    bad = [e for e in emails if not EMAIL_RE.match(e)]
-    if bad or not emails:
-        raise Fail(f"Allowed email addresses: one or more, separated by commas{f' ({bad[0]} is not one)' if bad else ''}.")
-    if len(emails) > 50:
-        raise Fail("At most 50 email addresses.")
-    _base, _host, problem = public_base()
-    if problem:
-        raise Fail(problem)
-    changed = client_id != s.get("SSO_CLIENT_ID") or secret != s.get("SSO_CLIENT_SECRET")
-    s.update(SSO_CLIENT_ID=client_id, SSO_CLIENT_SECRET=secret, SSO_EMAILS=",".join(emails),
-             SSO_COOKIE_SECRET=s.get("SSO_COOKIE_SECRET") if not changed and s.get("SSO_COOKIE_SECRET")
-             else base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()[:32],
-             SSO_SAVED_AT=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    # A changed client is tested again before it is enforced; a changed list of addresses applies at once when on.
-    if s["SSO_STATE"] != "on" or changed:
-        s["SSO_STATE"] = "testing"
-    save_settings(s)
-    stop_container()
-    result = apply()
-    return {"ok": True, "state": result["state"],
-            "message": "Saved. Test the sign-in next: open the test link and sign in with one of the allowed addresses."
-            if result["state"] == "testing" else "Saved: the allowed addresses apply now."}
-
-
-def cmd_enable(_):
-    s = settings()
-    if not s.get("SSO_CLIENT_ID"):
-        raise Fail("Set up the Google client first.")
-    if not last_sign_in(s.get("SSO_SAVED_AT", "")):
-        raise Fail("Test the sign-in first: open the test link and sign in with an allowed address. Google sign-in "
-                   "is only switched on after that worked, so you can't lock yourself out.")
-    s["SSO_STATE"] = "on"
-    save_settings(s)
-    apply()
-    return {"ok": True, "state": "on", "message": "Google sign-in is on: everything opened from outside needs a Google "
-                                                  "sign-in by an allowed address. Your local network keeps the appliance login."}
-
-
-def cmd_disable(_):
-    s = settings()
-    s["SSO_STATE"] = "off"
-    save_settings(s)
-    apply()
-    return {"ok": True, "state": "off", "message": "Google sign-in is off: the appliance login applies everywhere again "
-                                                   "(the Google settings are kept)."}
-
-
-def cmd_forget(_):
-    save_settings({"SSO_STATE": "off"})
-    apply()
-    for path in (CONTAINER_ENV, EMAILS_FILE):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    return {"ok": True, "state": "off", "message": "Google sign-in is off and its settings are deleted. Delete the OAuth "
-                                                  "client in the Google Cloud Console too."}
+    return {"ok": True, "state": state(), "last_google": last_google(), "local_networks": local_networks()}
 
 
 def cmd_render(_):
@@ -495,8 +515,7 @@ def cmd_render(_):
     return {"ok": True}
 
 
-COMMANDS = {"status": cmd_status, "save": cmd_save, "enable": cmd_enable, "disable": cmd_disable, "forget": cmd_forget,
-            "render": cmd_render, "apply": apply}
+COMMANDS = {"status": cmd_status, "render": cmd_render, "apply": apply}
 
 
 def main():
@@ -505,15 +524,8 @@ def main():
         return 2
     if os.geteuid() != 0:
         os.execvp("sudo", ["sudo", sys.executable, *sys.argv])
-    data = {}
-    if sys.argv[1] in ("save",):
-        raw = sys.stdin.read()
-        try:
-            data = json.loads(raw) if raw.strip() else {}
-        except ValueError:
-            data = {}
     try:
-        out = COMMANDS[sys.argv[1]](data)
+        out = COMMANDS[sys.argv[1]]({})
     except Fail as err:
         out = {"ok": False, "message": str(err)}
     except (OSError, subprocess.TimeoutExpired) as err:

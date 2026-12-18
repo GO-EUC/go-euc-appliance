@@ -20,8 +20,8 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 - **How it fits together:** [docs/architecture.md](docs/architecture.md): ports, request routing, data flow, and what to forward on a router.
 - **Windows and VirtIO ISOs for on-prem research:** [docs/iso-downloads.md](docs/iso-downloads.md): where the downloads come from, what the appliance does with them, and how to update a link for a new release.
 - **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
-- **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): DNS, port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
-- **Security:** [docs/security.md](docs/security.md): what is exposed, what the appliance holds and what an attacker could do with it, how to keep that small (Google sign-in with 2-step verification for everything opened from outside, signing out of the clouds, a read-only Prism Central account), and what to do if the appliance is compromised.
+- **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): the GO-EUC tunnel for GO-EUC members (`https://<first name>.go-euc.com`, no public IP needed), or DNS and port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
+- **Security:** [docs/security.md](docs/security.md): what is exposed, what the appliance holds and what an attacker could do with it, how to keep that small (only Google, with 2-step verification, for everything opened from outside, signing out of the clouds, a read-only Prism Central account), and what to do if the appliance is compromised.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).
 - **Keeping it current:** [docs/updates.md](docs/updates.md): scheduled updates, the update banner and *Update appliance*, which installs a newer release in place.
 - **Moving to a fresh appliance instead?** Follow [docs/switching-appliances.md](docs/switching-appliances.md): deploy the new appliance, run `sudo go-euc-migrate <old-ip>` on it, switch clients over, switch the old one off.
@@ -53,7 +53,8 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - `go-euc-grafana-dashboards.py` (wraps bare Grafana v2 dashboard exports so file provisioning accepts them)
   - `go-euc-status` (one-command health check and troubleshooting pointers)
   - `go-euc-migrate` (copy all data and hand-made dashboards from an old appliance, over the network)
-  - `go-euc-change-ip` (change the static IP address after setup, e.g. to take over an old appliance's address)
+  - `go-euc-change-ip` (change the IP address after setup: a static one, e.g. to take over an old appliance's address, or `dhcp`)
+  - `go-euc-address-changed.sh` (run by `networkd-dispatcher` when the address changes, e.g. a new DHCP lease: refreshes the `config.txt` subnet list, the Telegraf downloads and the console banner)
   - `go-euc-set-ports` (web server on the standard ports 80/443 or the alternative 8080/4443)
   - `go-euc-set-hostname` (public host name clients are given, with or without a Let's Encrypt certificate)
   - `go-euc-benchmarkle` (the Setup and Testing sections' backend: GitHub environment, Azure, AWS and Google Cloud setup, research runs) and `go-euc-install-test-tools.sh` (PowerShell, Azure CLI, AWS CLI, Google Cloud CLI, GitHub CLI)
@@ -64,31 +65,25 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - `/opt/influx-grafana/install-summary.txt` (`sudo cat` this for every login and token)
   - `/etc/go-euc/break-glass.env`
   - `/var/log/go-euc-install.log`
-- `/etc/issue` status banner (`PENDING-CONSOLE-CONFIG`, `INITIALIZING`, `COMPLETE`, `FAILED`)
+- `/etc/issue` status banner (`INITIALIZING`, `COMPLETE`, `FAILED`), with the appliance's address (live) and its generated `goeucadmin` password
 
 ## Installation and first-boot flow
 
 1. Deploy the generated image in your hypervisor: the OVA for VMware, or the VHD for Hyper-V or Nutanix AHV. For AHV, use Prism → Image Configuration → Upload Image → From URL with the VHD link, then create a VM with a disk cloned from the image. Minimum 2 vCPU / 4 GB RAM; use 4 vCPU / 8 GB if collectors will run.
-2. Boot the VM and log in on the local console as `goeucadmin` / `goeucadmin`.
-3. The console wizard (`go-euc-console-wizard.sh`) prompts for:
-   - hostname
-   - interface
-   - static IP/CIDR
-   - gateway
-   - DNS
-   - a new `goeucadmin` password (required, minimum 8 characters; also used for the web page login)
-4. Wizard writes `/etc/go-euc/config.env`, marks config complete, and reboots.
-5. On reboot, first-boot provisioning runs automatically:
-   - network/host setup
+2. Boot the VM. Nothing to answer: the appliance asks DHCP for an address and sets itself up.
+   - It generates a `goeucadmin` password (three groups of four, e.g. `k7mp-x3qa-9fz2`, kept in `/etc/go-euc/config.env`) and shows it on the VM console's login screen, with the address. That password is the login for the web page, SSH and the console.
+   - The host name becomes `goeuc-<end of the MAC address>`.
+3. First-boot provisioning runs automatically:
+   - network/host setup (DHCP; a static address later under *Setup → Network* on the web page, or `go-euc-change-ip`)
    - Docker install
    - Portainer + InfluxDB + Grafana deployment
    - Influx buckets creation (`Performance`, `Tests`, `Proxmox`) and write-only tokens (Telegraf → `Performance`, Proxmox Metric Server → `Proxmox`)
    - datasource and dashboards provisioning
-6. Completion details are written to the console once and to `/opt/influx-grafana/install-summary.txt`.
+4. Completion details are written to the console once and to `/opt/influx-grafana/install-summary.txt`.
 
 ## Credentials and access
 
-- `goeucadmin`: appliance console/SSH login (sudo) and the HTTP basic-auth login for the landing page, `/telegraf/` and `/api/` (`/config.txt` is local-subnet only, no login). The web login is stored separately as a hash, so if you later change the OS password, update the web login too (prompts for the new password):
+- `goeucadmin`: appliance console/SSH login (sudo) and the web login: the sign-in page (`/login`) for the landing page and `/api/` (scripts can send it as HTTP basic auth), and HTTP basic auth for `/telegraf/` (`/config.txt` is local-subnet only, no login). The web login is stored separately as a hash, so if you later change the OS password, update the web login too (prompts for the new password):
 
   ```bash
   sudo sh -c 'printf "goeucadmin:%s\n" "$(openssl passwd -6)" > /opt/influx-grafana/nginx/auth/htpasswd'
@@ -101,13 +96,13 @@ The appliance is built from Ubuntu Noble cloud image and includes:
   - Requests that reach the appliance over IPv6 are always refused, because Docker's proxy hides their real source address.
   - The file itself is mode 640 (root and the nginx container only). On the appliance: `sudo cat /opt/influx-grafana/public/config.txt`, or `curl http://127.0.0.1:18080/config.txt`.
 - Telegraf clients get a write-only token scoped to the `Performance` bucket, not the InfluxDB admin token.
-- SSH password login (for `goeucadmin` and the break-glass account) is enabled once the console wizard has replaced the default password. A drop-in, `/etc/ssh/sshd_config.d/10-go-euc.conf`, overrides the Ubuntu cloud image's `60-cloudimg-settings.conf`, which disables password login.
+- SSH password login (for `goeucadmin` and the break-glass account) is enabled once first boot has given `goeucadmin` its own password (generated, or from `config.env`). A drop-in, `/etc/ssh/sshd_config.d/10-go-euc.conf`, overrides the Ubuntu cloud image's `60-cloudimg-settings.conf`, which disables password login.
 
 Optional: you can pre-seed or manually edit `/etc/go-euc/config.env` using `appliance/firstboot/config.env.example`.
 
 ## Unattended deployment (cloud-init)
 
-The console wizard only writes `/etc/go-euc/config.env` and the marker `/var/lib/go-euc/console-config.done`. The image runs cloud-init, which finishes before first boot starts, so a hypervisor's cloud-init data can do the same. First boot then provisions on its first run, without the console step or the wizard's reboot. Example user-data:
+Without any input the appliance uses DHCP and generates its password. To set them yourself (a static address, your own password, a host name), write `/etc/go-euc/config.env` with the hypervisor's cloud-init data: the image runs cloud-init, which finishes before first boot starts. Example user-data:
 
 ```yaml
 #cloud-config
@@ -122,13 +117,12 @@ write_files:
     permissions: "0600"
     content: |
       APPLIANCE_NAME=goeuc-appliance
+      # Leave out the next four lines for DHCP (or set APPLIANCE_NET_MODE=dhcp)
+      APPLIANCE_NET_MODE=static
       APPLIANCE_STATIC_IP_CIDR=192.168.10.50/24
       APPLIANCE_GATEWAY=192.168.10.1
       APPLIANCE_DNS=192.168.10.1
-      APPLIANCE_LOGIN_PASSWORD='<new goeucadmin password>'
-  - path: /var/lib/go-euc/console-config.done
-    permissions: "0600"
-    content: "cloud-init\n"
+      APPLIANCE_LOGIN_PASSWORD='<new goeucadmin password>'   # leave out to have one generated (shown on the console)
 ```
 
 On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMware, use a cloud-init datasource such as guestinfo. `testing/nutanix/deploy.py` deploys to AHV this way. Cloud-init data can stay readable on the VM (for example on AHV's config drive), so change the password afterwards if that matters in your environment.
@@ -137,7 +131,7 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 
 - Appliance landing page: `https://<appliance-ip>/`
 - Portainer: `https://<appliance-ip>/portainer/`
-- InfluxDB UI and API: `https://<appliance-ip>:8086/`, served over TLS by nginx. InfluxDB's web UI can't run under a sub-path.
+- InfluxDB UI and API: `https://<appliance-ip>/influx/` (the web UI with its own InfluxDB login), and `https://<appliance-ip>:8086/` for tools that want InfluxDB at the root of a host:port.
 - InfluxDB API for clients: `https://<appliance-ip>/influx`. nginx strips the `/influx` prefix; this is the URL in the Telegraf downloads and the Proxmox Metric Server "API Path Prefix".
 - Grafana: `https://<appliance-ip>/grafana/`
 - GO-EUC Web: `https://<appliance-ip>/goeucweb/`
@@ -151,7 +145,7 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 `https://<appliance-ip>/` (login: `goeucadmin`) ties the appliance together in one page, in the GO-EUC website's look (logo and favicon from `appliance/web/assets/`; the Inter font loads from Google Fonts when the browser has internet access, with a system font otherwise):
 
 - **Services**: Grafana, InfluxDB, Portainer, GO-EUC Web and `config.txt`
-- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Anthropic API key** and **5 GitHub access** with your benchmarkle environment (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md)), and **6 Google sign-in** for everything opened from outside (see [docs/security.md](docs/security.md#google-sign-in-for-access-from-outside))
+- **Setup**: the steps after deploying, in order: **1 Public host name** (the name clients are given), **2 Web ports** (standard 80/443 or alternative 8080/4443), **3 Certificates** (Let's Encrypt setup and renew), **4 Claude** (*Ask Claude* on your GO-EUC Claude Team seat, and Claude Code on your computer connected over MCP) and **5 GitHub access** with your benchmarkle environment (see [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md)). *Continue with Google* for GO-EUC members is always on, and from outside the internal networks only Google gets in (see [docs/security.md](docs/security.md#google-sign-in))
 - **Cloud Providers**: Azure, AWS and Google Cloud sign-in and their `Setup.ps1`, side by side (Google Cloud switches on once benchmarkle's configured branch supports it)
 - **On-Prem Providers**: the installation ISOs (Windows and the Nutanix VirtIO drivers) for research on Nutanix CE, served to Prism Central by the appliance's ISO server
 - **Testing**: run a research (Azure, AWS, Google Cloud, Nutanix CE or VMware vSphere), recent runs, the Research Builder and your research pull requests
@@ -164,7 +158,7 @@ Every section, and every Setup step, folds away by clicking its heading (keyboar
 
 ## Telegraf download over appliance web UI (HTTPS)
 
-Dockerized nginx serves `/opt/influx-grafana/public/` behind HTTP basic auth (the `goeucadmin` login), including:
+Dockerized nginx serves `/opt/influx-grafana/public/` behind the `goeucadmin` login (HTTP basic auth for `/telegraf/`), including:
 
 - `/telegraf/telegraf-*_windows_amd64.zip` (latest Telegraf Windows x64 package)
 - `/telegraf/telegraf_windows_amd64_latest.zip` (stable filename pointer to latest package)
@@ -193,28 +187,31 @@ Dockerized nginx serves `/opt/influx-grafana/public/` behind HTTP basic auth (th
 
 - Ubuntu package update/upgrade on the VM
 - migration of legacy compose files to include nginx reverse proxy + GO-EUC web services when missing
-- container image refresh/redeploy of the pinned image versions (`influxdb`, `grafana`, `portainer`, `goeuc/webserver`) and every enabled infrastructure collector
+- the container update: each container to the newest image of its line, a restore point first, and a rollback for a container that doesn't come back healthy (see below)
 - dashboard bundle refresh from the dashboard URL baked in at build time (`/etc/go-euc/dashboard-url`, overridable with `DASHBOARDS_ZIP_URL` in `config.env`)
 - Telegraf package/executable refresh and config re-publish in `/telegraf/`
 - re-run of the local-subnet allow-list for `config.txt`
 
-Container images are pinned:
+Container images follow a line (`appliance/images.json`): the newest release within a version the appliance is made for, so security fixes arrive without an appliance release. *Maintenance → Containers* shows them and updates them; a restore point is made first, and a container that doesn't come back healthy is rolled back (image and data).
 
-| Image | Pinned in |
-|-------|-----------|
-| `influxdb:2.7`, `grafana/grafana:13.3`, `goeuc/webserver:2004.01`, `nginx:1.27-alpine`, `portainer/portainer-ce:2.45.4` | `scripts/step1_install_base.sh` |
-| `portainer/portainer-ce:2.45.4` | `appliance/maintenance/go-euc-upgrade.sh` (`PORTAINER_IMAGE`) |
-| `telegraf:1.40` (collectors) | `appliance/maintenance/go-euc-collector.sh` (`TELEGRAF_IMAGE`) |
+| Container | Follows |
+|-----------|---------|
+| InfluxDB | `influxdb:2-alpine` (newest 2.x: the appliance relies on InfluxDB 2) |
+| Grafana | newest `grafana/grafana:13.x` |
+| nginx | `nginx:alpine` |
+| Portainer | `portainer/portainer-ce:lts` |
+| GO-EUC Web, Cloudflare tunnel | `latest` |
+| Telegraf (collectors) | newest `telegraf:1.x-alpine` |
 
-Bump them deliberately: Grafana and Portainer data can't be downgraded safely.
+A new major version (InfluxDB 3, Grafana 14, Telegraf 2) comes with an appliance release, which moves the line. **Backups** (*Maintenance → Backups*): restore points (data and container versions, made before every update and release), exports for a new appliance, and the files a release replaced; each can be downloaded, restored or deleted there, and a backup can be uploaded. See [docs/updates.md](docs/updates.md#backups).
 
-**Scheduled updates** (*Maintenance → Scheduled updates*) run the full appliance update in a daily, weekly or monthly window and restart when an OS update needs it; they replace the older optional daily container refresh (`AUTO_UPGRADE_ENABLED=true` / `go-euc-upgrade.timer`). **New appliance releases** install in place with *Update appliance* (a banner says when one is available, or when benchmarkle supports something the appliance doesn't). See [docs/updates.md](docs/updates.md).
+**Scheduled updates** (*Maintenance → Scheduled updates*) run the full appliance update in a daily, weekly or monthly window and restart when an OS update needs it; they replace the older optional daily container refresh (`AUTO_UPGRADE_ENABLED=true` / `go-euc-upgrade.timer`). **New appliance releases** install in place with *Update appliance* (a banner says when one is available, or when benchmarkle supports something the appliance doesn't). **Security scan** (*Maintenance → Security scan*) checks the running containers' images for known vulnerabilities with Trivy, daily and on demand, and shows the findings there and in Activity. See [docs/updates.md](docs/updates.md).
 
 **Status:** `sudo go-euc-status` shows setup state, network and internet access, services, containers, collectors, the health of every web address, recent errors, and where each log is. The console banner points to it.
 
 **Moving to a new appliance:** instead of *Update appliance*, you can deploy a fresh appliance and move your data. On the new appliance, `sudo go-euc-migrate <old-ip>` reads the old appliance's InfluxDB token from its `config.txt` (or asks for it). It copies every bucket over the InfluxDB API into the new appliance's own buckets and org, keeping the new tokens, plus dashboards made by hand in the old Grafana. The old appliance is only read. `sudo go-euc-change-ip <ip/prefix>` moves the new appliance onto the old address afterwards. Full guide: [docs/switching-appliances.md](docs/switching-appliances.md).
 
-**File-based backup:** `sudo go-euc-backup.sh` exports every InfluxDB bucket (as line protocol), the collector settings, the carry-over settings and Grafana's database into one root-only archive. It's standalone, so it also runs when copied onto older appliances. `sudo go-euc-restore.sh <archive> [--with-grafana]` writes the data into the new appliance's own buckets and org, keeping its tokens. It then starts the restored collectors and, with `--with-grafana`, restores Grafana's database and resets its admin password to the new appliance's. It needs a way to move the archive (SSH/`scp` or the console), so it suits regular backups; for switching appliances, `go-euc-migrate` is simpler.
+**File-based backup:** *Export for a new appliance* in *Maintenance → Backups*, or `sudo go-euc-backup.sh`, exports every InfluxDB bucket (as line protocol), the collector settings, the carry-over settings and Grafana's database into one root-only archive. It's standalone, so it also runs when copied onto older appliances. `sudo go-euc-restore.sh <archive> [--with-grafana]` writes the data into the new appliance's own buckets and org, keeping its tokens. It then starts the restored collectors and, with `--with-grafana`, restores Grafana's database and resets its admin password to the new appliance's. Download the export in *Backups* and upload it on the new appliance (or use SSH/`scp`), then *Import* it; for switching appliances over the network, `go-euc-migrate` is simpler.
 
 **First-boot internet check:** before installing anything, first boot checks that the Ubuntu mirrors and Docker are reachable. If not, it stops with `FAILED: No internet access …` on the console, naming the unreachable sites. Fix the network and reboot to resume. Required and optional sites: [Requirements](docs/getting-started.md#2-requirements).
 
@@ -222,7 +219,7 @@ The landing page's *Setup → 3 Certificates* step has the **Let's Encrypt Setup
 
 ## Infrastructure collectors (vSphere, Nutanix, Proxmox VE)
 
-The appliance can collect hypervisor metrics itself, so no Windows machine is needed for infrastructure monitoring. Each collector is a Telegraf container (`telegraf:1.40`, pinned in `go-euc-collector.sh`) on the appliance's Docker network. Each writes to the `Performance` bucket using the Telegraf write-only token.
+The appliance can collect hypervisor metrics itself, so no Windows machine is needed for infrastructure monitoring. Each collector is a Telegraf container (newest `telegraf:1.x-alpine`, see the container lines above) on the appliance's Docker network. Each writes to the `Performance` bucket using the Telegraf write-only token.
 
 They live in the hypervisor cards under **On-Prem Providers** on `https://<appliance-ip>/`: each card (Nutanix CE, VMware vSphere, Proxmox VE) has a **Monitoring** part with the collector's status and its settings. Setting up Nutanix CE or VMware vSphere for research starts the collector with the setup account (for Nutanix on the cluster's Prism Element address, read from Prism Central), and setting up Proxmox VE starts it with a read-only token the setup makes, unless it is already on. To monitor without benchmarkle, or with another account, open *Monitoring settings* and click **Save and Start**.
 
@@ -301,6 +298,60 @@ sudo go-euc-collector.sh <type> disable    # stop and remove the container
 ```
 
 Windows alternatives: `telegraf_vsphere.conf`, `telegraf_nutanix.conf` and `telegraf_proxmox.conf` from `/telegraf/` run the same collection on a Windows machine (see `Telegraf/WINDOWS_INSTALL.md`).
+
+## GO-EUC tunnel (Cloudflare)
+
+GO-EUC members can reach their appliance from anywhere at `https://<first name>.go-euc.com`, without a public IP, port forwarding, DNS name or certificate. *Setup → Access → GO-EUC tunnel → Set up with Google* sets it up; *Remove* deletes it. Details: [docs/external-access.md](docs/external-access.md).
+
+**How traffic flows.** The appliance only connects outwards. Cloudflare terminates TLS for the name and forwards requests through the tunnel to nginx's tunnel-only port, where every request counts as external.
+
+```mermaid
+flowchart LR
+    user["Browser or<br/>Telegraf client"] -- "HTTPS<br/>name.go-euc.com" --> edge["Cloudflare edge<br/>(go-euc.com zone)"]
+    subgraph appliance["GO-EUC appliance (lab network)"]
+        cfd["cloudflared<br/>goeuc-cloudflared"] -- "HTTPS :8443<br/>(tunnel only)" --> nginx["nginx<br/>goeuc-nginx"]
+        nginx --> apps["Landing page, Grafana,<br/>InfluxDB /influx/, Portainer,<br/>/telegraf/"]
+    end
+    cfd -- "outbound 7844<br/>TCP/UDP" --> edge
+```
+
+**What *Set up with Google* does.** The sign-in relay (`auth.go-euc.com`, a Cloudflare Worker in `cloudflare/auth-relay`) holds GO-EUC's Cloudflare API token and creates the tunnel. The connector token goes straight from the relay to the appliance, never through the browser, and the relay keeps no state.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor M as GO-EUC member
+    participant A as Appliance
+    participant R as Relay (auth.go-euc.com)
+    participant G as Google
+    participant C as Cloudflare API
+    M->>A: Set up with Google
+    A->>A: new secret, claim = SHA-256(secret)
+    A->>R: redirect with the claim
+    R->>G: sign in (go-euc.com accounts only)
+    G-->>R: name and address
+    R-->>M: confirm: name, appliance address, moves your tunnel?
+    M->>R: Set up (a connected tunnel only moves with its token)
+    R-->>A: signed note (member, claim, confirmed name), via the browser
+    A->>R: note + secret + current token (server to server)
+    R->>R: check signature, SHA-256(secret) = claim, tunnel not live elsewhere
+    R->>C: create tunnel, route to nginx :8443
+    R->>C: DNS name.go-euc.com, remove the member's old tunnel
+    R-->>A: host name + connector token
+    A->>A: start cloudflared, set public host name
+```
+
+**Who gets in.**
+
+| Through the tunnel | Access |
+|---|---|
+| Landing page, `/api/`, Research Builder, Grafana, Portainer, GO-EUC Web | *Continue with Google* by the tunnel's owner (default), the GO-EUC members they list, or every GO-EUC member (a choice on the card); the password works only on the local network |
+| InfluxDB API (`/influx`, `/api/v2/`) | InfluxDB token |
+| InfluxDB web UI (`/influx/`) | *Continue with Google* as above, then InfluxDB's own login |
+| `/telegraf/` | a signed-in browser, or the appliance password (Windows machines); at most 30 requests a minute per visitor |
+| `/config.txt` | never |
+
+The tunnel's address becomes the appliance's [public host name](#public-host-name), so the Telegraf configs and Grafana's links use it. Each member has one tunnel: setting it up on another appliance moves the name there, after a confirmation on GO-EUC's relay page; a tunnel that's connected only moves after *Remove* on the appliance running it. Needs outbound port **7844** (TCP and UDP) to Cloudflare and **443** to `auth.go-euc.com`.
 
 ## TLS certificates
 

@@ -1,0 +1,33 @@
+{
+  "_comment": [
+    "The appliance's container images. Each follows a line: a moving tag (tag), or the newest Docker Hub tag that",
+    "matches a pattern (match, with filter as Docker Hub's name search), so the full update brings security fixes",
+    "without an appliance release. A line keeps a major version where the next one can break things without the",
+    "container failing (InfluxDB 3 has no Flux; a Grafana major can break dashboards): a release moves those lines.",
+    "default: what first boot uses when Docker Hub can't be asked. version_env: the image's variable with its exact",
+    "version. Read by go-euc-containers.py, step1_install_base.sh and the CI security scan",
+    "(.github/scripts/pinned-images.py). Trivy itself stays pinned in go-euc-security-scan.py. The order is the update's:",
+    "nginx after the containers it proxies to (it looks their addresses up when it starts). agent: the throwaway",
+    "containers Claude Code designs a research in (go-euc-claude-agent.py); none runs between designs."
+  ],
+  "images": [
+    {"key": "influxdb", "name": "InfluxDB", "repo": "influxdb", "tag": "2-alpine", "line": "newest 2.x, Alpine",
+     "kind": "compose", "container": "influxdb", "data": true, "version_env": "INFLUXDB_VERSION", "health": "http://{ip}:8086/health"},
+    {"key": "grafana", "name": "Grafana", "repo": "grafana/grafana", "match": "^13\\.(\\d+)$", "filter": "13.",
+     "default": "13.4", "line": "newest 13.x", "kind": "compose", "container": "grafana", "data": true,
+     "health": "http://{ip}:3000/api/health"},
+    {"key": "goeucweb", "name": "GO-EUC Web", "repo": "goeuc/webserver", "tag": "latest", "line": "latest",
+     "kind": "compose", "container": "goeucweb", "optional": true},
+    {"key": "portainer", "name": "Portainer", "repo": "portainer/portainer-ce", "tag": "lts", "line": "LTS",
+     "kind": "portainer", "container": "portainer", "data": true, "health": "https://{ip}:9443/"},
+    {"key": "nginx", "name": "nginx", "repo": "nginx", "tag": "alpine", "line": "newest, Alpine",
+     "kind": "compose", "container": "goeuc-nginx", "exec_check": ["nginx", "-t"], "version_env": "NGINX_VERSION"},
+    {"key": "cloudflared", "name": "Cloudflare tunnel", "repo": "cloudflare/cloudflared", "tag": "latest",
+     "line": "latest", "kind": "tunnel", "container": "goeuc-cloudflared"},
+    {"key": "telegraf", "name": "Telegraf (collectors)", "repo": "telegraf", "match": "^1\\.(\\d+)-alpine$",
+     "filter": "-alpine", "default": "1.41-alpine", "line": "newest 1.x, Alpine", "kind": "collectors",
+     "version_env": "TELEGRAF_VERSION"},
+    {"key": "agent", "name": "Claude agent", "repo": "python", "tag": "3-slim", "line": "newest 3.x, slim",
+     "kind": "agent", "container": "goeuc-claude-agent", "version_env": "PYTHON_VERSION"}
+  ]
+}

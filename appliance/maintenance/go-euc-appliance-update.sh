@@ -74,8 +74,8 @@ apt-get autoremove -y
 echo "[full-update] Ensuring stack includes nginx reverse proxy services..."
 ensure_reverse_proxy_stack
 
-echo "[full-update] Updating container images/services..."
-"${CONTAINER_UPGRADE_SCRIPT}"
+echo "[full-update] Updating the containers (a restore point first; a container that doesn't come back is rolled back)..."
+"${CONTAINER_UPGRADE_SCRIPT}" || echo "[full-update] WARN: the container update needs attention: see Maintenance > Containers."
 
 dashboard_url="${DASHBOARDS_URL_DEFAULT}"
 if [[ -f "${DASHBOARD_URL_CONFIG_FILE}" ]]; then
@@ -90,7 +90,10 @@ tmp_zip="$(mktemp /tmp/go-euc-dashboards-XXXXXX.zip)"
 curl -fsSL "${dashboard_url}" -o "${tmp_zip}"
 mkdir -p "${DASHBOARDS_DIR}"
 rm -rf "${DASHBOARDS_DIR}/"*
-unzip -oq "${tmp_zip}" -d "${DASHBOARDS_DIR}" -x '__MACOSX/*' '._*' '*/._*'
+unzip -oq "${tmp_zip}" -d "${DASHBOARDS_DIR}"
+# macOS leftovers in a zip made on a Mac (removed afterwards: unzip's -x warns when a bundle has none).
+rm -rf "${DASHBOARDS_DIR}/__MACOSX"
+find "${DASHBOARDS_DIR}" -name '._*' -delete
 rm -f "${tmp_zip}"
 # Grafana (uid 472) must be able to read every file, whatever permissions the zip recorded.
 chmod -R a+rX "${DASHBOARDS_DIR}"
