@@ -37,7 +37,7 @@ On your own computer, with Claude Code signed in to your GO-EUC account, run `cl
 
 **Connect your own Claude Code to this appliance** (on the same card): *Make a token* shows a `claude mcp add` command once. Claude Code on your computer can then hand Testing work to the appliance: design a research with the appliance's agent, check it, open the pull request, start and follow runs, asking you before each step unless you allow it. The MCP server (`https://<appliance>/mcp`) answers on the appliance's own network only. With a self-signed certificate, start Claude Code with `NODE_EXTRA_CA_CERTS` pointing at a copy of the appliance's certificate.
 
-Earlier releases had an Anthropic API key here. The update forgets a saved key (on the appliance and in `config.txt`); a copy in your GitHub environment (`ANTHROPIC_API_KEY`) stays until you remove it there.
+Earlier releases had an Anthropic API key here. The update forgets a saved key (on the appliance and in `config.txt`); a copy in your GitHub environment (`ANTHROPIC_API_KEY`) stays until you remove it there. benchmarkle no longer reads it (its analysis signs in to Claude with workload identity federation), so you can delete it.
 
 ### 5 GitHub access (and your environment)
 
@@ -66,7 +66,7 @@ These are shared by every cloud and Nutanix CE. Run it again whenever you change
 
 #### Self-hosted runner
 
-The last section of the step 5 card starts this appliance's **self-hosted GitHub Actions runner**. benchmarkle runs every on-prem job on it: Nutanix CE image builds, researches, cleanup and the janitor's sweep. Cloud research runs on GitHub's own runners, so you only need it for on-prem work.
+The last section of the step 5 card starts this appliance's **self-hosted GitHub Actions runner**. benchmarkle runs every on-prem job on it: Nutanix CE image builds, researches and cleanup. Cloud research runs on GitHub's own runners, so you only need it for on-prem work.
 
 *Start runner* builds the runner image the first time (a few minutes; PowerShell, Terraform, Packer, Ansible with WinRM, FreeRDP, Xvfb, xorriso and gh, with no sudo), then registers the runner with GO-EUC/benchmarkle as **`go-euc-<environment>`**, with the labels `self-hosted`, `benchmarkle` and **`benchmarkle-<environment>`**: the label benchmarkle routes your on-prem jobs to. It runs as the container `go-euc-runner`, starts with the appliance, and updates its agent by itself (`/var/lib/go-euc/runner`). Each Nutanix scenario keeps its Terraform state in `/var/lib/go-euc/tfstate`.
 
@@ -163,7 +163,7 @@ What it writes (benchmarkle's code isn't changed; only variables and secrets are
 |---|---|
 | Environment variables | `NUTANIX_ENDPOINT`, `NUTANIX_PORT`, `NUTANIX_INSECURE`, `NUTANIX_USERNAME`, `NUTANIX_CLUSTER`, `NUTANIX_SUBNET`, `NUTANIX_STORAGE_CONTAINER` and its `_UUID`, `NUTANIX_ISO_WS2022`, `NUTANIX_ISO_WS2025`, `NUTANIX_ISO_WIN11`, `NUTANIX_VIRTIO_ISO`, `TF_STATE_DIR` |
 | Environment secrets | `NUTANIX_PASSWORD`, `IMAGE_ADMIN_USERNAME`, `IMAGE_ADMIN_PASSWORD` |
-| Repository variable | `ONPREM_ENVIRONMENTS` (your environment is added; the janitor sweeps those) |
+| Repository variable | `ONPREM_ENVIRONMENTS` (your environment is added) |
 
 The card then shows the settings and whether the runner is online. *Change settings* opens the wizard again with the last values filled in (enter the password again). *Remove* runs `Setup.ps1 -Teardown`, which removes those variables and secrets and takes your environment out of `ONPREM_ENVIRONMENTS`; the runner, images, VMs and Terraform state are left alone.
 
@@ -226,7 +226,7 @@ The *Run a research* card links to benchmarkle's guides for writing your own res
 Pick a research file (read live from the repository), then:
 
 - **Validate only** (ticked by default): checks the research file in GitHub Actions without creating anything. Use it first.
-- **Analyse afterwards**: benchmarkle's analysis of the run: the statistics, and a written conclusion and charts when your environment has an `ANTHROPIC_API_KEY` secret (the appliance doesn't set one).
+- **Analyse afterwards**: benchmarkle's analysis of the run: the statistics, and a written conclusion and charts when benchmarkle's Claude login works (workload identity federation: repository variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID`, set once for benchmarkle, not by the appliance). Without it the analysis gives the statistics only.
 
 A real run needs the shared settings from step 5 (`INFLUXDB_TOKEN`, `INFLUX_URL`, `INFLUX_ORG`) **and the variables of the research's cloud** from Cloud Providers (the six Azure variables; `AWS_ROLE_ARN`, `AWS_REGION` and `TF_STATE_BUCKET`; or the four `GCP_*` variables). A **Nutanix CE** research (`"cloud": "nutanix"`) needs the Nutanix settings from *On-Prem Providers → Nutanix CE* instead, and this appliance's self-hosted runner registered for your environment and online (*Setup step 5*): its jobs run there, and an offline runner would leave them waiting in GitHub's queue. Its first run of an image builds that image first (1 to 3 hours); `research/nutanix-environment-test.json` (one Windows Server 2025 VM) proves the whole path end to end. Under the list, the card says what the selected research's cloud still needs; the appliance checks this on GitHub and refuses a real run until it's there. Untick *Validate only* for a real run. The page asks for confirmation: a real run deploys the research's VMs in your subscription or account, which costs money until they are destroyed (always, also on failure). *Recent runs* lists your environment's runs with links to GitHub.
 
