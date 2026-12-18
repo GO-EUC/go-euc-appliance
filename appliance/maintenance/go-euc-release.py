@@ -221,6 +221,21 @@ def landing_page(src):
     return page
 
 
+TELEGRAF_REFRESH = "/usr/local/bin/go-euc-refresh-telegraf.sh"
+
+
+def telegraf_refresh_script(src):
+    """go-euc-refresh-telegraf.sh as the release's first boot writes it (a static block), or None in an older release."""
+    text = open(os.path.join(src, "appliance", "firstboot", "go-euc-firstboot.sh"), encoding="utf-8").read()
+    start = text.find('cat > "${TELEGRAF_REFRESH_SCRIPT}" <<\'EOF\'\n')
+    if start < 0:
+        return None
+    start = text.index("\n", start) + 1
+    end = text.find("\nEOF\n", start)
+    script = text[start:end + 1]
+    return script if script.startswith("#!/usr/bin/env bash") and "telegraf.exe" in script else None
+
+
 def sha(path):
     try:
         return hashlib.sha256(open(path, "rb").read()).hexdigest()
@@ -274,8 +289,9 @@ def do_install(tag):
     src = os.path.join(work, next(iter(top)))
     copies, links = manifest(src)
     page = landing_page(src)
+    refresh = telegraf_refresh_script(src)
     targets = [os.path.join(d, os.path.basename(r)) for r, d in copies]
-    extra = [os.path.join(PUBLIC_DIR, "index.html"), os.path.join(PUBLIC_DIR, "builder"), os.path.join(PUBLIC_DIR, "assets"),
+    extra = [TELEGRAF_REFRESH, os.path.join(PUBLIC_DIR, "index.html"), os.path.join(PUBLIC_DIR, "builder"), os.path.join(PUBLIC_DIR, "assets"),
              os.path.join(PUBLIC_DIR, "login"),
              RELEASE_FILE] + [b for _, b in links]
     root = os.path.join(BACKUP_ROOT, f"release-{mine['release'] or 'unknown'}-{datetime.now().strftime('%Y%m%d%H%M%S')}")
@@ -309,6 +325,11 @@ def do_install(tag):
             fh.write(page)
         os.chmod(tmp, 0o644)
         os.replace(tmp, os.path.join(PUBLIC_DIR, "index.html"))
+        if refresh:  # written by first boot only, so an update brings it here (the full update runs it)
+            with open(TELEGRAF_REFRESH + ".new", "w", encoding="utf-8") as fh:
+                fh.write(refresh)
+            os.chmod(TELEGRAF_REFRESH + ".new", 0o755)
+            os.replace(TELEGRAF_REFRESH + ".new", TELEGRAF_REFRESH)
         for sub in ("assets", "builder", "login"):
             source = os.path.join("/opt/go-euc-installer/web", sub)
             if os.path.isdir(source):

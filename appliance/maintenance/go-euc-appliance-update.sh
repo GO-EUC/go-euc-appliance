@@ -90,7 +90,10 @@ tmp_zip="$(mktemp /tmp/go-euc-dashboards-XXXXXX.zip)"
 curl -fsSL "${dashboard_url}" -o "${tmp_zip}"
 mkdir -p "${DASHBOARDS_DIR}"
 rm -rf "${DASHBOARDS_DIR}/"*
-unzip -oq "${tmp_zip}" -d "${DASHBOARDS_DIR}" -x '__MACOSX/*' '._*' '*/._*'
+unzip -oq "${tmp_zip}" -d "${DASHBOARDS_DIR}"
+# macOS leftovers in a zip made on a Mac (removed afterwards: unzip's -x warns when a bundle has none).
+rm -rf "${DASHBOARDS_DIR}/__MACOSX"
+find "${DASHBOARDS_DIR}" -name '._*' -delete
 rm -f "${tmp_zip}"
 # Grafana (uid 472) must be able to read every file, whatever permissions the zip recorded.
 chmod -R a+rX "${DASHBOARDS_DIR}"

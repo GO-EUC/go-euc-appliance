@@ -4,14 +4,16 @@
     go-euc-benchmarkle <command>            JSON in on stdin (secrets only ever arrive this way), JSON out
 
 Commands:
-    status                    tools, GitHub access, Anthropic key, environment, Azure, AWS and GCP sign-in and jobs
+    status                    tools, GitHub access, Claude token, environment, Azure, AWS and GCP sign-in and jobs
     set-github-token          {"token"}     check and store a GitHub token (root-only)
     clear-github-token
-    set-anthropic-key         {"key"}       store the Anthropic API key (credentials.env and config.txt)
-    clear-anthropic-key
+    set-claude-token          {"token", "member"}
+                                            check and store a token from `claude setup-token` (the person's Claude Team
+                                            seat; credentials.env only); member: the GO-EUC account that saved it
+    clear-claude-token
     setup-environment         {"name", "obux_email"}
                                             InfluxDB bucket and token, then the person's GitHub environment
-                                            with INFLUXDB_TOKEN, ANTHROPIC_API_KEY, INFLUX_URL, INFLUX_ORG, OBUX_EMAIL
+                                            with INFLUXDB_TOKEN, INFLUX_URL, INFLUX_ORG, OBUX_EMAIL
     azure-login               {"tenant"}    start an Azure device sign-in (code shown by status)
     azure-cancel                            stop a pending Azure sign-in or setup
     azure-subscriptions                     subscriptions of the signed-in account
@@ -65,7 +67,10 @@ Commands:
     pr-status                 {"number"}    review state of a research pull request (waiting, approved, changes, merged)
     research-prs                            your research pull requests (open, or closed in the last 30 days)
     claude-research           {"prompt", "cloud", "current"}   Claude designs a research from a description, with
-                                            the guides of that cloud
+                                            the guides of that cloud: Claude Code as an agent on the saved Claude seat
+                                            (go-euc-claude-agent.py)
+    claude-progress                         the agent's steps for the design that runs now (or ran last)
+    check-research            {"file"}      the builder's checks of a research file (schema and rules), no cloud calls
 
 Runs as root (the landing page's API backend runs as root). Settings: /etc/go-euc/benchmarkle.env.
 """
@@ -193,8 +198,9 @@ GCP_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 GCP_BILLING_RE = re.compile(r"^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$")
 TENANT_RE = re.compile(r"^[A-Za-z0-9.-]{3,100}$")
 BRANCH_RE = re.compile(r"^research/[a-z0-9][a-z0-9-]{0,60}$")
-CLAUDE_HELPER = "/usr/local/bin/go-euc-research-claude.py"
-CLAUDE_PYTHON = "/opt/go-euc/python/bin/python3"
+CLAUDE_AGENT = "/usr/local/bin/go-euc-claude-agent.py"
+CLAUDE_TOKEN_KEY = "SAVED_CLAUDE_CODE_OAUTH_TOKEN"  # credentials.env, never config.txt
+CLAUDE_MEMBER_KEY = "SAVED_CLAUDE_MEMBER"
 # benchmarkle's documents: shared by both clouds, and per cloud under docs/<cloud>/.
 SHARED_DOCS = ("docs/designing-a-research.md", "docs/framework-limits.md")
 AWS_SIGNIN_DEFAULT = "eu-central-1"  # region of the AWS sign-in and Setup.ps1 unless one is picked
@@ -488,10 +494,8 @@ def az(*args, timeout=120):
     env = dict(os.environ, AZURE_CONFIG_DIR=AZURE_CONFIG_DIR, AZURE_CORE_LOGIN_EXPERIENCE_V2="off",
                AZURE_CORE_COLLECT_TELEMETRY="false", AZURE_CORE_ONLY_SHOW_ERRORS="true")
     os.makedirs(AZURE_CONFIG_DIR, mode=0o700, exist_ok=True)
-    try:
-        return subprocess.run(["az", *args], capture_output=True, text=True, timeout=timeout, env=env)
-    except FileNotFoundError:
-        raise Fail("The Azure CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    need_tools("az")  # status checks for az first; an action gets it installed now
+    return subprocess.run(["az", *args], capture_output=True, text=True, timeout=timeout, env=env)
 
 
 def aws_bin():
@@ -508,9 +512,8 @@ def aws_env(region=None):
 
 
 def aws(*args, region=None, timeout=60):
+    need_tools("aws")  # status checks for it first; an action gets it installed now
     exe = aws_bin()
-    if not exe:
-        raise Fail("The AWS CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
     env = dict(os.environ, **aws_env(region))
     return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout, env=env)
 
@@ -561,9 +564,8 @@ def gcloud_env():
 
 
 def gcloud(*args, timeout=60):
+    need_tools("gcloud")  # status checks for it first; an action gets it installed now
     exe = gcloud_bin()
-    if not exe:
-        raise Fail("The Google Cloud CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
     return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout,
                           env=dict(os.environ, **gcloud_env()), stdin=subprocess.DEVNULL)
 
@@ -683,7 +685,7 @@ def github_pages(path, key, token):
 
 def environment_missing(s, token, slug):
     """What a real run needs that the environment lacks: {"environment": [...], "azure": [...], "aws": [...]}, or None
-    if GitHub can't tell. ANTHROPIC_API_KEY, OBUX_EMAIL and AWS_RESEARCH_REGIONS are optional, so not listed."""
+    if GitHub can't tell. OBUX_EMAIL and AWS_RESEARCH_REGIONS are optional, so not listed."""
     base = f"/repos/{s['BENCHMARKLE_REPO']}/environments/{slug}"
     variables, secrets = github_pages(f"{base}/variables", "variables", token), github_pages(f"{base}/secrets", "secrets", token)
     if variables is None or secrets is None:
@@ -817,8 +819,9 @@ def cmd_status(_):
         vsphere = vsphere_status(s, missing, avail)
         proxmox = proxmox_status(s, missing, avail)
         runner = runner_status(s)
+    retire_anthropic_key()
     cred = read_env(CREDENTIALS_FILE)
-    key = cred.get("SAVED_ANTHROPIC_API_KEY", "")
+    seat = cred.get(CLAUDE_TOKEN_KEY, "")
     login = job_status("azure-login")
     device = None
     if login["state"] == "running":
@@ -832,7 +835,8 @@ def cmd_status(_):
         "tools": tools,
         "repo": repo, "ref": s["BENCHMARKLE_REF"],
         "github": {"configured": bool(s.get("GITHUB_TOKEN")), "login": s.get("GITHUB_LOGIN", "")},
-        "anthropic": {"configured": bool(key), "hint": f"...{key[-4:]}" if len(key) > 8 else ""},
+        "claude": {"configured": bool(seat), "hint": f"...{seat[-4:]}" if len(seat) > 8 else "",
+                   "member": cred.get(CLAUDE_MEMBER_KEY, ""), "installed": os.access("/opt/go-euc/claude/bin/claude", os.X_OK)},
         "environment": {"name": s.get("BENCHMARKLE_NAME", ""), "slug": slug or "", "obux_email": s.get("OBUX_EMAIL", ""),
                         "set_up": s.get("BENCHMARKLE_SETUP_UTC", ""), "missing": missing["environment"],
                         "url": f"https://github.com/{repo}/settings/environments" if slug else ""},
@@ -887,42 +891,55 @@ def cmd_clear_github_token(_):
     return {"ok": True, "message": "GitHub token removed from the appliance."}
 
 
-def cmd_set_anthropic_key(data):
-    key = str(data.get("key", "")).strip()
-    if not re.fullmatch(r"sk-ant-[A-Za-z0-9_-]{20,300}", key):
-        raise Fail("That doesn't look like an Anthropic API key (sk-ant-...).")
-    note = ""
+def retire_anthropic_key():
+    """Earlier releases kept an Anthropic API key (Setup > 4) for Ask Claude and the analysis: Claude Code on the
+    member's GO-EUC Team seat replaced it. Forget a saved key once, here and in config.txt. A copy in a GitHub
+    environment stays until the person removes it there."""
+    if "SAVED_ANTHROPIC_API_KEY" in read_env(CREDENTIALS_FILE):
+        upsert_env(CREDENTIALS_FILE, {"SAVED_ANTHROPIC_API_KEY": None})
+        config_txt_section("Anthropic", None)
+
+
+def agent(command, data=None, timeout=120):
+    """go-euc-claude-agent.py; the token only travels on stdin."""
     try:
-        code, _ = http("GET", "https://api.anthropic.com/v1/models?limit=1",
-                       {"x-api-key": key, "anthropic-version": "2023-06-01", "User-Agent": "go-euc-appliance"}, timeout=15)
-        if code in (401, 403):
-            raise Fail("Anthropic rejected the key: check it in the Anthropic console.")
-        note = " Checked with Anthropic." if code == 200 else ""
-    except Fail as err:
-        if "rejected" in str(err):
-            raise
-        note = " (Not checked: Anthropic wasn't reachable.)"
-    upsert_env(CREDENTIALS_FILE, {"SAVED_ANTHROPIC_API_KEY": key})
-    config_txt_section("Anthropic", {"ApiKey": key})
-    s = settings()
-    if s.get("GITHUB_TOKEN") and s.get("BENCHMARKLE_ENV"):
-        set_secret(s["BENCHMARKLE_REPO"], s["BENCHMARKLE_ENV"], "ANTHROPIC_API_KEY", key)
-        note += f" Also updated in your environment '{s['BENCHMARKLE_ENV']}'."
-    return {"ok": True, "message": "Anthropic API key saved." + note}
+        r = subprocess.run([CLAUDE_AGENT, command], input=json.dumps(data or {}), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Fail("Claude took too long to answer: try again, or ask for a smaller research.")
+    except OSError as err:
+        raise Fail(f"The Claude agent isn't on the appliance yet ({err}): run Maintenance > Run Full Appliance Update.")
+    try:
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise Fail(f"The Claude agent failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    if not out.get("ok"):
+        raise Fail(out.get("message") or "The Claude agent failed.")
+    return out
 
 
-def cmd_clear_anthropic_key(_):
-    upsert_env(CREDENTIALS_FILE, {"SAVED_ANTHROPIC_API_KEY": None})
-    config_txt_section("Anthropic", None)
-    return {"ok": True, "message": "Anthropic API key removed from the appliance (a copy in a GitHub environment stays until you remove it there)."}
+def cmd_set_claude_token(data):
+    token = str(data.get("token", "")).strip()
+    member = str(data.get("member", "")).strip()
+    if not re.fullmatch(r"sk-ant-oat[A-Za-z0-9_-]{20,300}", token):
+        raise Fail("That doesn't look like a token from `claude setup-token` (sk-ant-oat...).")
+    out = agent("check-token", {"token": token}, timeout=300)
+    upsert_env(CREDENTIALS_FILE, {CLAUDE_TOKEN_KEY: token, CLAUDE_MEMBER_KEY: member or None})
+    return {"ok": True, "message": f"Claude token saved and checked (Claude Code {out.get('version') or 'installed'})."
+                                    " The Research Builder's Ask Claude now runs as an agent on this seat."}
+
+
+def cmd_clear_claude_token(_):
+    upsert_env(CREDENTIALS_FILE, {CLAUDE_TOKEN_KEY: None, CLAUDE_MEMBER_KEY: None})
+    return {"ok": True, "message": "Claude token removed from the appliance. Revoke it in your Claude account settings too."}
 
 
 def set_secret(repo, slug, name, value):
+    need_tools("gh")
     try:
         r = subprocess.run(["gh", "secret", "set", name, "--env", slug, "--repo", repo], input=value,
                            capture_output=True, text=True, env=gh_env(), timeout=60)
     except FileNotFoundError:
-        raise Fail("The GitHub CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+        raise Fail("The GitHub CLI isn't on the appliance: run Maintenance > Run Full Appliance Update.")
     if r.returncode != 0:
         raise Fail(f"could not set the secret {name}: {r.stderr.strip()[:200]}")
 
@@ -981,6 +998,7 @@ def cmd_setup_environment(data):
         raise Fail("The OBUX email address isn't valid.")
     s = settings()
     token, repo = need_token(s), s["BENCHMARKLE_REPO"]
+    need_tools("gh")  # the secrets; installed now if it's missing
     pub = public_address()
     if pub.get("PUBLIC_SOURCE", "ip") == "ip":
         raise Fail("The appliance has no public address yet. GitHub's runners and the test VMs write to its InfluxDB "
@@ -997,12 +1015,6 @@ def cmd_setup_environment(data):
     steps.append(f"GitHub environment '{slug}' ready")
     set_secret(repo, slug, "INFLUXDB_TOKEN", influx_token)
     steps.append("secret INFLUXDB_TOKEN set")
-    key = read_env(CREDENTIALS_FILE).get("SAVED_ANTHROPIC_API_KEY")
-    if key:
-        set_secret(repo, slug, "ANTHROPIC_API_KEY", key)
-        steps.append("secret ANTHROPIC_API_KEY set")
-    else:
-        steps.append("no Anthropic API key on the appliance: the analysis will produce statistics only (add one and run this again)")
     variables = {"INFLUX_URL": pub["PUBLIC_BASE"], "INFLUX_ORG": org}
     if email:
         variables["OBUX_EMAIL"] = email
@@ -1021,8 +1033,7 @@ def cmd_azure_login(data):
     tenant = str(data.get("tenant", "")).strip()
     if tenant and not TENANT_RE.match(tenant):
         raise Fail("The tenant must be a tenant ID or a domain such as contoso.onmicrosoft.com.")
-    if not os.path.exists("/usr/bin/az"):
-        raise Fail("The Azure CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    need_tools("az")
     argv = ["az", "login", "--use-device-code", "--output", "none"] + (["--tenant", tenant] if tenant else [])
     start_job("azure-login", argv, {"AZURE_CONFIG_DIR": AZURE_CONFIG_DIR, "AZURE_CORE_LOGIN_EXPERIENCE_V2": "off",
                                     "AZURE_CORE_COLLECT_TELEMETRY": "false"})
@@ -1045,6 +1056,7 @@ def cmd_azure_subscriptions(_):
 def fresh_clone(s, cloud):
     """A fresh shallow copy of the repository at the configured ref for a Setup.ps1 (one per cloud, so an Azure and an
     AWS setup can run side by side)."""
+    need_tools("gh")
     target = os.path.join(STATE_DIR, f"repo-{cloud}")
     subprocess.run(["rm", "-rf", "--one-file-system", target, CLONE_DIR], capture_output=True)
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
@@ -1055,10 +1067,63 @@ def fresh_clone(s, cloud):
     return target
 
 
+TOOL_NAMES = {"pwsh": "PowerShell", "az": "the Azure CLI", "gh": "the GitHub CLI", "gcloud": "the Google Cloud CLI",
+              "aws": "the AWS CLI", "claude": "Claude Code"}
+INSTALL_TOOLS = "/usr/local/bin/go-euc-install-test-tools.sh"
+INSTALL_UNIT = "goeuc-install-test-tools"  # one install at a time, in its own unit: a slow apt run is never cut off
+INSTALL_WAIT = 230  # seconds an action waits for it (the page's request times out after 300)
+
+
+def tool_present(tool):
+    if tool == "aws":
+        return bool(aws_bin())
+    if tool == "claude":
+        return os.access("/opt/go-euc/claude/bin/claude", os.X_OK)
+    return bool(shutil.which(tool))
+
+
+def unit_active(unit):
+    return subprocess.run(["systemctl", "is-active", "--quiet", unit]).returncode == 0
+
+
 def need_tools(*tools):
-    for tool in tools:
-        if not (aws_bin() if tool == "aws" else shutil.which(tool)):
-            raise Fail(f"{tool} isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    """The tools an action needs. A missing one (first boot or an update couldn't install it) is installed now, with
+    go-euc-install-test-tools.sh --only; the action goes on when that's done within INSTALL_WAIT."""
+    missing = [t for t in tools if not tool_present(t)]
+    if not missing:
+        return
+    if "docker" in missing:
+        raise Fail("Docker isn't available on the appliance: run Maintenance > Run Full Appliance Update.")
+    names = " and ".join(TOOL_NAMES.get(t, t) for t in missing)
+    log = os.path.join(STATE_DIR, "install-tools.log")
+    deadline, started = time.time() + INSTALL_WAIT, False
+    while True:
+        if unit_active(INSTALL_UNIT):  # ours, or another action's install: wait for it
+            if time.time() > deadline:
+                raise Fail(f"Installing {names} on the appliance takes a little longer (once): try again in a minute.")
+            time.sleep(2)
+            continue
+        missing = [t for t in tools if not tool_present(t)]
+        if not missing or started:
+            break
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        subprocess.run(["systemctl", "reset-failed", INSTALL_UNIT], capture_output=True)
+        r = subprocess.run(["systemd-run", "--unit", INSTALL_UNIT, "--collect", "--quiet", "/bin/bash", "-c",
+                            f"{shlex.quote(INSTALL_TOOLS)} --only {shlex.join(missing)} >{shlex.quote(log)} 2>&1"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Fail(f"{names[0].upper() + names[1:]} isn't installed, and installing it didn't start: {r.stderr.strip()[:200]}")
+        started = True
+        time.sleep(1)
+    missing = [t for t in tools if not tool_present(t)]
+    if missing:
+        try:
+            tail = " ".join(l.strip() for l in open(log, encoding="utf-8").read().splitlines()[-4:] if l.strip())[-300:]
+        except OSError:
+            tail = ""
+        names = " and ".join(TOOL_NAMES.get(t, t) for t in missing)
+        raise Fail(f"Could not install {names} on the appliance{': ' + tail if tail else ''}. Check that it reaches the "
+                   "internet (Microsoft, GitHub and Google's package servers), or run Maintenance > Run Full Appliance Update.")
 
 
 def cmd_azure_setup(data):
@@ -2701,10 +2766,10 @@ def read_catalogue(s, token, cloud):
 
 
 def claude_state():
-    key = read_env(CREDENTIALS_FILE).get("SAVED_ANTHROPIC_API_KEY", "")
-    sdk = os.path.exists(CLAUDE_HELPER) and subprocess.run([CLAUDE_PYTHON, "-c", "import anthropic"], capture_output=True).returncode == 0 \
-        if os.path.exists(CLAUDE_PYTHON) else False
-    return {"available": bool(key) and sdk, "key": bool(key), "sdk": sdk}
+    cred = read_env(CREDENTIALS_FILE)
+    seat = cred.get(CLAUDE_TOKEN_KEY, "")
+    installed = os.access(CLAUDE_AGENT, os.X_OK) and os.access("/opt/go-euc/claude/bin/claude", os.X_OK)
+    return {"available": bool(seat) and installed, "seat": bool(seat), "agent": installed, "member": cred.get(CLAUDE_MEMBER_KEY, "")}
 
 
 def builder_prism_account(saved):
@@ -2825,33 +2890,16 @@ def cmd_builder_context(_):
                      "framework-limits": f"{blob}/docs/framework-limits.md"}}
 
 
-def run_claude(request, key):
-    """One request to the Claude helper (its own Python with the Anthropic SDK); the key goes in its environment."""
-    env = {"PATH": "/usr/bin:/bin", "ANTHROPIC_API_KEY": key, "HOME": STATE_DIR}
-    try:
-        r = subprocess.run([CLAUDE_PYTHON, CLAUDE_HELPER], input=json.dumps(request), capture_output=True, text=True,
-                           env=env, timeout=600)
-    except subprocess.TimeoutExpired:
-        raise Fail("Claude took too long to answer: try again, or ask for a smaller research.")
-    try:
-        out = json.loads(r.stdout)
-    except ValueError:
-        raise Fail(f"The Claude helper failed: {(r.stderr or r.stdout).strip()[-300:]}")
-    if not out.get("ok"):
-        raise Fail(out.get("message") or "Claude couldn't design the research.")
-    return out
-
-
 def cmd_claude_research(data):
-    """Ask Claude to design a research from a description, using benchmarkle's own guides for the cloud; then check
-    the result with the builder's rules and let Claude repair it once if needed."""
+    """Claude Code designs a research from a description on the member's Claude seat, using benchmarkle's own guides
+    for the cloud and checking its design with the builder's rules (check_research); the result is checked again here."""
     s = settings()
     token = need_token(s)
-    key = read_env(CREDENTIALS_FILE).get("SAVED_ANTHROPIC_API_KEY", "")
-    if not key:
-        raise Fail("Save an Anthropic API key first (Setup > Anthropic API key).")
-    if not os.path.exists(CLAUDE_PYTHON):
-        raise Fail("The Anthropic SDK isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    state = claude_state()
+    seat = read_env(CREDENTIALS_FILE).get(CLAUDE_TOKEN_KEY, "")
+    if not seat:
+        raise Fail("Save a Claude token first (Setup > 4 Claude).")
+    need_tools("claude")
     cloud = str(data.get("cloud") or "azure")
     if cloud not in RESEARCH_CLOUDS:
         raise Fail("Pick Azure, AWS, GCP, Nutanix, vSphere or Proxmox VE.")
@@ -2896,8 +2944,8 @@ def cmd_claude_research(data):
         account = gcp_project(s) or ""
     context = {"cloud": cloud, "existing_ids": [r.get("id") for r in research_files(s, token) if r.get("id")],
                "locations": regions, "account": account}
-    out = run_claude({"mode": "design", "cloud": cloud, "prompt": prompt, "docs": docs, "context": context, "current": current}, key)
-    usage = [out.get("usage") or {}]
+    request = {"mode": "design", "cloud": cloud, "prompt": prompt, "docs": docs, "context": context, "current": current}
+    out = agent("design", {**request, "token": seat}, timeout=1000)
 
     def check(cfg):
         found = blocking_problems(cfg, schema)
@@ -2908,19 +2956,33 @@ def cmd_claude_research(data):
     problems = check(out["research"])
     if out["research"].get("research", {}).get("id") in context["existing_ids"]:
         problems.append(f"research.id {out['research']['research']['id']} is already used")
-    repaired = False
-    if problems:
-        fixed = run_claude({"mode": "repair", "cloud": cloud, "prompt": prompt, "docs": docs, "context": context,
-                            "current": out["research"], "problems": problems}, key)
-        usage.append(fixed.get("usage") or {})
-        fixed_problems = check(fixed["research"])
-        if len(fixed_problems) < len(problems):
-            out["research"], out["caveats"], problems, repaired = fixed["research"], fixed["caveats"] or out["caveats"], fixed_problems, True
-            out["explanation"] = fixed.get("explanation") or out["explanation"]
     return {"ok": True, "research": out["research"], "explanation": out.get("explanation", ""), "caveats": out.get("caveats", []),
-            "problems": problems, "repaired": repaired, "usage": usage,
-            "message": "Claude designed the research." + (" It needed one repair." if repaired else "")
-                       + (f" {len(problems)} problem(s) left to fix in the builder." if problems else "")}
+            "problems": problems, "usage": [out.get("usage") or {}], "steps": out.get("steps") or [],
+            "message": "Claude designed the research." + (f" {len(problems)} problem(s) left to fix in the builder." if problems else "")}
+
+
+def cmd_claude_progress(_):
+    if not os.access(CLAUDE_AGENT, os.X_OK):
+        return {"ok": True, "running": False, "steps": []}
+    return agent("progress", timeout=30)
+
+
+def cmd_check_research(data):
+    """The builder's checks of a research file, for the appliance's MCP tools: the cloud's schema and the rules."""
+    s = settings()
+    token = need_token(s)
+    cfg = data.get("file")
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg)
+        except ValueError as err:
+            return {"ok": True, "passes": False, "problems": [f"not valid JSON: {err}"]}
+    if not isinstance(cfg, dict):
+        raise Fail("Send the research file as a JSON object in \"file\".")
+    cloud = cloud_of(cfg)
+    schema = read_schema(s, token, cloud)[0] if cloud in RESEARCH_CLOUDS else None
+    problems = blocking_problems(cfg, schema)
+    return {"ok": True, "cloud": cloud, "passes": not problems, "problems": problems}
 
 
 def cmd_research_file(data):
@@ -3216,8 +3278,7 @@ def vm_sizes(sub_id, loc):
 def azure_check(cfg):
     """Read-only Azure checks for the builder: image SKUs, VM sizes (restrictions, vCPUs, local disks) and quota."""
     s = settings()
-    if not os.path.exists("/usr/bin/az"):
-        raise Fail("The Azure CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    need_tools("az")
     r = az("account", "show", "-o", "json", timeout=30)
     if r.returncode != 0:
         raise Fail("Not signed in to Azure: sign in under Cloud Providers > Azure first.")
@@ -3362,8 +3423,7 @@ def aws_check(cfg):
     """Read-only AWS checks for the builder, per region: the AMI filter resolves (newest match), the instance types are
     offered (vCPUs, memory, architecture, EBS limits), the On-Demand Standard vCPU quota fits the largest scenario,
     and the root volume settings are within EBS's limits."""
-    if not aws_bin():
-        raise Fail("The AWS CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    need_tools("aws")
     account = aws_account()
     if not account:
         raise Fail("Not signed in to AWS (or the sign-in expired): sign in under Cloud Providers > AWS first.")
@@ -3526,8 +3586,7 @@ def gcp_check(cfg):
     """Read-only Google Cloud checks for the builder, per region: the image (family or pinned name) resolves and fits
     the boot disk, the machine types are offered in an UP zone of the region (vCPUs, memory, architecture), the
     regional CPU quotas (total and the series') fit the largest scenario, and the boot disk type suits the series."""
-    if not gcloud_bin():
-        raise Fail("The Google Cloud CLI isn't installed yet: run Maintenance > Run Full Appliance Update.")
+    need_tools("gcloud")
     account = gcp_account()
     if not account:
         raise Fail("Not signed in to Google Cloud (or the sign-in expired): sign in under Cloud Providers > Google Cloud first.")
@@ -4128,12 +4187,13 @@ def cmd_runs(_):
 
 COMMANDS = {
     "status": cmd_status, "set-github-token": cmd_set_github_token, "clear-github-token": cmd_clear_github_token,
-    "set-anthropic-key": cmd_set_anthropic_key, "clear-anthropic-key": cmd_clear_anthropic_key,
     "setup-environment": cmd_setup_environment, "azure-login": cmd_azure_login, "azure-cancel": cmd_azure_cancel,
     "azure-subscriptions": cmd_azure_subscriptions, "azure-setup": cmd_azure_setup,
     "research-list": cmd_research_list, "run-research": cmd_run_research, "runs": cmd_runs,
     "run-progress": cmd_run_progress, "builder-context": cmd_builder_context, "research-file": cmd_research_file,
     "cloud-check": cmd_cloud_check, "azure-check": cmd_cloud_check, "submit-research": cmd_submit_research, "pr-status": cmd_pr_status, "claude-research": cmd_claude_research,
+    "claude-progress": cmd_claude_progress, "check-research": cmd_check_research,
+    "set-claude-token": cmd_set_claude_token, "clear-claude-token": cmd_clear_claude_token,
     "research-prs": cmd_research_prs,
     "aws-login": cmd_aws_login, "aws-login-code": cmd_aws_login_code, "aws-cancel": cmd_aws_cancel,
     "aws-regions": cmd_aws_regions, "aws-setup": cmd_aws_setup,

@@ -4,7 +4,7 @@ The landing page connects the appliance to [GO-EUC/benchmarkle](https://github.c
 
 Four sections of the landing page do this:
 
-- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), the Anthropic key (4), **your GitHub environment** in the benchmarkle repository (5).
+- **Setup** (the numbered steps, in order): the public address and certificate (steps 1-3), Claude on your GO-EUC Team seat (4), **your GitHub environment** in the benchmarkle repository (5).
 - **Cloud Providers**: Azure, AWS and Google Cloud, side by side. Sign in and run benchmarkle's `scripts/<cloud>/Setup.ps1` for you.
 - **On-Prem Providers**: research on your own hypervisor: the installation ISOs (Windows and the Nutanix VirtIO drivers) that benchmarkle builds its images from, and the hypervisor connection (Nutanix CE, VMware vSphere or Proxmox VE). On-prem jobs run on this appliance's self-hosted runner, started in Setup step 5.
 - **Testing**: *Run a research* starts research runs, lists them and opens the Research Builder.
@@ -23,17 +23,21 @@ Every section of the page, and every Setup step, folds away by clicking its head
 | **Azure:** a subscription where you are **Owner** (or User Access Administrator) | `scripts/azure/Setup.ps1` creates a managed identity and gives it Contributor on the subscription. |
 | **Google Cloud:** the right to create a project (or Owner on the research project) and a billing account you may link | `scripts/gcp/Setup.ps1` creates (or reuses) a dedicated project, its state bucket, a workload identity pool for GitHub and a service account for your environment. |
 | **AWS:** an account where you may create IAM roles, an S3 bucket and an OIDC identity provider | `scripts/aws/Setup.ps1` creates the state bucket, GitHub's OIDC provider and an IAM role for your environment. |
-| Optional: an **Anthropic API key** | The analysis after each research uses it for a written conclusion and website charts; without it you get the statistics only. The Research Builder's *Ask Claude* needs it too. |
+| Optional: your **seat of GO-EUC's Claude Team plan**, with Claude Code on your own computer | The Research Builder's *Ask Claude* runs on it (*Setup → 4 Claude*). |
 
-You only need the cloud(s) you test in. PowerShell 7, the Azure CLI, the AWS CLI v2, the Google Cloud CLI (`gcloud`, from Google's signed apt repository), the GitHub CLI and the Anthropic Python SDK (in its own environment, `/opt/go-euc/python`) are installed on the appliance during first boot (`go-euc-install-test-tools.sh`) and updated by *Run Full Appliance Update* (the AWS CLI from AWS's official installer, every time). The Testing section shows their versions; if one is missing, run the full update.
+You only need the cloud(s) you test in. PowerShell 7, the Azure CLI, the AWS CLI v2, the Google Cloud CLI (`gcloud`, from Google's signed apt repository), the GitHub CLI and Claude Code (`/opt/go-euc/claude`, with Anthropic's own installer) are installed on the appliance during first boot (`go-euc-install-test-tools.sh`) and updated by *Run Full Appliance Update* (the AWS CLI from AWS's official installer, every time). The Testing section shows their versions. If one is missing, the first action that needs it installs it (only that tool, usually under a minute) and then goes on; when that takes longer, the action asks you to try again in a minute.
 
 ## Setup, step by step
 
 Steps 1 to 3 (public host name, web ports, certificates) are described in [External access](external-access.md). Do them first: the environment in step 5 takes its `INFLUX_URL` from the public address.
 
-### 4 Anthropic API key
+### 4 Claude (GO-EUC Team seat)
 
-Paste the key and *Save key*. The appliance checks it with Anthropic, stores it in `credentials.env` (root-only) and lists it in `config.txt` under `Anthropic`. If your environment already exists, the environment's `ANTHROPIC_API_KEY` secret is updated as well; otherwise step 5 copies it in.
+On your own computer, with Claude Code signed in to your GO-EUC account, run `claude setup-token` and paste the token it prints (`sk-ant-oat...`, valid for a year) on the card. Saving it needs a sign-in with *Continue with Google* (your GO-EUC account): the token is a seat of GO-EUC's Team plan, so the appliance records whose it is. The appliance checks the token with one small Claude Code request and stores it root-only in `credentials.env`, never in `config.txt`. *Remove* deletes it from the appliance; revoke it in your Claude account settings too. The Research Builder's *Ask Claude* uses it ([below](#ask-claude)).
+
+**Connect your own Claude Code to this appliance** (on the same card): *Make a token* shows a `claude mcp add` command once. Claude Code on your computer can then hand Testing work to the appliance: design a research with the appliance's agent, check it, open the pull request, start and follow runs, asking you before each step unless you allow it. The MCP server (`https://<appliance>/mcp`) answers on the appliance's own network only. With a self-signed certificate, start Claude Code with `NODE_EXTRA_CA_CERTS` pointing at a copy of the appliance's certificate.
+
+Earlier releases had an Anthropic API key here. The update forgets a saved key (on the appliance and in `config.txt`); a copy in your GitHub environment (`ANTHROPIC_API_KEY`) stays until you remove it there.
 
 ### 5 GitHub access (and your environment)
 
@@ -53,10 +57,10 @@ Then, under **Your environment** in the same card, enter your full name (and opt
 | InfluxDB buckets | `Tests`, `Performance` and `OBUX` exist (`OBUX` is created if needed) |
 | InfluxDB token | a token for this environment with read and write on those three buckets (reused when you run it again) |
 | GitHub environment | `<your-name>` in GO-EUC/benchmarkle |
-| Secrets | `INFLUXDB_TOKEN`, `ANTHROPIC_API_KEY` (when saved on the appliance) |
+| Secrets | `INFLUXDB_TOKEN` |
 | Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (when given) |
 
-These are shared by every cloud and Nutanix CE. Run it again whenever you change the Anthropic key, the public host name or the web ports.
+These are shared by every cloud and Nutanix CE. Run it again whenever you change the public host name or the web ports.
 
 > benchmarkle reads `INFLUX_URL`, `INFLUX_ORG` and `OBUX_EMAIL` from the environment (the *Your own InfluxDB* section of its README). If you point the appliance at an older branch with `BENCHMARKLE_REF`, its runs write to the InfluxDB named in the research file instead.
 
@@ -222,7 +226,7 @@ The *Run a research* card links to benchmarkle's guides for writing your own res
 Pick a research file (read live from the repository), then:
 
 - **Validate only** (ticked by default): checks the research file in GitHub Actions without creating anything. Use it first.
-- **Analyse afterwards**: statistics, plus a conclusion and charts with the Anthropic key.
+- **Analyse afterwards**: benchmarkle's analysis of the run: the statistics, and a written conclusion and charts when your environment has an `ANTHROPIC_API_KEY` secret (the appliance doesn't set one).
 
 A real run needs the shared settings from step 5 (`INFLUXDB_TOKEN`, `INFLUX_URL`, `INFLUX_ORG`) **and the variables of the research's cloud** from Cloud Providers (the six Azure variables; `AWS_ROLE_ARN`, `AWS_REGION` and `TF_STATE_BUCKET`; or the four `GCP_*` variables). A **Nutanix CE** research (`"cloud": "nutanix"`) needs the Nutanix settings from *On-Prem Providers → Nutanix CE* instead, and this appliance's self-hosted runner registered for your environment and online (*Setup step 5*): its jobs run there, and an offline runner would leave them waiting in GitHub's queue. Its first run of an image builds that image first (1 to 3 hours); `research/nutanix-environment-test.json` (one Windows Server 2025 VM) proves the whole path end to end. Under the list, the card says what the selected research's cloud still needs; the appliance checks this on GitHub and refuses a real run until it's there. Untick *Validate only* for a real run. The page asks for confirmation: a real run deploys the research's VMs in your subscription or account, which costs money until they are destroyed (always, also on failure). *Recent runs* lists your environment's runs with links to GitHub.
 
@@ -243,9 +247,11 @@ A real run needs the shared settings from step 5 (`INFLUXDB_TOKEN`, `INFLUX_URL`
 
 ### Ask Claude
 
-With an Anthropic API key saved (*Setup → 4 Anthropic API key*), the builder's start page has an **Ask Claude** card: describe the test in your own words ("Is AMD or Intel faster for Windows 11 25H2 on 4 vCPUs?") and Claude designs the research for the cloud you picked. The appliance sends Claude benchmarkle's documents, read live from the repository: the shared *Designing a research* and *Framework limits*, plus that cloud's `docs/<cloud>/README.md` (settings reference), test scenario catalogue and framework limits, and its schema (`research/config.<cloud>.schema.json`), with the existing research ids and the cloud's regions. For AWS, Google Cloud and Nutanix CE, Claude sets `"cloud": "aws"`, `"gcp"` or `"nutanix"`; for Nutanix it gets your environment's cluster name instead of regions, and is told to leave the cluster out unless you name one. The result is checked with the builder's rules for that cloud; if it fails, Claude gets one chance to repair it. It then opens in the steps with Claude's explanation and caveats, for you to review and adjust before anything is submitted. Tick *Change my current draft* to have Claude adjust the draft you are working on instead.
+With a Claude token saved (*Setup → 4 Claude*), the builder's start page has an **Ask Claude** card: describe the test in your own words ("Is AMD or Intel faster for Windows 11 25H2 on 4 vCPUs?") and Claude designs the research for the cloud you picked. Tick *Change my current draft* to have Claude adjust the draft you are working on instead.
 
-Each design is one or two requests to Claude Opus 5.5 (a few tens of cents; the guides are cached between requests, and a declined request is retried on Anthropic's recommended fallback model). The builder shows the tokens used and the approximate cost. The key stays on the appliance: the call is made by `go-euc-research-claude.py`, with the key in its environment.
+Claude Code runs as an agent on the appliance with benchmarkle's documents, read live from the repository, as files: the shared *Designing a research* and *Framework limits*, plus that cloud's `docs/<cloud>/README.md` (settings reference), test scenario catalogue and framework limits, and its schema (`research/config.<cloud>.schema.json`), with the existing research ids and the cloud's regions. For AWS, Google Cloud and the on-prem platforms, Claude sets `"cloud"`; for Nutanix it gets your environment's cluster name instead of regions, and is told to leave the cluster out unless you name one. It reads what it needs and calls `check_research` (the builder's own rules, the same as the steps use) until its design passes; the appliance checks the result again. While it works, the card shows its current step; afterwards the design opens in the steps with Claude's explanation and caveats, and *What the agent did* lists its steps, for you to review and adjust before anything is submitted.
+
+It runs in a throwaway container (`python:3-slim`, the *Claude agent* line in *Maintenance → Containers*) that sees only those documents, as `nobody`, without the appliance's credentials, and with only reading tools and `check_research` (no commands, no web tools); it has ordinary internet access, which Claude Code needs to reach Claude. It runs Claude Opus 5.5 and counts towards your seat's usage limits, without an API bill; a design typically takes one to five minutes. The instructions per cloud are in `go-euc-research-claude.py`, the agent in `go-euc-claude-agent.py`.
 
 The right-hand panel keeps a live checklist, the estimate (VM deployments, peak vCPUs, on-prem also peak memory, duration) and the JSON. The draft is kept in your browser.
 

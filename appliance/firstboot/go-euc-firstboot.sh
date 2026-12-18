@@ -86,8 +86,8 @@ write_issue_status() {
   fi
   # Who else can sign in (the console wizard used to say this).
   access_block="${access_block}
-GO-EUC members (go-euc.com Google accounts) can also sign in to the web page with Google;
-switch that off under Setup > 6 Google sign-in if only your own people should get in."
+GO-EUC members (go-euc.com Google accounts) can also sign in to the web page with Google.
+From outside your internal networks (a reverse proxy, the GO-EUC tunnel), only Google gets in."
   # The break-glass password is only shown while setup is running or failed. Once complete, credentials stay in
   # root-only files.
   if [[ "${status}" == "COMPLETE" ]]; then
@@ -277,8 +277,7 @@ write_web_auth() {
   printf '%s:%s\n' "${APPLIANCE_LOGIN_USER_RESOLVED}" "${hash}" > "${NGINX_HTPASSWD_FILE}"
   # nginx workers (non-root inside the container) must be able to read the hash file.
   chmod 644 "${NGINX_HTPASSWD_FILE}"
-  # The sign-in nginx includes (sso-http.conf, sso-server.conf): default.conf needs them; "from outside, only Google"
-  # stays off until the owner switches it on.
+  # The sign-in nginx includes (sso-http.conf, sso-server.conf): default.conf needs them (from outside, only Google).
   /usr/local/bin/go-euc-sso.py render >/dev/null || echo "[firstboot] WARN: go-euc-sso.py render failed" >&2
 }
 
@@ -478,10 +477,6 @@ Bucket=Proxmox
 Token=${saved_proxmox_token}
 TokenScope=write-only (Proxmox bucket)
 EOF
-  # Anthropic API key (landing page > Testing), when one was saved.
-  if [[ -n "${SAVED_ANTHROPIC_API_KEY:-}" ]]; then
-    printf '\nAnthropic\nApiKey=%s\n' "${SAVED_ANTHROPIC_API_KEY}" >> "${PUBLIC_CONFIG_FILE}"
-  fi
   # Contains every appliance credential: readable by root and the nginx container's workers only.
   chown "root:${NGINX_CONTAINER_GID}" "${PUBLIC_CONFIG_FILE}"
   chmod 640 "${PUBLIC_CONFIG_FILE}"
@@ -868,11 +863,13 @@ PY
   tag="${location##*/}"
   version="${tag#v}"
 
+  # InfluxData publishes the Windows build on its own download server, not as a GitHub release asset; the GitHub URL
+  # stays as a fallback. A HEAD request each, quietly: a 404 on the fallback isn't an error.
   for candidate in \
-    "https://github.com/influxdata/telegraf/releases/download/${tag}/telegraf-${version}_windows_amd64.zip" \
-    "https://dl.influxdata.com/telegraf/releases/telegraf-${version}_windows_amd64.zip"
+    "https://dl.influxdata.com/telegraf/releases/telegraf-${version}_windows_amd64.zip" \
+    "https://github.com/influxdata/telegraf/releases/download/${tag}/telegraf-${version}_windows_amd64.zip"
   do
-    if [[ -n "${tag}" && -n "${version}" ]] && curl -fLSs -o /dev/null "${candidate}"; then
+    if [[ -n "${tag}" && -n "${version}" ]] && curl -fsIL -o /dev/null "${candidate}"; then
       printf '%s' "${candidate}"
       return 0
     fi
@@ -1597,7 +1594,7 @@ EOF
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); steps 4 and 5 connect it to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Then set up where research runs: <a href="#clouds">Cloud Providers</a> and/or <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
+      <p class="lead">Work through these in order; each step builds on the one before. Steps 1 to 3 make the appliance reachable with a trusted certificate (Telegraf on test machines, Proxmox, and benchmarkle's runners and test VMs all use its public address); step 4 lets Claude design research on your GO-EUC Claude Team seat, and step 5 connects the appliance to <a href="https://github.com/GO-EUC/benchmarkle" target="_blank" rel="noopener">benchmarkle</a> for <a href="#testing">Testing</a>. Then set up where research runs: <a href="#clouds">Cloud Providers</a> and/or <a href="#onprem">On-Prem Providers</a>. Click a heading to fold a finished step.</p>
       <h3 class="subhead">Access</h3>
       <div class="grid wide">
       <div class="card step" id="hostnameCard">
@@ -1635,7 +1632,7 @@ EOF
       </div>
       <div class="card step" id="subnetsCard">
         <h3>Internal networks <span id="subnetsBadge" class="badge">checking...</span></h3>
-        <p>Networks the appliance trusts as internal. On them <code>/config.txt</code> (every appliance password) answers without a login, and, with <em>From outside, only Google</em> on (step 6), the password keeps working. Requests through a reverse proxy never count as internal.</p>
+        <p>Networks the appliance trusts as internal. On them the appliance password works and <code>/config.txt</code> (every appliance password) answers without a login. <strong>From outside</strong> (a client on another network, a reverse proxy, port forwarding or the GO-EUC tunnel), only <em>Continue with Google</em> by a GO-EUC member gets in: this page, the Research Builder, Grafana (signed in as the Google address), Portainer and GO-EUC Web. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads. Requests through a reverse proxy never count as internal. Add your own other subnets here, so the password keeps working there.</p>
         <table class="kv" id="subnetsOwn"></table>
         <form id="subnetsForm">
           <label for="subnetsExtra">Trust another network</label>
@@ -1686,17 +1683,36 @@ EOF
       </div>
       </div>
 
-      <h3 class="subhead">GitHub, Anthropic and sign-in</h3>
+      <h3 class="subhead">Claude and GitHub</h3>
       <div class="grid wide">
-        <div class="card step" id="anthropicCard">
-          <h3><span class="step__no">4</span> Anthropic API key <span id="anthropicBadge" class="badge">checking...</span></h3>
-          <p>Used by the analysis after each research (conclusion and website charts) as the <code>ANTHROPIC_API_KEY</code> secret of your environment, and by the Research Builder's <em>Ask Claude</em>. Stored on the appliance and listed in <code>config.txt</code>. Optional; save it before step 5 so the environment gets it (or run step 5 again later).</p>
-          <form id="anthropicForm">
-            <label for="anthropicKey">API key</label>
-            <input id="anthropicKey" name="key" type="password" autocomplete="off" placeholder="sk-ant-...">
-            <button class="primary" type="submit">Save key</button>
-            <button id="anthropicClearBtn" type="button">Remove</button>
+        <div class="card step" id="claudeCard">
+          <h3><span class="step__no">4</span> Claude (GO-EUC Team seat) <span id="claudeBadge" class="badge">checking...</span></h3>
+          <p>With your own seat of GO-EUC's Claude Team plan, the Research Builder's <em>Ask Claude</em> runs Claude Code as an agent on the appliance: it reads benchmarkle's guides itself and checks its design with the builder's rules before you see it. It runs in a throwaway container that can only read the guides. Stored root-only, never in <code>config.txt</code>.</p>
+          <ol class="hint">
+            <li>On your own computer, with Claude Code signed in to your GO-EUC account: <code>claude setup-token</code></li>
+            <li>Paste the token it prints (<code>sk-ant-oat...</code>, valid for a year) below. Saving needs a sign-in with <strong>Continue with Google</strong> (your GO-EUC account).</li>
+          </ol>
+          <form id="claudeForm">
+            <label for="claudeToken">Claude token</label>
+            <input id="claudeToken" name="token" type="password" autocomplete="off" placeholder="sk-ant-oat...">
+            <button class="primary" type="submit">Save token</button>
+            <button id="claudeClearBtn" type="button">Remove</button>
           </form>
+          <details id="mcpDetails">
+            <summary>Connect your own Claude Code to this appliance</summary>
+            <p>Lets Claude Code on your computer hand Testing work to the appliance: design a research with the appliance's agent, check it, open the pull request, start and follow runs. Claude Code asks you before each step unless you allow it. Works on the appliance's own network only.</p>
+            <form id="mcpForm">
+              <label for="mcpName">Name of the new access token</label>
+              <input id="mcpName" name="name" type="text" maxlength="60" placeholder="my laptop">
+              <button class="primary" type="submit">Make a token</button>
+            </form>
+            <div id="mcpNew" hidden>
+              <p>Run this on your computer (the token is shown only now):</p>
+              <pre id="mcpCommand" class="cmd"></pre>
+              <p class="hint">A self-signed certificate on the appliance: start Claude Code with <code>NODE_EXTRA_CA_CERTS</code> pointing at a copy of the appliance's certificate, or use its Let's Encrypt address.</p>
+            </div>
+            <ul id="mcpTokens" class="hint"></ul>
+          </details>
         </div>
         <div class="card step" id="githubCard">
           <h3><span class="step__no">5</span> GitHub access <span id="githubBadge" class="badge">checking...</span> <span id="envBadge" class="badge">no environment</span></h3>
@@ -1721,7 +1737,7 @@ EOF
             <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
           </details>
           <h4>Your environment</h4>
-          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1), a token for its Tests, Performance and OBUX buckets, and the Anthropic key (step 4). Run it again after changing the key or the public host name.</p>
+          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1) and a token for its Tests, Performance and OBUX buckets. Run it again after changing the public host name.</p>
           <form id="envForm">
             <label for="bmName">Your full name</label>
             <input id="bmName" name="name" type="text" placeholder="Jane Doe">
@@ -1736,20 +1752,6 @@ EOF
             <p class="hint" id="runnerInfo" hidden></p>
             <button id="runnerSetupBtn" class="primary small" type="button">Start runner</button>
             <button id="runnerRemoveBtn" class="small" type="button" hidden>Remove runner</button>
-          </div>
-        </div>
-        <div class="card step" id="ssoCard">
-          <h3><span class="step__no">6</span> Google sign-in <span id="googleLoginBadge" class="badge">checking...</span></h3>
-          <p><strong>Continue with Google</strong> on the sign-in page, for GO-EUC members (go-euc.com Google Workspace accounts), with full access: so the GO-EUC team can help on any appliance. Nothing to set up at Google and no DNS name needed: GO-EUC's sign-in relay (<code id="googleLoginRelay">auth.go-euc.com</code>) handles Google and sends you back to this appliance with a signed note. Its Google sign-in is for the GO-EUC Workspace only, so other Google accounts can't get in.</p>
-          <label class="check"><input type="checkbox" id="googleLoginGoeuc"> Continue with Google for GO-EUC members</label>
-          <p class="hint">On by default. Switch it off if only your own people should get in: the button is then hidden.</p>
-          <button id="googleLoginSave" class="primary" type="button">Save</button>
-          <div class="monitor">
-            <h4>From outside, only Google <span id="ssoBadge" class="badge">checking...</span></h4>
-            <p class="hint">For an appliance you open up from outside your network (a reverse proxy, port forwarding). From outside (through a proxy, or from a client outside the <a href="#subnetsCard">internal networks</a>), only Continue with Google gets in: this page, the Research Builder, Grafana (signed in as your Google address), Portainer and GO-EUC Web. The password isn't accepted there. The internal networks keep the password, so a Google problem can't lock you out; add your own other subnets there. Machines keep their own access: the InfluxDB API (tokens) and the Telegraf downloads.</p>
-            <p class="hint" id="ssoInfo"></p>
-            <button id="ssoOnBtn" class="primary" type="button">Switch on</button>
-            <button id="ssoOffBtn" type="button" hidden>Switch off</button>
           </div>
         </div>
       </div>
@@ -2020,7 +2022,7 @@ EOF
             <div class="hint" id="bmResearchInfo"></div>
             <div class="hint" id="bmReadyInfo" style="color:#f0b429"></div>
             <label class="check"><input type="checkbox" id="bmValidateOnly" checked> Validate only (no cloud resources, no cost)</label>
-            <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards (statistics, and with the Anthropic key a conclusion and charts)</label>
+            <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards</label>
             <button id="bmRunBtn" class="primary" type="button">Start</button>
           </div>
           <div>
@@ -2638,65 +2640,6 @@ EOF
     }
     loadHostname();
 
-    // Setup step 6: Google sign-in. Continue with Google for GO-EUC members (go-euc-webfiles.py, /api/google-login)
-    // (on by default) and "from outside, only Google" (go-euc-sso.py, /api/sso/...; off until switched on).
-    const ssoEl = (id) => document.getElementById(id);
-    async function loadGoogleLogin() {
-      try {
-        const g = await (await fetch('/api/google-login', { cache: 'no-store' })).json();
-        ssoEl('googleLoginGoeuc').checked = g.goeuc !== false;
-        ssoEl('googleLoginRelay').textContent = (g.relay || '').replace(/^https:\/\//, '');
-        setBadge(ssoEl('googleLoginBadge'), g.goeuc !== false ? 'on' : 'off', g.goeuc !== false ? 'ok' : '');
-      } catch (err) {
-        setBadge(ssoEl('googleLoginBadge'), 'unavailable', 'err');
-      }
-    }
-    ssoEl('googleLoginSave').addEventListener('click', async () => {
-      const goeuc = ssoEl('googleLoginGoeuc').checked;
-      if (!goeuc && !confirm('Switch Continue with Google off? GO-EUC members can then no longer sign in' + (ssoState === 'on' ? ', and nobody gets in from outside until you switch From outside, only Google off too.' : '.'))) return;
-      await runAction(goeuc ? 'Switching Continue with Google on...' : 'Switching Continue with Google off...', '/api/google-login', {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goeuc })
-      }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Could not save.'));
-      loadGoogleLogin(); loadSso();
-    });
-    let ssoState = '';
-    async function loadSso() {
-      let s = null;
-      try { s = await (await fetch('/api/sso/status', { cache: 'no-store' })).json(); } catch (err) { s = null; }
-      const info = ssoEl('ssoInfo');
-      if (!s || s.ok === false) {
-        setBadge(ssoEl('ssoBadge'), 'unavailable', 'err');
-        info.textContent = (s && s.message) || 'Not available on this appliance.';
-        ssoEl('ssoOnBtn').disabled = true;
-        return null;
-      }
-      const on = s.state === 'on';
-      ssoState = s.state;
-      setBadge(ssoEl('ssoBadge'), on ? (s.google ? 'on' : 'on · nobody from outside') : 'off', on ? (s.google ? 'ok' : 'err') : '');
-      const nets = (s.local_networks || []).join(', ') || 'none';
-      if (on && !s.google) info.textContent = `Continue with Google is off, so nobody gets in from outside. The internal networks keep the password: ${nets}.`;
-      else if (on) info.textContent = `The internal networks keep the password: ${nets}.`;
-      else if (!s.google) info.textContent = 'Switch Continue with Google on first.';
-      else if (!s.last_google) info.textContent = 'Before you switch it on: sign in once with Continue with Google on this appliance (Sign out, then use the button on the sign-in page), so you know it works.';
-      else info.textContent = `Ready: ${s.last_google.email} signed in with Google on ${new Date(s.last_google.at).toLocaleString()}.`;
-      ssoEl('ssoOnBtn').hidden = on;
-      ssoEl('ssoOnBtn').disabled = !s.ready;
-      ssoEl('ssoOffBtn').hidden = !on;
-      return s;
-    }
-    ssoEl('ssoOnBtn').addEventListener('click', async () => {
-      if (!confirm('From outside, only Google? Everything opened from outside then needs Continue with Google by a GO-EUC member; the password only works on the internal networks.')) return;
-      await runAction('Switching on: from outside, only Google...', '/api/sso/enable', {}, (res, p) => p.message || (res.ok ? 'On.' : 'Could not switch it on.'));
-      loadSso();
-    });
-    ssoEl('ssoOffBtn').addEventListener('click', async () => {
-      if (!confirm('Switch off? From outside, the sign-in page then accepts the appliance password too.')) return;
-      await runAction('Switching off: from outside, only Google...', '/api/sso/disable', {}, (res, p) => p.message || 'Done.');
-      loadSso();
-    });
-    loadGoogleLogin();
-    loadSso();
-
     async function saveHostname(value) {
       await runAction(value ? `Setting the public host name to ${value}...` : 'Clearing the public host name...',
         '/api/public-hostname', {
@@ -2995,7 +2938,11 @@ EOF
       document.querySelectorAll('a[data-doc]').forEach((a) => {
         a.href = `https://github.com/${s.repo}/blob/${encodeURIComponent(s.ref || 'main')}/${a.dataset.doc}`;
       });
-      setBadge(document.getElementById('anthropicBadge'), s.anthropic.configured ? `saved ${s.anthropic.hint}` : 'not set', s.anthropic.configured ? 'ok' : '');
+      const cl = s.claude || {};
+      setBadge(document.getElementById('claudeBadge'),
+        cl.configured ? `seat of ${cl.member || '?'} ${cl.hint}` + (cl.installed ? '' : ' (Claude Code not installed yet)') : 'not set',
+        cl.configured ? (cl.installed ? 'ok' : 'err') : '');
+      loadMcpTokens();
       setBadge(document.getElementById('githubBadge'), s.github.configured ? `signed in as ${s.github.login || '?'}` : 'not set', s.github.configured ? 'ok' : '');
       const env = s.environment;
       setBadge(document.getElementById('envBadge'), env.slug ? `environment ${env.slug}` : 'no environment', env.slug ? 'ok' : '');
@@ -4038,7 +3985,7 @@ EOF
           const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'small'; btn.textContent = 'Remove';
           btn.style.marginLeft = '10px';
           btn.addEventListener('click', () => {
-            if (!confirm(`Stop trusting ${value}? Machines there then need the login for /config.txt, and Google when From outside, only Google is on.`)) return;
+            if (!confirm(`Stop trusting ${value}? Machines there then need the login for /config.txt, and people there Continue with Google.`)) return;
             saveSubnets(subnets.extra.filter((x) => x !== value), `Removing ${value} from the internal networks...`);
           });
           b.append(btn);
@@ -4054,7 +4001,7 @@ EOF
       const input = document.getElementById('subnetsExtra');
       const add = input.value.trim().split(/[\s,;]+/).filter(Boolean);
       if (!add.length) return;
-      if (!confirm(`Trust ${add.join(', ')} as internal? Anyone on these networks can read every appliance password in /config.txt without a login, and keeps the password when From outside, only Google is on.`)) return;
+      if (!confirm(`Trust ${add.join(', ')} as internal? Anyone on these networks can read every appliance password in /config.txt without a login, and the appliance password works there.`)) return;
       input.value = '';
       saveSubnets([...subnets.extra, ...add.filter((x) => !subnets.extra.includes(x))], 'Adding to the internal networks...');
     });
@@ -4174,14 +4121,12 @@ EOF
         tunEl('tunnelAllowPart').hidden = access.mode !== 'list';
       }
       if (s.last && s.last.ok === false) info.textContent = s.last.message || 'Setting up the tunnel didn\'t work.';
-      else if (!s.google) info.textContent = 'Switch Continue with Google on first (step 6): the tunnel is set up, and opened, with a GO-EUC member\'s Google sign-in.';
       else if (s.on && !s.running) info.textContent = 'cloudflared isn\'t running: Set up again, or Remove.';
       else if (s.on && !connected) info.textContent = 'Connecting to Cloudflare: this takes up to a minute.';
       else if (s.on) info.textContent = 'Open the address and sign in with Continue with Google.';
       else info.textContent = '';
       tunEl('tunnelStartBtn').hidden = s.on && s.running;
       tunEl('tunnelStartBtn').textContent = s.on ? 'Set up again' : 'Set up with Google';
-      tunEl('tunnelStartBtn').disabled = !s.google;
       tunEl('tunnelRemoveBtn').hidden = !s.on;
       if (s.on && !connected) tunTimer = setTimeout(loadTunnel, 5000);
     }
@@ -4623,20 +4568,55 @@ EOF
       const timer = setInterval(() => { if (!w || w.closed) { clearInterval(timer); loadPrs(); } }, 2000);
     });
 
-    document.getElementById('anthropicForm').addEventListener('submit', async (e) => {
+    document.getElementById('claudeForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const input = e.target.elements.key;
-      await runAction('Saving the Anthropic API key...', '/api/anthropic-key', {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: input.value.trim() })
+      const input = e.target.elements.token;
+      await runAction('Checking the Claude token with Claude Code (up to a minute)...', '/api/claude-token', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: input.value.trim() })
       }, (res, p) => p.message || (res.ok ? 'Saved.' : 'Error.'));
       input.value = ''; loadTesting();
     });
-    document.getElementById('anthropicClearBtn').addEventListener('click', async () => {
-      if (!confirm('Remove the Anthropic API key from the appliance?')) return;
-      await runAction('Removing the Anthropic API key...', '/api/anthropic-key', {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: '' })
+    document.getElementById('claudeClearBtn').addEventListener('click', async () => {
+      if (!confirm('Remove the Claude token from the appliance? Ask Claude is then unavailable until a token is saved again.')) return;
+      await runAction('Removing the Claude token...', '/api/claude-token', {
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: '' })
       }, (res, p) => p.message || 'Done.');
       loadTesting();
+    });
+    // Setup > Claude > Connect your own Claude Code (go-euc-mcp.py): access tokens for the appliance's MCP server.
+    async function loadMcpTokens() {
+      const list = document.getElementById('mcpTokens');
+      try {
+        const r = await fetch('/api/mcp-tokens', { cache: 'no-store' });
+        const p = await r.json();
+        list.replaceChildren(...(p.tokens || []).map((tk) => {
+          const li = document.createElement('li');
+          li.textContent = `${tk.name} (...${tk.hint}), made ${tk.created.slice(0, 10)}${tk.by ? ' by ' + tk.by : ''}, ${tk.used ? 'last used ' + tk.used.slice(0, 16).replace('T', ' ') : 'not used yet'} `;
+          const b = document.createElement('button');
+          b.type = 'button'; b.textContent = 'Revoke';
+          b.addEventListener('click', async () => {
+            if (!confirm(`Revoke the token “${tk.name}”? Claude Code using it loses access to the appliance.`)) return;
+            await runAction('Revoking the token...', '/api/mcp-tokens/revoke', {
+              headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tk.id })
+            }, (res, q) => q.message || 'Done.');
+            loadMcpTokens();
+          });
+          li.append(b);
+          return li;
+        }));
+      } catch (err) { list.replaceChildren(); }
+    }
+    document.getElementById('mcpForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = e.target.elements.name.value.trim() || 'Claude Code';
+      const r = await fetch('/api/mcp-tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+      const p = await r.json().catch(() => ({}));
+      if (!r.ok || !p.token) { alert(p.message || 'Could not make a token.'); return; }
+      document.getElementById('mcpCommand').textContent =
+        `claude mcp add --transport http go-euc-appliance ${location.origin}/mcp --header "Authorization: Bearer ${p.token}"`;
+      document.getElementById('mcpNew').hidden = false;
+      e.target.elements.name.value = '';
+      loadMcpTokens();
     });
     document.getElementById('githubForm').addEventListener('submit', async (e) => {
       e.preventDefault();

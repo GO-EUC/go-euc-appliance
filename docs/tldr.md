@@ -7,7 +7,7 @@ One virtual machine with InfluxDB, Grafana, Telegraf downloads, a landing page t
 1. **Deploy** the OVA (VMware) or VHD (Hyper-V, Nutanix, Proxmox) from [Releases](https://github.com/GO-EUC/go-euc-appliance/releases). → [Getting started](getting-started.md#4-import-the-appliance)
 2. **Power it on:** it gets an address from DHCP and sets itself up in about 10 minutes. The VM console shows the address and the generated `goeucadmin` password. → [First boot](getting-started.md#5-first-boot)
 3. **Open `https://<appliance>/`** and log in as `goeucadmin`. → [First login](getting-started.md#6-first-login)
-4. **Work through *Setup* 1-6:** public host name, web ports, certificate, Anthropic key, GitHub access (your environment and the self-hosted runner), Google sign-in.
+4. **Work through *Setup* 1-6:** public host name, web ports, certificate, Claude (your GO-EUC Team seat), GitHub access (your environment and the self-hosted runner), Google sign-in.
 5. **Connect where research runs:** *Cloud Providers* (Azure, AWS, Google Cloud) and/or *On-Prem Providers* (installation ISOs, Nutanix CE, VMware vSphere, Proxmox VE). → [Testing with benchmarkle](testing-with-benchmarkle.md)
 6. **Run or design a research** under *Testing* (the Research Builder helps). → [Research Builder](testing-with-benchmarkle.md#research-builder)
 
@@ -15,7 +15,7 @@ Reaching it from the internet (for cloud research VMs, Let's Encrypt, Grafana fr
 
 ## Keep it safe
 
-- **Switch on *From outside, only Google*** (*Setup → 6 Google sign-in*) as soon as the appliance is reachable from outside: everything people open from outside then needs *Continue with Google* by a GO-EUC member (go-euc.com) and its 2-step verification; the password works only on the internal networks (*Setup → Internal networks*). GO-EUC members can sign in with Google out of the box; switch that off there if only your own people should.
+- **Add your own networks under *Setup → Internal networks*:** from outside them (a reverse proxy, the GO-EUC tunnel, another subnet), only *Continue with Google* by a GO-EUC member (go-euc.com, with 2-step verification) gets in; the password works only on the internal networks. Always on.
 - **Forward only 80 and 443.** Never SSH, InfluxDB's UI or Portainer.
 - **Your local network is trusted:** `/config.txt` there holds every appliance password, with no login. It is never served through a reverse proxy.
 - **Store little:** sign the appliance out of each cloud after its setup, give the Builder read-only hypervisor accounts, and give the GitHub token an expiry date.

@@ -23,7 +23,8 @@ Docker Hub tag that matches a pattern (grafana/grafana 13.x). The update:
      their data from the restore point. That version is then skipped until the line moves on;
   5. runs the security scan, when the daily scan is on.
 The tunnel (cloudflared) and the collectors (Telegraf) read their image from current.env; when they aren't set up, the
-update only notes the image they will start on.
+update only notes the image they will start on. The Claude agent's image (python) runs only during a design
+(go-euc-claude-agent.py): the update downloads it, and the next design starts on it.
 """
 import fcntl
 import json
@@ -326,6 +327,8 @@ def recreate(img, ref):
         r = subprocess.run([TUNNEL_CMD, "apply"], capture_output=True, text=True, timeout=900)
     elif kind == "collectors":
         r = subprocess.run([COLLECTOR_CMD, "all", "apply-enabled"], capture_output=True, text=True, timeout=1800)
+    elif kind == "agent":  # throwaway containers: the next design starts on the new image
+        return None
     else:
         raise Fail(f"Unknown kind {kind}.")
     if r.returncode == 0 and img["key"] in PROXIED:  # nginx looks addresses up when it starts: a new container, a new one
@@ -373,7 +376,7 @@ def check_once(img, name, baseline):
 def healthy(img):
     names = containers_of(img)
     if not names:
-        return (img["kind"] in ("tunnel", "collectors")), "the container wasn't created"
+        return (img["kind"] in ("tunnel", "collectors", "agent")), "the container wasn't created"
     baselines = {}
     for n in names:
         r = docker("inspect", "-f", "{{.RestartCount}}", n)

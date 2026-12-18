@@ -7,7 +7,8 @@
     "default: what first boot uses when Docker Hub can't be asked. version_env: the image's variable with its exact",
     "version. Read by go-euc-containers.py, step1_install_base.sh and the CI security scan",
     "(.github/scripts/pinned-images.py). Trivy itself stays pinned in go-euc-security-scan.py. The order is the update's:",
-    "nginx after the containers it proxies to (it looks their addresses up when it starts)."
+    "nginx after the containers it proxies to (it looks their addresses up when it starts). agent: the throwaway",
+    "containers Claude Code designs a research in (go-euc-claude-agent.py); none runs between designs."
   ],
   "images": [
     {"key": "influxdb", "name": "InfluxDB", "repo": "influxdb", "tag": "2-alpine", "line": "newest 2.x, Alpine",
@@ -25,6 +26,8 @@
      "line": "latest", "kind": "tunnel", "container": "goeuc-cloudflared"},
     {"key": "telegraf", "name": "Telegraf (collectors)", "repo": "telegraf", "match": "^1\\.(\\d+)-alpine$",
      "filter": "-alpine", "default": "1.41-alpine", "line": "newest 1.x, Alpine", "kind": "collectors",
-     "version_env": "TELEGRAF_VERSION"}
+     "version_env": "TELEGRAF_VERSION"},
+    {"key": "agent", "name": "Claude agent", "repo": "python", "tag": "3-slim", "line": "newest 3.x, slim",
+     "kind": "agent", "container": "goeuc-claude-agent", "version_env": "PYTHON_VERSION"}
   ]
 }
