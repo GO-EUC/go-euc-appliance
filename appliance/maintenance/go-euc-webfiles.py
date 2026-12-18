@@ -1882,6 +1882,7 @@ class ReuseTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     # Threaded so a long-running full update does not block other requests.
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
 
 
 class UnixHandler(GoEucHandler):
@@ -1892,6 +1893,10 @@ class UnixHandler(GoEucHandler):
 
 class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    # nginx checks the session for every file a page loads, all at once (InfluxDB's interface loads
+    # ~15 scripts after sign-in). socketserver's default backlog of 5 refused the rest, so nginx
+    # answered 500 and InfluxDB showed "An InfluxDB error has occurred".
+    request_queue_size = 128
 
     def get_request(self):
         request, _ = super().get_request()
