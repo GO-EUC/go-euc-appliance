@@ -1007,6 +1007,13 @@ EOF
 # root of a host:port). The web UI also runs under /influx/ on the web server, below.
 include /etc/nginx/auth/sso-http.conf;
 
+# GO-EUC Web: the image since December 2026 (nginx, unprivileged) listens on 8080; the older one on 80. Both are
+# listed so the site keeps working whichever image runs (go-euc-local-access.sh adds this to older configs).
+upstream goeucweb_site {
+  server goeucweb:8080;
+  server goeucweb:80 backup;
+}
+
 server {
   listen 8086 ssl;
   listen [::]:8086 ssl;
@@ -1153,7 +1160,9 @@ server {
   location /goeucweb/ {
     auth_request /goeuc-gate;
     error_page 401 = @goeuc_signin;
-    proxy_pass http://goeucweb:80/;
+    proxy_pass http://goeucweb_site/;
+    # Its redirects are root-relative (/news/): keep them under /goeucweb/.
+    proxy_redirect / /goeucweb/;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

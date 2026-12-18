@@ -25,7 +25,7 @@ flowchart LR
             influx[("InfluxDB 2<br/>influxdb:8086")]
             grafana["Grafana<br/>grafana:3000"]
             portainer["Portainer<br/>portainer:9443"]
-            goeucweb["GO-EUC Web<br/>goeucweb:80"]
+            goeucweb["GO-EUC Web<br/>goeucweb:8080"]
             coll["Collectors (optional)<br/>telegraf-vsphere / -nutanix / -proxmox"]
         end
     end
@@ -98,7 +98,7 @@ flowchart LR
     p443 -- "/influx/  (prefix stripped)" --> i1["influxdb:8086/"]
     p443 -- "/api/v2/  (token)" --> i3["influxdb:8086/api/v2/"]
     p443 -- "/portainer/  (prefix stripped)" --> pt["portainer:9443/"]
-    p443 -- "/goeucweb/" --> gw["goeucweb:80/"]
+    p443 -- "/goeucweb/" --> gw["goeucweb:8080/"]
 
     p8086 -- "/ (everything)" --> i2["influxdb:8086"]
 ```

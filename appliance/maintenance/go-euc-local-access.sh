@@ -145,6 +145,41 @@ PY
   rm -f "${backup}"
 fi
 
+# An older appliance's nginx config: GO-EUC Web's newer image listens on 8080 (the older one on 80). Proxy to an
+# upstream that tries 8080 and falls back to 80, so the site works whichever image runs, before and after the
+# container update. Rewritten in place like the rules above and undone if nginx rejects it.
+if [[ -f "${NGINX_CONF}" ]] && grep -q -E 'proxy_pass http://goeucweb(:80|_site)/;' "${NGINX_CONF}" \
+   && ! grep -q 'proxy_redirect / /goeucweb/;' "${NGINX_CONF}"; then
+  backup="$(mktemp)"
+  cp -p "${NGINX_CONF}" "${backup}"
+  python3 - "${NGINX_CONF}" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+upstream = ("# GO-EUC Web: the image since December 2026 (nginx, unprivileged) listens on 8080; the older one on 80. Both are\n"
+            "# listed so the site keeps working whichever image runs (go-euc-local-access.sh adds this to older configs).\n"
+            "upstream goeucweb_site {\n  server goeucweb:8080;\n  server goeucweb:80 backup;\n}\n\n")
+if "upstream goeucweb_site {" not in text:
+    m = re.search(r"^server \{", text, re.M)
+    if not m:
+        sys.exit(0)
+    text = text[:m.start()] + upstream + text[m.start():]
+text = text.replace("proxy_pass http://goeucweb:80/;", "proxy_pass http://goeucweb_site/;")
+if "proxy_redirect / /goeucweb/;" not in text:  # its redirects are root-relative (/news/): keep them under /goeucweb/
+    text = text.replace("    proxy_pass http://goeucweb_site/;\n", "    proxy_pass http://goeucweb_site/;\n"
+                        "    # Its redirects are root-relative (/news/): keep them under /goeucweb/.\n    proxy_redirect / /goeucweb/;\n", 1)
+with open(path, "r+", encoding="utf-8") as fh:  # same inode
+    fh.seek(0); fh.write(text); fh.truncate()
+PY
+  if [[ "${running}" == true ]] && ! docker exec goeuc-nginx nginx -t >/dev/null 2>&1; then
+    cat "${backup}" > "${NGINX_CONF}"
+    echo "[local-access] WARN: nginx rejected the GO-EUC Web port change; its config is unchanged." >&2
+  elif grep -q 'proxy_redirect / /goeucweb/;' "${NGINX_CONF}"; then
+    echo "[local-access] GO-EUC Web is proxied to port 8080 (80 as fallback)"
+  fi
+  rm -f "${backup}"
+fi
+
 if [[ "${running}" == true ]]; then
   docker exec goeuc-nginx nginx -s reload >/dev/null 2>&1 || true
 fi

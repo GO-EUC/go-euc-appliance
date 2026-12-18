@@ -1,4 +1,3 @@
 # Images the Trivy image scan (.github/workflows/security-scan.yml) reports as a warning instead of failing, until the
 # date: for a known problem with a fix planned. After the date the check fails again. One per line:
 #   <image as scanned>  <until YYYY-MM-DD>  <why, and what is planned>
-goeuc/webserver:latest  2027-01-31  Built in 2020 on Debian 10 (end of life); a new GO-EUC Web image is planned, published as latest. It is only reached through the appliance's nginx (/goeucweb/).
