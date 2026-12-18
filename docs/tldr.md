@@ -26,6 +26,9 @@ Reaching it from the internet (for cloud research VMs, Let's Encrypt, Grafana fr
 ## Keep it current
 
 - **Scheduled updates** (*Maintenance*): OS, containers, dashboards and Telegraf in a window you pick (daily, weekly or monthly), restarting only when an OS update needs it.
+- **Security scan** (*Maintenance*): a daily Trivy scan of the running containers' images, with the findings that have a fix first; it reports, it doesn't change anything.
+- **Containers** (*Maintenance*): each container follows the newest image of its line (InfluxDB 2.x, Grafana 13.x, Alpine where it exists), so security fixes come with the regular update. A restore point is made first, and a container that doesn't come back healthy is rolled back.
+- **Backups** (*Maintenance*): restore points (data and container versions, made before every update and release, or by hand), exports for a new appliance, and the files a release replaced. Download, restore, upload or delete them there.
 - **Appliance releases:** a banner appears when GitHub has a newer release, or when benchmarkle supports something this appliance doesn't. *Update appliance* installs it in place, backed up and rolled back if a step fails.
 - **Or move to a fresh appliance** and migrate your data.
 

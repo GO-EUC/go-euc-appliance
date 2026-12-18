@@ -74,8 +74,8 @@ apt-get autoremove -y
 echo "[full-update] Ensuring stack includes nginx reverse proxy services..."
 ensure_reverse_proxy_stack
 
-echo "[full-update] Updating container images/services..."
-"${CONTAINER_UPGRADE_SCRIPT}"
+echo "[full-update] Updating the containers (a restore point first; a container that doesn't come back is rolled back)..."
+"${CONTAINER_UPGRADE_SCRIPT}" || echo "[full-update] WARN: the container update needs attention: see Maintenance > Containers."
 
 dashboard_url="${DASHBOARDS_URL_DEFAULT}"
 if [[ -f "${DASHBOARD_URL_CONFIG_FILE}" ]]; then

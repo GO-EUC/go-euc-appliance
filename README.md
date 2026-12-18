@@ -187,28 +187,31 @@ Dockerized nginx serves `/opt/influx-grafana/public/` behind the `goeucadmin` lo
 
 - Ubuntu package update/upgrade on the VM
 - migration of legacy compose files to include nginx reverse proxy + GO-EUC web services when missing
-- container image refresh/redeploy of the pinned image versions (`influxdb`, `grafana`, `portainer`, `goeuc/webserver`) and every enabled infrastructure collector
+- the container update: each container to the newest image of its line, a restore point first, and a rollback for a container that doesn't come back healthy (see below)
 - dashboard bundle refresh from the dashboard URL baked in at build time (`/etc/go-euc/dashboard-url`, overridable with `DASHBOARDS_ZIP_URL` in `config.env`)
 - Telegraf package/executable refresh and config re-publish in `/telegraf/`
 - re-run of the local-subnet allow-list for `config.txt`
 
-Container images are pinned:
+Container images follow a line (`appliance/images.json`): the newest release within a version the appliance is made for, so security fixes arrive without an appliance release. *Maintenance → Containers* shows them and updates them; a restore point is made first, and a container that doesn't come back healthy is rolled back (image and data).
 
-| Image | Pinned in |
-|-------|-----------|
-| `influxdb:2.7`, `grafana/grafana:13.3`, `goeuc/webserver:2004.01`, `nginx:1.27-alpine`, `portainer/portainer-ce:2.45.4` | `scripts/step1_install_base.sh` |
-| `portainer/portainer-ce:2.45.4` | `appliance/maintenance/go-euc-upgrade.sh` (`PORTAINER_IMAGE`) |
-| `telegraf:1.40` (collectors) | `appliance/maintenance/go-euc-collector.sh` (`TELEGRAF_IMAGE`) |
+| Container | Follows |
+|-----------|---------|
+| InfluxDB | `influxdb:2-alpine` (newest 2.x: the appliance relies on InfluxDB 2) |
+| Grafana | newest `grafana/grafana:13.x` |
+| nginx | `nginx:alpine` |
+| Portainer | `portainer/portainer-ce:lts` |
+| GO-EUC Web, Cloudflare tunnel | `latest` |
+| Telegraf (collectors) | newest `telegraf:1.x-alpine` |
 
-Bump them deliberately: Grafana and Portainer data can't be downgraded safely.
+A new major version (InfluxDB 3, Grafana 14, Telegraf 2) comes with an appliance release, which moves the line. **Backups** (*Maintenance → Backups*): restore points (data and container versions, made before every update and release), exports for a new appliance, and the files a release replaced; each can be downloaded, restored or deleted there, and a backup can be uploaded. See [docs/updates.md](docs/updates.md#backups).
 
-**Scheduled updates** (*Maintenance → Scheduled updates*) run the full appliance update in a daily, weekly or monthly window and restart when an OS update needs it; they replace the older optional daily container refresh (`AUTO_UPGRADE_ENABLED=true` / `go-euc-upgrade.timer`). **New appliance releases** install in place with *Update appliance* (a banner says when one is available, or when benchmarkle supports something the appliance doesn't). See [docs/updates.md](docs/updates.md).
+**Scheduled updates** (*Maintenance → Scheduled updates*) run the full appliance update in a daily, weekly or monthly window and restart when an OS update needs it; they replace the older optional daily container refresh (`AUTO_UPGRADE_ENABLED=true` / `go-euc-upgrade.timer`). **New appliance releases** install in place with *Update appliance* (a banner says when one is available, or when benchmarkle supports something the appliance doesn't). **Security scan** (*Maintenance → Security scan*) checks the running containers' images for known vulnerabilities with Trivy, daily and on demand, and shows the findings there and in Activity. See [docs/updates.md](docs/updates.md).
 
 **Status:** `sudo go-euc-status` shows setup state, network and internet access, services, containers, collectors, the health of every web address, recent errors, and where each log is. The console banner points to it.
 
 **Moving to a new appliance:** instead of *Update appliance*, you can deploy a fresh appliance and move your data. On the new appliance, `sudo go-euc-migrate <old-ip>` reads the old appliance's InfluxDB token from its `config.txt` (or asks for it). It copies every bucket over the InfluxDB API into the new appliance's own buckets and org, keeping the new tokens, plus dashboards made by hand in the old Grafana. The old appliance is only read. `sudo go-euc-change-ip <ip/prefix>` moves the new appliance onto the old address afterwards. Full guide: [docs/switching-appliances.md](docs/switching-appliances.md).
 
-**File-based backup:** `sudo go-euc-backup.sh` exports every InfluxDB bucket (as line protocol), the collector settings, the carry-over settings and Grafana's database into one root-only archive. It's standalone, so it also runs when copied onto older appliances. `sudo go-euc-restore.sh <archive> [--with-grafana]` writes the data into the new appliance's own buckets and org, keeping its tokens. It then starts the restored collectors and, with `--with-grafana`, restores Grafana's database and resets its admin password to the new appliance's. It needs a way to move the archive (SSH/`scp` or the console), so it suits regular backups; for switching appliances, `go-euc-migrate` is simpler.
+**File-based backup:** *Export for a new appliance* in *Maintenance → Backups*, or `sudo go-euc-backup.sh`, exports every InfluxDB bucket (as line protocol), the collector settings, the carry-over settings and Grafana's database into one root-only archive. It's standalone, so it also runs when copied onto older appliances. `sudo go-euc-restore.sh <archive> [--with-grafana]` writes the data into the new appliance's own buckets and org, keeping its tokens. It then starts the restored collectors and, with `--with-grafana`, restores Grafana's database and resets its admin password to the new appliance's. Download the export in *Backups* and upload it on the new appliance (or use SSH/`scp`), then *Import* it; for switching appliances over the network, `go-euc-migrate` is simpler.
 
 **First-boot internet check:** before installing anything, first boot checks that the Ubuntu mirrors and Docker are reachable. If not, it stops with `FAILED: No internet access …` on the console, naming the unreachable sites. Fix the network and reboot to resume. Required and optional sites: [Requirements](docs/getting-started.md#2-requirements).
 
@@ -216,7 +219,7 @@ The landing page's *Setup → 3 Certificates* step has the **Let's Encrypt Setup
 
 ## Infrastructure collectors (vSphere, Nutanix, Proxmox VE)
 
-The appliance can collect hypervisor metrics itself, so no Windows machine is needed for infrastructure monitoring. Each collector is a Telegraf container (`telegraf:1.40`, pinned in `go-euc-collector.sh`) on the appliance's Docker network. Each writes to the `Performance` bucket using the Telegraf write-only token.
+The appliance can collect hypervisor metrics itself, so no Windows machine is needed for infrastructure monitoring. Each collector is a Telegraf container (newest `telegraf:1.x-alpine`, see the container lines above) on the appliance's Docker network. Each writes to the `Performance` bucket using the Telegraf write-only token.
 
 They live in the hypervisor cards under **On-Prem Providers** on `https://<appliance-ip>/`: each card (Nutanix CE, VMware vSphere, Proxmox VE) has a **Monitoring** part with the collector's status and its settings. Setting up Nutanix CE or VMware vSphere for research starts the collector with the setup account (for Nutanix on the cluster's Prism Element address, read from Prism Central), and setting up Proxmox VE starts it with a read-only token the setup makes, unless it is already on. To monitor without benchmarkle, or with another account, open *Monitoring settings* and click **Save and Start**.
 

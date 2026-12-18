@@ -1,0 +1,11 @@
+[Unit]
+Description=GO-EUC daily security scan (Maintenance > Security scan)
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=3h
+Persistent=true
+Unit=go-euc-security-scan.service
+
+[Install]
+WantedBy=timers.target

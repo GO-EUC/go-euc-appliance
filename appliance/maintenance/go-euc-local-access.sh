@@ -112,6 +112,31 @@ PY
   rm -f "${backup}"
 fi
 
+# An older appliance's nginx config: backup uploads in 16 MB chunks (Maintenance > Backups), a copy of the ISO upload
+# location for its own path, rewritten in place like the rules above and undone if nginx rejects it.
+if [[ -f "${NGINX_CONF}" ]] && grep -q 'location = /api/iso/upload {' "${NGINX_CONF}" && ! grep -q 'location = /api/backups/upload {' "${NGINX_CONF}"; then
+  backup="$(mktemp)"
+  cp -p "${NGINX_CONF}" "${backup}"
+  python3 - "${NGINX_CONF}" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+m = re.search(r"^  location = /api/iso/upload \{\n(?:.*\n)*?  \}\n", text, re.M)
+if m:
+    block = m.group(0).replace("/api/iso/upload", "/api/backups/upload")
+    text = text[:m.end()] + "\n  # Backup uploads (Maintenance > Backups): 16 MB chunks too.\n" + block + text[m.end():]
+    with open(path, "r+", encoding="utf-8") as fh:  # same inode
+        fh.seek(0); fh.write(text); fh.truncate()
+PY
+  if [[ "${running}" == true ]] && ! docker exec goeuc-nginx nginx -t >/dev/null 2>&1; then
+    cat "${backup}" > "${NGINX_CONF}"
+    echo "[local-access] WARN: nginx rejected the backup upload location; its config is unchanged." >&2
+  elif grep -q 'location = /api/backups/upload {' "${NGINX_CONF}"; then
+    echo "[local-access] Backup uploads may now come in 16 MB chunks"
+  fi
+  rm -f "${backup}"
+fi
+
 if [[ "${running}" == true ]]; then
   docker exec goeuc-nginx nginx -s reload >/dev/null 2>&1 || true
 fi
