@@ -13,6 +13,8 @@ You need:
 
 Pick one of the three setups below. The first is the default.
 
+**GO-EUC members don't need any of this:** the [GO-EUC tunnel](#go-euc-tunnel-no-public-ip-needed) gives the appliance `https://<your first name>.go-euc.com` with a Google sign-in, without a public IP, DNS name, port forwarding or certificate.
+
 ## What's exposed, and what protects it
 
 Forwarding 80 and 443 exposes the appliance's web server (nginx). Everything behind it has a login:
@@ -90,7 +92,7 @@ With a proxy in front, **the proxy holds the public certificate**: it answers Le
 
 Inside the lab you can keep using `https://<appliance-ip>/`. Telegraf verification stays off with a host name alone (the appliance can't tell whether a trusted certificate is in front of it); set `insecure_skip_verify = false` yourself in configs for machines that go through the proxy.
 
-Through the proxy, the InfluxDB web UI isn't available, because it lives on port 8086. The landing page's InfluxDB tile only works from inside the lab. The InfluxDB API works through the proxy at `/influx` and `/api/v2`.
+Through the proxy, the InfluxDB web UI works at `/influx/` (the landing page's InfluxDB tile), with InfluxDB's own login. The InfluxDB API works through the proxy at `/influx` and `/api/v2`.
 
 If your proxy is plain nginx, this is the same setup (on the proxy, not the appliance):
 
@@ -154,6 +156,18 @@ Everything that contains the appliance's address follows the switch automaticall
 - **Keep the self-signed certificate.** Browsers show a warning, and Telegraf skips verification (as in the lab). This is the simplest.
 - **Pass the check through.** If whatever answers port 80 is a web server you control, have it send `http://goeuc.example.com/.well-known/acme-challenge/` to `http://<appliance-ip>:8080`. The appliance's *Let's Encrypt setup* then works, renewals included. If it's a reverse proxy anyway, setup 2 is simpler.
 
+## GO-EUC tunnel: no public IP needed
+
+For GO-EUC members (go-euc.com Google accounts). *Setup → Access → GO-EUC tunnel* → **Set up with Google**: you sign in with your GO-EUC Google account, GO-EUC's sign-in relay (`auth.go-euc.com`) creates a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) in GO-EUC's Cloudflare account, and the appliance starts `cloudflared` (container `goeuc-cloudflared`) with it. Within a minute the appliance answers at `https://<your first name>.go-euc.com`, with Cloudflare's certificate.
+
+- **The address** is your Google account's first name, without accents (`José` → `jose`). When another member already has it: first name and your last name's initial (`ryan-v`), then the full last name, then a number. GO-EUC's own names (`www`, `auth` and the like) are never handed out.
+- **One tunnel per member.** After the Google sign-in, GO-EUC's relay shows what will happen (your name, the appliance's address, whether it moves your tunnel) and asks you to confirm; it warns when the address isn't on a lab network. If you didn't just click *Set up with Google* on your own appliance, cancel. A tunnel that is **connected** only moves from the appliance running it: to move it, *Remove* it on the old appliance first (an old appliance that is gone or switched off doesn't block the move). *Remove* on the card deletes the tunnel and its address.
+- **Who gets in:** through the tunnel only **Continue with Google** by the people the card allows: **only you** (who set the tunnel up) by default, you and the GO-EUC members you list, or every GO-EUC member. It's the appliance's own sign-in page, whatever *From outside, only Google* says: the landing page, `/api/`, the Research Builder, Grafana, Portainer and GO-EUC Web. The password works on the local network only. `/config.txt` is never served through the tunnel. Narrowing the choice ends the sessions of people no longer allowed at once; the local network isn't affected.
+- **Machines keep their own access:** the InfluxDB API with a token (`https://<name>.go-euc.com/influx` or `/api/v2/`, see below), for test machines in the cloud, and the Telegraf downloads (`/telegraf/`: a signed-in browser, or basic auth for Windows machines, at most 30 requests a minute per visitor from outside). InfluxDB's web UI (`/influx/`) needs your sign-in first, then InfluxDB's own login; without a token, the InfluxDB API from outside needs it too. The tunnel's address becomes the appliance's **public host name** (*Setup → 1*), so the Telegraf configs and Grafana's links use `https://<name>.go-euc.com/`: Telegraf on Windows machines then reaches the appliance from anywhere (Windows machines that already run Telegraf need the new config from `/telegraf/`). *Remove* puts the previous public host name back, unless you changed it since.
+- **Only the web server (443) goes through it**, the InfluxDB web UI at `/influx/` included; not port 8086, Portainer's own port (9443) or SSH.
+- **Needs:** *Continue with Google* on (*Setup → 6*), and outbound access from the appliance to Cloudflare on **port 7844** (TCP and UDP; `region1.v2.argotunnel.com`, `region2.v2.argotunnel.com`) and to `auth.go-euc.com` on 443. Nothing inbound.
+- **Traffic passes through Cloudflare:** HTTPS ends at Cloudflare's edge and is encrypted again on the way to the appliance (`cloudflared`, then nginx's tunnel-only port 8443 on the Docker network). The tunnel lives in GO-EUC's Cloudflare account, under GO-EUC's name: use it for lab work, within [Cloudflare's terms](https://www.cloudflare.com/website-terms/).
+
 ## Using the appliance's InfluxDB from outside
 
 Tools outside your network write to the appliance's InfluxDB through the web server:
@@ -163,7 +177,7 @@ Tools outside your network write to the appliance's InfluxDB through the web ser
 | a URL with a path (Telegraf, most clients) | `https://goeuc.example.com/influx` |
 | InfluxDB at the root of a host:port (for example OBUX `/influxdburl` + `/influxdbport`, InfluxDB client libraries) | `https://goeuc.example.com` on port 443: the appliance answers `/api/v2/...` directly |
 
-Give each tool a token that can only write to the buckets it needs. Create one in the InfluxDB UI (`https://<appliance-ip>:8086/` from inside the lab → *Load Data → API Tokens*). Don't hand out the admin token.
+Give each tool a token that can only write to the buckets it needs. Create one in the InfluxDB UI (`https://<appliance-ip>/influx/` → *Load Data → API Tokens*). Don't hand out the admin token.
 
 To check everything at once from a client, run `testing/checks/public_checks.sh <public-name> <appliance-ip>` from the repo (see [testing/README.md](../testing/README.md)).
 

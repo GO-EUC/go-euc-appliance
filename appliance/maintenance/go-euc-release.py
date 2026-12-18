@@ -18,7 +18,8 @@ What an install does:
   2. installs exactly the files the image build copies in (the --copy-in lines of appliance/build-appliance.sh, except
      the dashboard bundle and Telegraf, which the full update refreshes), with the build's links and service enables;
   3. writes the landing page from the release's go-euc-firstboot.sh, and the page assets and Research Builder;
-  4. applies the idempotent configuration steps: go-euc-local-access.sh and go-euc-sso.py apply (nginx, Grafana);
+  4. applies the idempotent configuration steps: go-euc-local-access.sh, go-euc-sso.py apply (nginx, Grafana) and
+     go-euc-tunnel.py apply (a GO-EUC tunnel's cloudflared);
   5. restarts the appliance's own services, and rebuilds the runner image when its Dockerfile changed;
   6. stamps /etc/go-euc/release.
 Every file it replaces is kept under /var/backups/go-euc/release-<from>-<time>/ first; when a step fails, all of them
@@ -311,6 +312,8 @@ def do_install(tag):
         run("/usr/local/bin/go-euc-local-access.sh")
         if os.path.exists("/usr/local/bin/go-euc-sso.py"):
             run("/usr/local/bin/go-euc-sso.py", "apply")
+        if os.path.exists("/usr/local/bin/go-euc-tunnel.py"):  # a GO-EUC tunnel: cloudflared on this release's image
+            run("/usr/local/bin/go-euc-tunnel.py", "apply", check=False)
         if sha("/opt/go-euc-installer/runner/Dockerfile") != runner_before and os.path.exists("/usr/local/bin/go-euc-runner.sh"):
             log("==> The runner image changed: rebuilding it (a few minutes)")
             run("/usr/local/bin/go-euc-runner.sh", "build")

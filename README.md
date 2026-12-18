@@ -20,7 +20,7 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 - **How it fits together:** [docs/architecture.md](docs/architecture.md): ports, request routing, data flow, and what to forward on a router.
 - **Windows and VirtIO ISOs for on-prem research:** [docs/iso-downloads.md](docs/iso-downloads.md): where the downloads come from, what the appliance does with them, and how to update a link for a new release.
 - **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
-- **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): DNS, port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
+- **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): the GO-EUC tunnel for GO-EUC members (`https://<first name>.go-euc.com`, no public IP needed), or DNS and port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
 - **Security:** [docs/security.md](docs/security.md): what is exposed, what the appliance holds and what an attacker could do with it, how to keep that small (only Google, with 2-step verification, for everything opened from outside, signing out of the clouds, a read-only Prism Central account), and what to do if the appliance is compromised.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).
 - **Keeping it current:** [docs/updates.md](docs/updates.md): scheduled updates, the update banner and *Update appliance*, which installs a newer release in place.
@@ -131,7 +131,7 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 
 - Appliance landing page: `https://<appliance-ip>/`
 - Portainer: `https://<appliance-ip>/portainer/`
-- InfluxDB UI and API: `https://<appliance-ip>:8086/`, served over TLS by nginx. InfluxDB's web UI can't run under a sub-path.
+- InfluxDB UI and API: `https://<appliance-ip>/influx/` (the web UI with its own InfluxDB login), and `https://<appliance-ip>:8086/` for tools that want InfluxDB at the root of a host:port.
 - InfluxDB API for clients: `https://<appliance-ip>/influx`. nginx strips the `/influx` prefix; this is the URL in the Telegraf downloads and the Proxmox Metric Server "API Path Prefix".
 - Grafana: `https://<appliance-ip>/grafana/`
 - GO-EUC Web: `https://<appliance-ip>/goeucweb/`
@@ -295,6 +295,60 @@ sudo go-euc-collector.sh <type> disable    # stop and remove the container
 ```
 
 Windows alternatives: `telegraf_vsphere.conf`, `telegraf_nutanix.conf` and `telegraf_proxmox.conf` from `/telegraf/` run the same collection on a Windows machine (see `Telegraf/WINDOWS_INSTALL.md`).
+
+## GO-EUC tunnel (Cloudflare)
+
+GO-EUC members can reach their appliance from anywhere at `https://<first name>.go-euc.com`, without a public IP, port forwarding, DNS name or certificate. *Setup → Access → GO-EUC tunnel → Set up with Google* sets it up; *Remove* deletes it. Details: [docs/external-access.md](docs/external-access.md).
+
+**How traffic flows.** The appliance only connects outwards. Cloudflare terminates TLS for the name and forwards requests through the tunnel to nginx's tunnel-only port, where every request counts as external.
+
+```mermaid
+flowchart LR
+    user["Browser or<br/>Telegraf client"] -- "HTTPS<br/>name.go-euc.com" --> edge["Cloudflare edge<br/>(go-euc.com zone)"]
+    subgraph appliance["GO-EUC appliance (lab network)"]
+        cfd["cloudflared<br/>goeuc-cloudflared"] -- "HTTPS :8443<br/>(tunnel only)" --> nginx["nginx<br/>goeuc-nginx"]
+        nginx --> apps["Landing page, Grafana,<br/>InfluxDB /influx/, Portainer,<br/>/telegraf/"]
+    end
+    cfd -- "outbound 7844<br/>TCP/UDP" --> edge
+```
+
+**What *Set up with Google* does.** The sign-in relay (`auth.go-euc.com`, a Cloudflare Worker in `cloudflare/auth-relay`) holds GO-EUC's Cloudflare API token and creates the tunnel. The connector token goes straight from the relay to the appliance, never through the browser, and the relay keeps no state.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor M as GO-EUC member
+    participant A as Appliance
+    participant R as Relay (auth.go-euc.com)
+    participant G as Google
+    participant C as Cloudflare API
+    M->>A: Set up with Google
+    A->>A: new secret, claim = SHA-256(secret)
+    A->>R: redirect with the claim
+    R->>G: sign in (go-euc.com accounts only)
+    G-->>R: name and address
+    R-->>M: confirm: name, appliance address, moves your tunnel?
+    M->>R: Set up (a connected tunnel only moves with its token)
+    R-->>A: signed note (member, claim, confirmed name), via the browser
+    A->>R: note + secret + current token (server to server)
+    R->>R: check signature, SHA-256(secret) = claim, tunnel not live elsewhere
+    R->>C: create tunnel, route to nginx :8443
+    R->>C: DNS name.go-euc.com, remove the member's old tunnel
+    R-->>A: host name + connector token
+    A->>A: start cloudflared, set public host name
+```
+
+**Who gets in.**
+
+| Through the tunnel | Access |
+|---|---|
+| Landing page, `/api/`, Research Builder, Grafana, Portainer, GO-EUC Web | *Continue with Google* by the tunnel's owner (default), the GO-EUC members they list, or every GO-EUC member (a choice on the card); the password works only on the local network |
+| InfluxDB API (`/influx`, `/api/v2/`) | InfluxDB token |
+| InfluxDB web UI (`/influx/`) | *Continue with Google* as above, then InfluxDB's own login |
+| `/telegraf/` | a signed-in browser, or the appliance password (Windows machines); at most 30 requests a minute per visitor |
+| `/config.txt` | never |
+
+The tunnel's address becomes the appliance's [public host name](#public-host-name), so the Telegraf configs and Grafana's links use it. Each member has one tunnel: setting it up on another appliance moves the name there, after a confirmation on GO-EUC's relay page; a tunnel that's connected only moves after *Remove* on the appliance running it. Needs outbound port **7844** (TCP and UDP) to Cloudflare and **443** to `auth.go-euc.com`.
 
 ## TLS certificates
 

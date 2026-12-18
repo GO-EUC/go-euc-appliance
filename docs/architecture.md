@@ -69,7 +69,7 @@ flowchart LR
 | 22 | host | SSH (`goeucadmin`, break-glass; password login once first boot has set the password) | admins |
 | 80 (alternative: 8080) | nginx | Redirects to HTTPS; Let's Encrypt HTTP validation (`/.well-known/acme-challenge/`) | browsers; Let's Encrypt (from the internet) |
 | 443 (alternative: 4443) | nginx | Landing page, Grafana, Portainer, GO-EUC Web, InfluxDB API (`/influx` and `/api/v2`), API backend | browsers; Telegraf clients; Proxmox Metric Server; test tooling |
-| 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | admins; tools that want InfluxDB at the root of a host:port |
+| 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | tools that want InfluxDB at the root of a host:port (the UI is also at `/influx/` on 443) |
 | 9443 | Portainer | Portainer direct (HTTPS) | admins (optional) |
 | 8090 | host (`go-euc-iso-server`) | Windows installation ISOs, plain HTTP, read-only, private addresses only | Prism Central (Nutanix CE image builds) |
 | 3000 | `127.0.0.1` only | Grafana (local health checks) | the appliance itself |
@@ -117,7 +117,7 @@ flowchart LR
 | `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
 | `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 
-The InfluxDB **web UI** only works at the root of a host:port, so it's on `https://<appliance>:8086/`. The `/influx` path carries the API only.
+The InfluxDB **web UI** runs under `/influx/`: InfluxDB has no base-path option, so nginx rewrites the UI's page and script loader (`sub_filter`) to load from `/influx/`; the UI's own API calls go to `/api/v2/` and its health check to `/health`. Through a reverse proxy or the GO-EUC tunnel it works the same way. `https://<appliance>:8086/` still serves InfluxDB at the root of a host:port, for tools that need that.
 
 ## Data flow
 
@@ -212,6 +212,8 @@ Things to know before forwarding:
 | `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
 | `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
 | vCenter (your lab) and its ESXi hosts | 443 | On-Prem Providers → VMware vSphere: the wizard (REST, read-only) and benchmarkle's `Setup.ps1` / `Test-Environment.ps1` in the runner image; Packer uploads ISOs to the datastore through the hosts |
+| `region1.v2.argotunnel.com`, `region2.v2.argotunnel.com` | 7844 (TCP and UDP) | GO-EUC tunnel: `cloudflared` (container `goeuc-cloudflared`) connects to Cloudflare |
+| `auth.go-euc.com` | 443 | GO-EUC tunnel: the appliance asks GO-EUC's relay for its tunnel, and to remove it |
 | `auth.go-euc.com`, `accounts.google.com` | 443 | *Continue with Google*: the browser (not the appliance) goes to GO-EUC's sign-in relay and Google; the appliance checks the relay's note offline |
 | vCenter / Prism Element / Proxmox VE | 443 / 9440 / 8006 | infrastructure collectors |
 | Prism Central | 9440 | On-Prem Providers → Nutanix CE: the wizard's look-ups and `scripts/nutanix/Setup.ps1`; the runner's image builds, deploys and cleanup |

@@ -8,8 +8,16 @@ routes = [{ pattern = "auth.go-euc.com", custom_domain = true }]
 [vars]
 # The Google OAuth client (Web application) whose only redirect URI is https://auth.go-euc.com/callback.
 GOOGLE_CLIENT_ID = "537666517642-vj22tvg5s6t90ev0qfsgpuhbunhoalco.apps.googleusercontent.com"
+# Who may get a GO-EUC tunnel (Google's hd claim), and the zone the tunnels' names live in (<first name>.go-euc.com).
+MEMBER_DOMAIN = "go-euc.com"
+TUNNEL_DOMAIN = "go-euc.com"
+# GO-EUC's Cloudflare account and the go-euc.com zone (dashboard: the zone's Overview, right column). Empty: no tunnels.
+CF_ACCOUNT_ID = "de6f257ea8cf341c9520bcb604f9d677"
+CF_ZONE_ID = "ad1a1875443167a27719bdedb0c335df"
 
 # Secrets (npx wrangler secret put <NAME>), never in this file:
 #   GOOGLE_CLIENT_SECRET  the Google OAuth client's secret
 #   SIGNING_KEY           Ed25519 private key, PKCS#8 DER, base64 (appliances hold the public key)
 #   STATE_KEY             random string for signing the state that travels through Google
+#   CF_API_TOKEN          Cloudflare API token for GO-EUC tunnels: Account > Cloudflare Tunnel > Edit, and
+#                         Zone > DNS > Edit for go-euc.com only (see README.md)
