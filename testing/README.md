@@ -75,8 +75,8 @@ testing/checks/collector_checks.sh "$IP"
 testing/checks/ports_checks.sh "$IP"          # standard -> alternative (8080/4443) -> standard
 testing/checks/public_checks.sh goeuc.example.com "$IP"   # only when a public name points at the appliance
 testing/checks/maintenance_checks.sh "$IP" "$VM"   # long: full update upgrades Ubuntu packages, then reboots
-# From outside, only Google (Setup > 6, after one Continue with Google sign-in): http_checks.sh from a client outside
-# the subnet and public_checks.sh then check that the password doesn't get in. Switch it off again afterwards.
+# From outside, only Google (always on): http_checks.sh from a client outside the internal networks and public_checks.sh
+# check that the password doesn't get in.
 
 # Moving data: back up a source appliance, restore it onto this one
 $SSH_OLD 'sudo go-euc-backup.sh'      # then copy /var/backups/go-euc/*.tar.gz to the client

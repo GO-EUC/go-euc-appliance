@@ -267,7 +267,8 @@ BENCHMARKLE_CMD = "/usr/local/bin/go-euc-benchmarkle.py"
 BENCHMARKLE_GET = {"status": "status", "research": "research-list", "runs": "runs",
                    "azure-subscriptions": "azure-subscriptions", "aws-regions": "aws-regions", "gcp-regions": "gcp-regions",
                    "gcp-billing": "gcp-billing",
-                   "builder-context": "builder-context", "research-prs": "research-prs"}
+                   "builder-context": "builder-context", "research-prs": "research-prs",
+                   "claude-progress": "claude-progress"}
 BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "clear-github-token",
                     "environment": "setup-environment", "azure-login": "azure-login", "azure-cancel": "azure-cancel",
                     "azure-setup": "azure-setup", "aws-login": "aws-login", "aws-login-code": "aws-login-code",
@@ -377,6 +378,8 @@ RELEASE_CMD = "/usr/local/bin/go-euc-release.py"
 SCHEDULE_CMD = "/usr/local/bin/go-euc-update-schedule.py"
 SECURITY_SCAN_CMD = "/usr/local/bin/go-euc-security-scan.py"
 CONTAINERS_CMD = "/usr/local/bin/go-euc-containers.py"
+MCP_CMD = "/usr/local/bin/go-euc-mcp.py"
+MCP_BODY_MAX = 1024 * 1024
 BACKUP_CMD = "/usr/local/bin/go-euc-backup.py"
 BACKUP_UPLOAD_DIR = "/var/backups/go-euc/uploads"  # go-euc-backup.py upload-start: upload.json and upload.part
 BACKUP_CHUNK_MAX = 20 * 1024 * 1024  # nginx allows 20 MB on /api/backups/upload; the page sends 16 MB chunks
@@ -391,22 +394,6 @@ def _json_cmd(cmd, payload=b"", timeout=120):
         return 504, {"ok": False, "message": "The step took too long."}
     except (OSError, ValueError) as err:
         return 500, {"ok": False, "message": f"Backend unavailable: {err}"}
-    return (200 if body.get("ok") else 400), body
-
-
-SSO_CMD = "/usr/local/bin/go-euc-sso.py"
-SSO_POST = ("enable", "disable")
-
-
-def _sso(command, payload=b""):
-    """Runs go-euc-sso.py (from outside, only Google). Returns (http status, json)."""
-    try:
-        result = subprocess.run([SSO_CMD, command], input=payload, capture_output=True, timeout=360)
-        body = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
-    except subprocess.TimeoutExpired:
-        return 504, {"ok": False, "message": "The step took too long."}
-    except (OSError, ValueError) as err:
-        return 500, {"ok": False, "message": f"Google sign-in backend unavailable: {err}"}
     return (200 if body.get("ok") else 400), body
 
 
@@ -511,7 +498,7 @@ def _save_tunnel_access(raw_body):
 def _tunnel_status():
     status, body = _tunnel("status", timeout=60)
     body["access"] = _tunnel_access()
-    body["google"] = _goeuc_members_allowed()
+    body["google"] = True
     body["relay"] = GOOGLE_RELAY
     if _tunnel_last:
         body["last"] = dict(_tunnel_last)
@@ -797,8 +784,7 @@ def _match_collector_route(path):
 # Google OAuth callback for every appliance, so it works on a private IP too. /api/session/google/start gives the browser
 # a one-time code (cookie, 10 minutes) and sends it to the relay; the relay returns it to /login/google/callback with a
 # note signed by its Ed25519 key (GOOGLE_RELAY_KEY): the Google address, this appliance's origin and that code, valid
-# for two minutes. Only addresses and Google Workspace domains in GOOGLE_LOGIN_FILE get a session, and GO-EUC members
-# (go-euc.com Workspace accounts) unless the owner switched that off.
+# for two minutes. Only GO-EUC members (go-euc.com Workspace accounts) get a session; always on, not a setting.
 HTPASSWD_FILE = "/opt/influx-grafana/nginx/auth/htpasswd"
 SESSION_FILE = "/var/lib/go-euc/web-sessions.json"
 # __Host- cookies: only this exact host can set them (Secure, Path=/, no Domain), so another *.go-euc.com site (another
@@ -812,12 +798,10 @@ BASIC_CACHE_SECONDS = 300
 RELEASE_FILE = "/etc/go-euc/release"
 GOOGLE_RELAY = "https://auth.go-euc.com"
 GOOGLE_RELAY_KEY = "rzREBZHCbp3MJZ2SBZhKJuReSRff3t1eLj3LGTTDbSs"  # the relay's Ed25519 public key (raw, base64url)
-GOOGLE_LOGIN_FILE = "/etc/go-euc/google-login.env"  # GOOGLE_LOGIN_GOEUC=off switches Continue with Google off
-GOEUC_DOMAIN = "go-euc.com"   # GO-EUC members (the relay's Google client is internal to this Workspace): on out of
-                              # the box, the owner can switch it off (Setup > 6)
+GOEUC_DOMAIN = "go-euc.com"   # GO-EUC members (the relay's Google client is internal to this Workspace)
 GOOGLE_COOKIE = "__Host-goeuc_google"
 GOOGLE_PENDING_SECONDS = 600
-GOOGLE_LAST_OK = "/var/lib/go-euc/google-last-ok.json"  # Setup > 6: "from outside, only Google" needs one first
+GOOGLE_LAST_OK = "/var/lib/go-euc/google-last-ok.json"  # the last Google sign-in here (go-euc-sso.py status)
 _google_pending = {}         # one-time code -> {"origin", "next", "remember", "exp"}
 _session_lock = threading.Lock()
 _login_fails = {}             # client address -> [failures, paused until]
@@ -957,33 +941,11 @@ def _basic_valid(headers, addr):
     return False
 
 
-def _goeuc_members_allowed():
-    return _read_env_file(GOOGLE_LOGIN_FILE).get("GOOGLE_LOGIN_GOEUC", "on") != "off"
-
-
 def _google_allowed(email, hd):
     """A GO-EUC member: a Google Workspace account of GOEUC_DOMAIN (Google's own hd claim, not just the address).
     The relay's Google client is internal to that Workspace, so nobody else gets through it anyway."""
     email, hd = (email or "").lower(), (hd or "").lower()
-    return _goeuc_members_allowed() and hd == GOEUC_DOMAIN and email.endswith("@" + hd)
-
-
-def _save_google_login(raw_body):
-    try:
-        data = json.loads(raw_body.decode("utf-8") or "{}")
-    except (ValueError, UnicodeDecodeError):
-        return 400, {"ok": False, "message": "Send JSON: {\"goeuc\": true}."}
-    if not isinstance(data, dict) or not isinstance(data.get("goeuc"), bool):
-        return 400, {"ok": False, "message": "Send JSON: {\"goeuc\": true} or {\"goeuc\": false}."}
-    goeuc = data["goeuc"]
-    os.makedirs(os.path.dirname(GOOGLE_LOGIN_FILE), exist_ok=True)
-    fd = os.open(GOOGLE_LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("# Continue with Google on the sign-in page for GO-EUC members (go-euc-webfiles.py): on or off.\n")
-        fh.write(f"GOOGLE_LOGIN_GOEUC={'on' if goeuc else 'off'}\n")
-    message = ("Saved: GO-EUC members can sign in with Google." if goeuc else
-               "Saved: Continue with Google is off, and hidden on the sign-in page.")
-    return 200, {"ok": True, "goeuc": goeuc, "relay": GOOGLE_RELAY, "message": message}
+    return hd == GOEUC_DOMAIN and email.endswith("@" + hd)
 
 
 def _record_google_ok(email):
@@ -1015,8 +977,7 @@ def _verify_relay_note(note):
 
 
 def _session_status(external):
-    out = {"ok": True, "local": not external, "google": _goeuc_members_allowed(), "password": not external,
-           "goeuc_members": _goeuc_members_allowed()}
+    out = {"ok": True, "local": not external, "google": True, "password": not external, "goeuc_members": True}
     out["login_page"] = os.path.exists(os.path.join(PUBLIC_DIR, "login", "index.html"))
     if not external:  # the appliance's name and release only for its own network
         out["hostname"] = socket.gethostname()
@@ -1180,9 +1141,6 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
 
     def _session_google_start(self, raw_body):
         """Continue with Google: a one-time code for this browser, and the relay link."""
-        if not _goeuc_members_allowed():
-            self._send_json(404, {"ok": False, "message": "Continue with Google is off on this appliance."})
-            return
         try:
             data = json.loads(raw_body.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):
@@ -1249,10 +1207,6 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
 
     def _tunnel_start(self, raw_body):
         """GO-EUC tunnel: a one-time code for this browser, and the relay link (Google sign-in, purpose=tunnel)."""
-        if not _goeuc_members_allowed():
-            self._send_json(409, {"ok": False, "message": "Switch Continue with Google on first (step 6): the tunnel "
-                                                          "is set up, and opened, with a GO-EUC member's Google sign-in."})
-            return
         try:
             data = json.loads(raw_body.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):
@@ -1370,17 +1324,60 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _mcp(self, method):
+        """/mcp (go-euc-mcp.py): nginx passes it without the session gate; the bearer token is checked there."""
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length > MCP_BODY_MAX:
+            self.send_error(413, "Request too large")
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        request = {"method": method, "authorization": self.headers.get("Authorization", ""),
+                   "external": self.headers.get("X-GOEUC-External") == "1", "body": body}
+        try:
+            r = subprocess.run([MCP_CMD, "http"], input=json.dumps(request).encode(), capture_output=True, timeout=1500)
+            out = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as err:
+            out = {"status": 500, "body": {"error": f"MCP backend unavailable: {err}"}}
+        status, payload = int(out.get("status") or 500), out.get("body")
+        data = b"" if payload is None else json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        for k, v in (out.get("headers") or {}).items():
+            self.send_header(k, v)
+        if data:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def _session_user(self):
+        """The signed-in session's entry ({"user", "method", ...}) or None."""
+        return _session_entry(_cookie_token(self.headers))
+
+    def do_DELETE(self):
+        if urllib.parse.urlsplit(self.path).path == "/mcp":
+            self._mcp("DELETE")
+            return
+        self.send_error(405)
+
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/mcp":
+            self._mcp("GET")
+            return
+        if path == "/api/mcp-tokens":
+            self._send_json(*_json_cmd([MCP_CMD, "token-list"]))
+            return
         if path == "/api/session/check":
             self._session_check()
             return
         if path == "/api/session/google/callback":
             self._session_google_callback()
-            return
-        if path == "/api/google-login":
-            self._send_json(200, {"ok": True, "goeuc": _goeuc_members_allowed(),
-                                  "goeuc_domain": GOEUC_DOMAIN, "relay": GOOGLE_RELAY})
             return
         if path == "/api/session/status":
             status = _session_status(self.headers.get("X-GOEUC-External") == "1")
@@ -1401,9 +1398,6 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         if urllib.parse.urlsplit(self.path).path == "/api/public-hostname":
             self._send_json(200, _public_hostname_status())
-            return
-        if urllib.parse.urlsplit(self.path).path == "/api/sso/status":
-            self._send_json(*_sso("status"))
             return
         if urllib.parse.urlsplit(self.path).path == "/api/appliance-release":
             self._send_json(*_json_cmd([RELEASE_CMD, "status"], timeout=60))
@@ -1570,6 +1564,9 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         return (self.headers.get("Sec-Fetch-Site") or "").lower() in ("", "same-origin", "none")
 
     def do_POST(self):
+        if urllib.parse.urlsplit(self.path).path == "/mcp":  # a client such as Claude Code: no page, no Origin
+            self._mcp("POST")
+            return
         if not self._same_origin():
             self._send_json(403, {"ok": False, "message": "Refused: this request didn't come from the appliance's own page."})
             return
@@ -1600,9 +1597,6 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             return
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
 
-        if self.path == "/api/google-login":
-            self._send_json(*_save_google_login(raw_body))
-            return
         if self.path == "/api/appliance-release/check":
             self._send_json(*_json_cmd([RELEASE_CMD, "check"], timeout=60))
             return
@@ -1666,9 +1660,6 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
             _tunnel_last.clear()
             self._send_json(*_tunnel("remove", timeout=420))
             return
-        if self.path.startswith("/api/sso/") and self.path[len("/api/sso/"):] in SSO_POST:
-            self._send_json(*_sso(self.path[len("/api/sso/"):], raw_body))
-            return
         if self.path.startswith("/api/iso/") and self.path[len("/api/iso/"):] in ISO_POST:
             self._send_json(*_iso(self.path[len("/api/iso/"):], raw_body))
             return
@@ -1682,14 +1673,36 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
         if self.path.startswith("/api/benchmarkle/") and self.path[len("/api/benchmarkle/"):] in BENCHMARKLE_POST:
             self._send_json(*_benchmarkle(BENCHMARKLE_POST[self.path[len("/api/benchmarkle/"):]], raw_body))
             return
-        if self.path == "/api/anthropic-key":
+        if self.path == "/api/claude-token":
+            # A Claude Team seat of GO-EUC: saved by a member signed in with their GO-EUC Google account.
             try:
-                key = (json.loads(raw_body.decode("utf-8")) if raw_body else {}).get("key", "")
-            except (ValueError, AttributeError):
+                data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                token = str(data.get("token", "")).strip()
+            except (ValueError, AttributeError, UnicodeDecodeError):
                 self._send_json(400, {"ok": False, "message": "Invalid JSON payload."})
                 return
-            command = "set-anthropic-key" if str(key).strip() else "clear-anthropic-key"
-            self._send_json(*_benchmarkle(command, raw_body))
+            if not token:
+                self._send_json(*_benchmarkle("clear-claude-token"))
+                return
+            entry = self._session_user()
+            if not entry or entry.get("method") != "google":
+                self._send_json(403, {"ok": False, "message": "A Claude token is a GO-EUC Team seat: sign out and sign in "
+                                                              "with Continue with Google (your GO-EUC account) to save one."})
+                return
+            payload = json.dumps({"token": token, "member": entry.get("user", "")}).encode()
+            self._send_json(*_benchmarkle("set-claude-token", payload))
+            return
+        if self.path == "/api/mcp-tokens":
+            try:
+                data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            except (ValueError, UnicodeDecodeError):
+                data = {}
+            entry = self._session_user() or {}
+            payload = json.dumps({"name": str((data or {}).get("name", "")), "by": entry.get("user", "")}).encode()
+            self._send_json(*_json_cmd([MCP_CMD, "token-create"], payload))
+            return
+        if self.path == "/api/mcp-tokens/revoke":
+            self._send_json(*_json_cmd([MCP_CMD, "token-revoke"], raw_body))
             return
 
         route = _match_collector_route(self.path)
@@ -1869,6 +1882,7 @@ class ReuseTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     # Threaded so a long-running full update does not block other requests.
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
 
 
 class UnixHandler(GoEucHandler):
@@ -1879,6 +1893,10 @@ class UnixHandler(GoEucHandler):
 
 class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    # nginx checks the session for every file a page loads, all at once (InfluxDB's interface loads
+    # ~15 scripts after sign-in). socketserver's default backlog of 5 refused the rest, so nginx
+    # answered 500 and InfluxDB showed "An InfluxDB error has occurred".
+    request_queue_size = 128
 
     def get_request(self):
         request, _ = super().get_request()

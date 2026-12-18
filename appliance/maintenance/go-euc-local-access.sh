@@ -90,7 +90,15 @@ fi
 
 # An older appliance's nginx config: give Grafana 300 s to answer (nginx's default is 60 s, and the OBUX score panels
 # take over a minute), rewritten in place like the rule above and undone if nginx rejects it.
-if [[ -f "${NGINX_CONF}" ]] && ! grep -A1 'proxy_pass http://grafana:3000/grafana/;' "${NGINX_CONF}" | grep -q 'proxy_read_timeout'; then
+# The check looks at the whole location block: a newer config has a comment between proxy_pass and the timeout, and
+# adding a second one made nginx refuse the config on every update.
+if [[ -f "${NGINX_CONF}" ]] && ! python3 - "${NGINX_CONF}" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"proxy_pass http://grafana:3000/grafana/;(.*?)\n\s*}", text, re.S)
+sys.exit(0 if m is None or "proxy_read_timeout" in m.group(1) else 1)  # 1: the timeout is missing
+PY
+then
   backup="$(mktemp)"
   cp -p "${NGINX_CONF}" "${backup}"
   python3 - "${NGINX_CONF}" <<'PY'

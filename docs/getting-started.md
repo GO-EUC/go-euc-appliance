@@ -11,7 +11,7 @@ The GO-EUC appliance is a ready-made Ubuntu virtual machine that collects and sh
 - **Telegraf** packages and ready-made configs for the Windows machines you test
 - optional **infrastructure collectors**: the appliance itself gathers VMware vSphere, Nutanix Prism Element or Proxmox VE metrics
 - **Portainer**, for managing the appliance's containers
-- a **landing page** at `https://<appliance-ip>/` that ties it all together: Services first, then **Setup** (numbered steps: public host name, web ports, certificates, Anthropic key, GitHub access and your benchmarkle environment, cloud providers), **Testing**, the collectors, Telegraf and Maintenance. Click a section's heading (or a Setup step's) to fold it once it's done; the page remembers it, and the Activity panel on the right folds to a strip
+- a **landing page** at `https://<appliance-ip>/` that ties it all together: Services first, then **Setup** (numbered steps: public host name, web ports, certificates, Claude, GitHub access and your benchmarkle environment, cloud providers), **Testing**, the collectors, Telegraf and Maintenance. Click a section's heading (or a Setup step's) to fold it once it's done; the page remembers it, and the Activity panel on the right folds to a strip
 
 ## 2. Requirements
 

@@ -7,9 +7,9 @@
 #   403 (default) when the client is NOT on the appliance's subnet, 200 when it is.
 # The goeucadmin password is read from $GOEUC_TEST_DIR/goeucadmin.password (default ~/.goeuc-test).
 #
-# From outside the appliance's internal networks with "from outside, only Google" switched on (Setup > 6), the password
-# doesn't work from this client: the script then checks just that and stops. For the full run, switch it off
-# (sudo go-euc-sso.py disable) or add this client's subnet under Setup > Internal networks, and run it again.
+# From outside the appliance's internal networks (from outside, only Google: always on), the password doesn't work
+# from this client: the script then checks just that and stops. For the full run, add this client's subnet under
+# Setup > Internal networks, and run it again.
 
 set -u
 IP="${1:?usage: $0 <appliance-ip> [expect-config-txt]}"
@@ -46,7 +46,7 @@ if curl -sk --max-time 15 "${BASE}/api/session/status" | grep -q '"password": *f
   expect "/telegraf/ with login (machines: still basic auth)" "200" "$(code_auth "${BASE}/telegraf/")"
   expect "/influx/health (tokens, not Google)" "200" "$(code "${BASE}/influx/health")"
   expect "/config.txt from this client" "${EXPECT_CONFIG_TXT}" "$(code "${BASE}/config.txt")"
-  info "the password doesn't work from this client: for the full run, sudo go-euc-sso.py disable and run again"
+  info "the password doesn't work from this client: for the full run, add its subnet under Setup > Internal networks"
   echo "===== result: ${pass} passed, ${fail} failed"
   [[ "${fail}" -eq 0 ]]; exit
 fi

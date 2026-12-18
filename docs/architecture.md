@@ -203,14 +203,14 @@ Things to know before forwarding:
 | `packages.microsoft.com`, `cli.github.com` | 443 | PowerShell, Azure CLI and GitHub CLI packages (first boot, full update) |
 | `awscli.amazonaws.com` | 443 | AWS CLI v2 installer (first boot, every full update) |
 | `packages.cloud.google.com` | 443 | Google Cloud CLI packages and their signing key (first boot, full update) |
-| `pypi.org`, `files.pythonhosted.org` | 443 | The Anthropic Python SDK for the Research Builder's *Ask Claude* (first boot, full update) |
 | `api.github.com`, `github.com` | 443 | Setup and Testing: your benchmarkle environment, research runs |
 | `login.microsoftonline.com`, `login.microsoft.com`, `management.azure.com`, `graph.microsoft.com` | 443 | Cloud Providers → Azure: sign-in, `scripts/azure/Setup.ps1`; the Research Builder's Azure check |
 | `<region>.signin.aws.amazon.com`, `signin.aws.amazon.com`, `sts.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `aws login` and the account shown on the page |
 | `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
 | `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Cloud Providers → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
 | `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
-| `api.anthropic.com` | 443 | Testing: checking the Anthropic API key; the Research Builder's *Ask Claude* |
+| `api.anthropic.com` | 443 | Setup → 4 Claude: checking the Claude token; the Research Builder's *Ask Claude* (Claude Code on the member's Claude seat) |
+| `claude.ai` and the download host its installer names | 443 | Claude Code's installer and its download (first boot, full update) |
 | vCenter (your lab) and its ESXi hosts | 443 | On-Prem Providers → VMware vSphere: the wizard (REST, read-only) and benchmarkle's `Setup.ps1` / `Test-Environment.ps1` in the runner image; Packer uploads ISOs to the datastore through the hosts |
 | `region1.v2.argotunnel.com`, `region2.v2.argotunnel.com` | 7844 (TCP and UDP) | GO-EUC tunnel: `cloudflared` (container `goeuc-cloudflared`) connects to Cloudflare |
 | `auth.go-euc.com` | 443 | GO-EUC tunnel: the appliance asks GO-EUC's relay for its tunnel, and to remove it |
