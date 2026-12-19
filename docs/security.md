@@ -25,6 +25,7 @@ With 80 and 443 forwarded (or 8080 and 4443, or through your reverse proxy), the
 | `/portainer/` | rarely anyone | external: Google first when *only Google* is on; then Portainer's login |
 | `/grafana/` | people looking at results | external: Google when *only Google* is on, which also signs you in to Grafana; local: Grafana's login |
 | `/api/v2/`, `/influx/` (InfluxDB) | research VMs in the cloud, the analysis on GitHub | an InfluxDB token (machines, so never Google) |
+| `/ping`, `/ready`, `/health` (exact paths) | InfluxDB clients (OBUX pings before it writes), InfluxDB's web UI | none: InfluxDB answers them without a token too; they tell only that InfluxDB is up |
 | `/goeucweb/` | GO-EUC Web | external: Google when *only Google* is on |
 | `/config.txt` (every appliance password) | nobody | **local subnet only**, no login; refused when it came through a reverse proxy |
 | `/.well-known/acme-challenge/` | Let's Encrypt | nothing to protect |

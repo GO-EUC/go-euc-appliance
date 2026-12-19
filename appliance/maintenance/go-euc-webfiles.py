@@ -1387,6 +1387,8 @@ class GoEucHandler(http.server.SimpleHTTPRequestHandler):
                 if entry and self.headers.get("X-GOEUC-Tunnel") == "1" and not _tunnel_allows(entry.get("user")):
                     entry = None
             status["signed_in"] = entry is not None
+            if entry and entry.get("method") == "google":  # your own address, for forms that need one (the OBUX email)
+                status["email"] = entry.get("user", "")
             self._send_json(200, status)
             return
         route = _match_collector_route(self.path)

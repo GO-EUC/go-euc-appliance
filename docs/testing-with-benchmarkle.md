@@ -50,15 +50,15 @@ An existing token can be edited in place on GitHub to add permissions; its value
 
 Paste it and *Save token*. The appliance checks that it can see the repository, that your account is admin, and that it can read environments, then stores it root-only in `/etc/go-euc/benchmarkle.env` (not in `config.txt`). If the organisation reviews fine-grained tokens, an owner has to approve it first.
 
-Then, under **Your environment** in the same card, enter your full name (and optionally the OBUX contact address) and click *Set up environment*. Your name becomes the environment's name exactly as `Setup.ps1` makes it (`Jane Doe` → `jane-doe`). The appliance:
+Then, under **Your environment** in the same card, enter your full name and the OBUX contact email, and click *Set up environment*. The email is required: OBUX started without one quits within seconds and writes nothing. Signed in with Google, the field starts with your Google address. Your name becomes the environment's name exactly as `Setup.ps1` makes it (`Jane Doe` → `jane-doe`). The appliance:
 
 | Step | Result |
 |---|---|
 | InfluxDB buckets | `Tests`, `Performance` and `OBUX` exist (`OBUX` is created if needed) |
-| InfluxDB token | a token for this environment with read and write on those three buckets (reused when you run it again) |
+| InfluxDB token | a token for this environment with read and write on those three buckets (reused when you run it again, as long as it still covers them) |
 | GitHub environment | `<your-name>` in GO-EUC/benchmarkle |
 | Secrets | `INFLUXDB_TOKEN` |
-| Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (when given) |
+| Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (required; *Run research* refuses an environment without it) |
 
 These are shared by every cloud and Nutanix CE. Run it again whenever you change the public host name or the web ports.
 

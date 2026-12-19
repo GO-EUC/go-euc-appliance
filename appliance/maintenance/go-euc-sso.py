@@ -73,6 +73,11 @@ INFLUX_NO_CACHE = ("    # Not kept by Cloudflare or the browser: a copy from bef
                    "    proxy_hide_header Cache-Control;\n"
                    "    add_header Cache-Control \"private, no-cache\" always;\n")
 INFLUX_SW = "    add_header Service-Worker-Allowed \"/api/v2/\";\n"
+# The proxy headers of /api/v2/ (default.conf), for InfluxDB's health endpoints at the root.
+INFLUX_HEALTH_HEADERS = ("    proxy_set_header Host $host;\n"
+                         "    proxy_set_header X-Real-IP $remote_addr;\n"
+                         "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+                         "    proxy_set_header X-Forwarded-Proto https;\n")
 # InfluxDB's web interface under /influx/ (it expects the root of a host): its page and script loader are told the path;
 # its own API calls go to /api/v2/ and /health, which nginx sends to InfluxDB as well. Added after the /influx/ proxy_pass.
 INFLUX_UI = (
@@ -264,8 +269,11 @@ def render():
         server.append("location @goeuc_signin {\n    if ($goeuc_api) { return 401; }\n    return 302 /login?next=$uri;\n}")
         server.append("location = /login {\n    root /usr/share/nginx/html;\n"
                       "    try_files /login/index.html =404;\n" + '    add_header Cache-Control "no-store" always;\n}')
-        # InfluxDB's web interface (under /influx/) checks InfluxDB's /health at the root.
-        server.append("location = /health {\n    proxy_pass http://influxdb:8086/health;\n}")
+        # InfluxDB's health endpoints at the root, open like on InfluxDB itself (it answers them without a token): its web
+        # interface (under /influx/) checks /health, and InfluxDB clients (OBUX, the client libraries' ping) call /ping
+        # before they write; behind the sign-in, /ping got the login redirect and OBUX gave up. Exact paths only.
+        for path in ("/health", "/ping", "/ready"):
+            server.append(f"location = {path} {{\n    proxy_pass http://influxdb:8086{path};\n" + INFLUX_HEALTH_HEADERS + "}")
         server.append("location = /assets/goeuc-logo-white.png {\n    root /usr/share/nginx/html;\n}")
         server.append("location = /assets/favicon.ico {\n    root /usr/share/nginx/html;\n}")
         server.append("location = /api/session/status {\n" f"    proxy_pass {api}/status;\n" + session_api + "}")

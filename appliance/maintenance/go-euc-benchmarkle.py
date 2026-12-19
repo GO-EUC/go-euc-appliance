@@ -120,7 +120,7 @@ ONPREM = ("nutanix", "vsphere", "proxmox")
 # What a real run needs in the environment (benchmarkle main): step 1 writes ENV_VARS and ENV_SECRETS (both clouds),
 # scripts/<cloud>/Setup.ps1 writes AZURE_VARS, AWS_VARS or GCP_VARS (a run of a research needs the variables of its
 # cloud; AWS_RESEARCH_REGIONS is optional).
-ENV_VARS = ("INFLUX_URL", "INFLUX_ORG")
+ENV_VARS = ("INFLUX_URL", "INFLUX_ORG", "OBUX_EMAIL")  # OBUX quits within seconds without an email
 ENV_SECRETS = ("INFLUXDB_TOKEN",)
 AZURE_VARS = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "TF_STATE_RG", "TF_STATE_STORAGE", "TF_STATE_CONTAINER")
 AWS_VARS = ("AWS_ROLE_ARN", "AWS_REGION", "TF_STATE_BUCKET")
@@ -685,7 +685,8 @@ def github_pages(path, key, token):
 
 def environment_missing(s, token, slug):
     """What a real run needs that the environment lacks: {"environment": [...], "azure": [...], "aws": [...]}, or None
-    if GitHub can't tell. OBUX_EMAIL and AWS_RESEARCH_REGIONS are optional, so not listed."""
+    if GitHub can't tell. AWS_RESEARCH_REGIONS is optional, so not listed. OBUX_EMAIL is required: OBUX started with
+    an empty /email: quits within seconds and writes nothing, on any InfluxDB."""
     base = f"/repos/{s['BENCHMARKLE_REPO']}/environments/{slug}"
     variables, secrets = github_pages(f"{base}/variables", "variables", token), github_pages(f"{base}/secrets", "secrets", token)
     if variables is None or secrets is None:
@@ -973,18 +974,25 @@ def ensure_influx_token(slug):
         created.append(name)
     s = settings()
     token_id, token = s.get("INFLUX_TOKEN_ID"), s.get("INFLUX_TOKEN")
+    perms = [{"action": action, "resource": {"type": "buckets", "id": ids[b], "orgID": org["id"]}}
+             for b in BUCKETS for action in ("read", "write")]
+    stale = None
     if token_id and token and s.get("INFLUX_TOKEN_ENV") == slug:
         code, auth, _ = influx("GET", f"/api/v2/authorizations/{token_id}")
         if code == 200 and auth.get("status") == "active":
-            return org["name"], token, created, False
-    perms = [{"action": action, "resource": {"type": "buckets", "id": ids[b], "orgID": org["id"]}}
-             for b in BUCKETS for action in ("read", "write")]
+            # Reused only while it still reads and writes every bucket as it is now (a bucket made again has a new id).
+            have = {(p.get("action"), (p.get("resource") or {}).get("id")) for p in auth.get("permissions", [])}
+            if all((p["action"], p["resource"]["id"]) in have for p in perms):
+                return org["name"], token, created, False
+            stale = token_id
     code, auth, _ = influx("POST", "/api/v2/authorizations",
                            {"orgID": org["id"], "description": f"benchmarkle {slug} (read/write Tests, Performance, OBUX)",
                             "permissions": perms})
     if code not in (200, 201):
         raise Fail(f"could not create the InfluxDB token ({code}).")
     save_settings(INFLUX_TOKEN_ID=auth["id"], INFLUX_TOKEN=auth["token"], INFLUX_TOKEN_ENV=slug)
+    if stale:  # the appliance's own earlier token for this environment, replaced in GitHub right after this
+        influx("DELETE", f"/api/v2/authorizations/{stale}")
     return org["name"], auth["token"], created, True
 
 
@@ -994,7 +1002,9 @@ def cmd_setup_environment(data):
     if not name or not SLUG_RE.match(slug):
         raise Fail("Enter your full name (letters, digits and spaces; it becomes the environment name, max 30 characters).")
     email = str(data.get("obux_email", "")).strip()
-    if email and not EMAIL_RE.match(email):
+    if not email:  # OBUX started without one quits within seconds and writes nothing
+        raise Fail("Enter the OBUX contact email: OBUX doesn't run without one (it quits within seconds).")
+    if not EMAIL_RE.match(email):
         raise Fail("The OBUX email address isn't valid.")
     s = settings()
     token, repo = need_token(s), s["BENCHMARKLE_REPO"]
@@ -1015,9 +1025,7 @@ def cmd_setup_environment(data):
     steps.append(f"GitHub environment '{slug}' ready")
     set_secret(repo, slug, "INFLUXDB_TOKEN", influx_token)
     steps.append("secret INFLUXDB_TOKEN set")
-    variables = {"INFLUX_URL": pub["PUBLIC_BASE"], "INFLUX_ORG": org}
-    if email:
-        variables["OBUX_EMAIL"] = email
+    variables = {"INFLUX_URL": pub["PUBLIC_BASE"], "INFLUX_ORG": org, "OBUX_EMAIL": email}
     for var, value in variables.items():
         set_variable(repo, slug, token, var, value)
         steps.append(f"variable {var} = {value}")

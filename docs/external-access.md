@@ -25,6 +25,7 @@ Forwarding 80 and 443 exposes the appliance's web server (nginx). Everything beh
 | `/grafana/` | Grafana's own login |
 | `/portainer/` | Portainer's own login |
 | `/influx/` and `/api/v2/` (InfluxDB API) | an InfluxDB token |
+| `/ping`, `/ready`, `/health` (InfluxDB's health checks) | none, as on InfluxDB itself (clients such as OBUX ping before they write) |
 | `/config.txt` | **only readable from the appliance's own subnet**; from the internet, and for anything that came through a reverse proxy (wherever the proxy is), it returns 403 |
 | `/goeucweb/` | none (GO-EUC Web) |
 
