@@ -114,6 +114,7 @@ flowchart LR
 | `/grafana/` | Grafana | Grafana's own login; from outside, Google first when *only Google* is on (then signed in as the Google address) |
 | `/influx/` | InfluxDB API (the `/influx` prefix is stripped; InfluxDB has no base-path setting) | InfluxDB token |
 | `/api/v2/` | InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries) | InfluxDB token |
+| `/ping`, `/ready`, `/health` | InfluxDB's health checks at the root (exact paths): clients ping before they write, the web UI checks `/health` | none, as on InfluxDB itself |
 | `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
 | `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 

@@ -1093,7 +1093,7 @@ server {
   # InfluxDB API and web UI under /influx (Telegraf clients, Proxmox Metric Server "API Path Prefix").
   # InfluxDB has no base-path option, so the prefix is stripped here (trailing slash on
   # proxy_pass), and the UI's page and script loader are rewritten to load from /influx/; its
-  # API calls go to /api/v2/ below, and its /health check to /health (sso-server.conf).
+  # API calls go to /api/v2/ below, and its /health check to /health (sso-server.conf, with /ping and /ready: open, for InfluxDB clients).
   # InfluxDB API at the root of 443 as well (/api/v2/...), for clients that need InfluxDB at a
   # plain https://host address (e.g. benchmarkle, OBUX). More specific than /api/ below, which is
   # the appliance's own API. Token-protected, like /influx/.
@@ -1580,7 +1580,7 @@ EOF
         </a>
         <a class="card tile" id="influxTile" href="/influx/">
           <h3>InfluxDB</h3>
-          <p>Time-series database (Performance, Tests and Proxmox buckets), with its own login.</p>
+          <p>Time-series database (Tests, Performance, OBUX and Proxmox buckets), with its own login.</p>
           <span class="go">Open &rarr;</span>
         </a>
         <a class="card tile" href="/portainer/">
@@ -1750,8 +1750,9 @@ EOF
           <form id="envForm">
             <label for="bmName">Your full name</label>
             <input id="bmName" name="name" type="text" placeholder="Jane Doe">
-            <label for="bmObuxEmail">OBUX contact email (optional)</label>
-            <input id="bmObuxEmail" name="obux_email" type="email" placeholder="you@example.com">
+            <label for="bmObuxEmail">OBUX contact email</label>
+            <input id="bmObuxEmail" name="obux_email" type="email" placeholder="you@example.com" required>
+            <p class="hint">Required: OBUX doesn't run without one (it quits within seconds). Signed in with Google, your Google address is filled in.</p>
             <button class="primary" type="submit">Set up environment</button>
           </form>
           <div class="hint" id="envInfo"></div>
@@ -2956,7 +2957,13 @@ EOF
       const env = s.environment;
       setBadge(document.getElementById('envBadge'), env.slug ? `environment ${env.slug}` : 'no environment', env.slug ? 'ok' : '');
       if (env.name && !document.getElementById('bmName').value) document.getElementById('bmName').value = env.name;
-      if (env.obux_email && !document.getElementById('bmObuxEmail').value) document.getElementById('bmObuxEmail').value = env.obux_email;
+      const obuxEmail = document.getElementById('bmObuxEmail');
+      if (env.obux_email && !obuxEmail.value) obuxEmail.value = env.obux_email;
+      if (!env.obux_email && !obuxEmail.value && !obuxEmail.dataset.asked) {  // else the Google address of this session
+        obuxEmail.dataset.asked = '1';
+        fetch('/api/session/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : {})
+          .then((st) => { if (st.email && !obuxEmail.value) obuxEmail.value = st.email; }).catch(() => {});
+      }
       const pub = s.public;
       bmText('bmInfluxUrl', pub.source === 'ip' ? 'no public address yet' : pub.base_url);
       document.getElementById('envInfo').textContent =
