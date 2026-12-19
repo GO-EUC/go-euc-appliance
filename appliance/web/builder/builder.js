@@ -727,7 +727,7 @@ function checks() {
     if (new Set(scs.map((s) => Number(s.vm_count) || 1)).size > 1) add('warn', 4, 'vm_count differs between scenarios: on your own hosts it is the load as well as the sample size, so the scenarios measure different contention (catalogue 6.4 does this on purpose)');
   }
   if (d.influx.url === ctx.influx_placeholder.url) add('info', 2, 'influx.url is the placeholder: your environment\'s INFLUX_URL replaces it at run time');
-  if (!d.defaults['obux.email']) add('info', 2, 'No OBUX email: the environment\'s OBUX_EMAIL is used when set');
+  if (!d.defaults['obux.email']) add('info', 2, 'No OBUX email: the environment\'s OBUX_EMAIL is used (Setup > Set up environment)');
   // 3-4 scenarios
   if (scs.length < 2) add('fail', 4, 'At least 2 scenarios: the analysis compares with a baseline (use an A/A pair for a single setup)', true);
   else add('ok', 4, `Baseline first: ${scs[0].name || '(unnamed)'}`, true);
@@ -1230,7 +1230,7 @@ function stepFixed() {
       if (key === 'gcp.image_family') bits.push('or pin one image below to compare across runs');
       if (meta.optional && !isSet(d.defaults[key])) bits.push(aws ? 'not set: the AWS default applies' : `not set: ${meta.optional}`);
       if (key === 'vm_count') bits.push('your sample size: at least 5, preferably 10');
-      if (key === 'obux.email') bits.push('optional; your environment\'s OBUX_EMAIL overrides it');
+      if (key === 'obux.email') bits.push('optional here; your environment\'s OBUX_EMAIL (required there) overrides it');
       note.textContent = bits.filter(Boolean).join(' · ');
     };
     setNote();

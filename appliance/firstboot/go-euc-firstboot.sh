@@ -1750,8 +1750,9 @@ EOF
           <form id="envForm">
             <label for="bmName">Your full name</label>
             <input id="bmName" name="name" type="text" placeholder="Jane Doe">
-            <label for="bmObuxEmail">OBUX contact email (optional)</label>
-            <input id="bmObuxEmail" name="obux_email" type="email" placeholder="you@example.com">
+            <label for="bmObuxEmail">OBUX contact email</label>
+            <input id="bmObuxEmail" name="obux_email" type="email" placeholder="you@example.com" required>
+            <p class="hint">Required: OBUX doesn't run without one (it quits within seconds). Signed in with Google, your Google address is filled in.</p>
             <button class="primary" type="submit">Set up environment</button>
           </form>
           <div class="hint" id="envInfo"></div>
@@ -2956,7 +2957,13 @@ EOF
       const env = s.environment;
       setBadge(document.getElementById('envBadge'), env.slug ? `environment ${env.slug}` : 'no environment', env.slug ? 'ok' : '');
       if (env.name && !document.getElementById('bmName').value) document.getElementById('bmName').value = env.name;
-      if (env.obux_email && !document.getElementById('bmObuxEmail').value) document.getElementById('bmObuxEmail').value = env.obux_email;
+      const obuxEmail = document.getElementById('bmObuxEmail');
+      if (env.obux_email && !obuxEmail.value) obuxEmail.value = env.obux_email;
+      if (!env.obux_email && !obuxEmail.value && !obuxEmail.dataset.asked) {  // else the Google address of this session
+        obuxEmail.dataset.asked = '1';
+        fetch('/api/session/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : {})
+          .then((st) => { if (st.email && !obuxEmail.value) obuxEmail.value = st.email; }).catch(() => {});
+      }
       const pub = s.public;
       bmText('bmInfluxUrl', pub.source === 'ip' ? 'no public address yet' : pub.base_url);
       document.getElementById('envInfo').textContent =
