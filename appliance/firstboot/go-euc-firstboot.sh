@@ -1093,7 +1093,7 @@ server {
   # InfluxDB API and web UI under /influx (Telegraf clients, Proxmox Metric Server "API Path Prefix").
   # InfluxDB has no base-path option, so the prefix is stripped here (trailing slash on
   # proxy_pass), and the UI's page and script loader are rewritten to load from /influx/; its
-  # API calls go to /api/v2/ below, and its /health check to /health (sso-server.conf).
+  # API calls go to /api/v2/ below, and its /health check to /health (sso-server.conf, with /ping and /ready: open, for InfluxDB clients).
   # InfluxDB API at the root of 443 as well (/api/v2/...), for clients that need InfluxDB at a
   # plain https://host address (e.g. benchmarkle, OBUX). More specific than /api/ below, which is
   # the appliance's own API. Token-protected, like /influx/.
@@ -1580,7 +1580,7 @@ EOF
         </a>
         <a class="card tile" id="influxTile" href="/influx/">
           <h3>InfluxDB</h3>
-          <p>Time-series database (Performance, Tests and Proxmox buckets), with its own login.</p>
+          <p>Time-series database (Tests, Performance, OBUX and Proxmox buckets), with its own login.</p>
           <span class="go">Open &rarr;</span>
         </a>
         <a class="card tile" href="/portainer/">

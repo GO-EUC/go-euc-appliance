@@ -973,18 +973,25 @@ def ensure_influx_token(slug):
         created.append(name)
     s = settings()
     token_id, token = s.get("INFLUX_TOKEN_ID"), s.get("INFLUX_TOKEN")
+    perms = [{"action": action, "resource": {"type": "buckets", "id": ids[b], "orgID": org["id"]}}
+             for b in BUCKETS for action in ("read", "write")]
+    stale = None
     if token_id and token and s.get("INFLUX_TOKEN_ENV") == slug:
         code, auth, _ = influx("GET", f"/api/v2/authorizations/{token_id}")
         if code == 200 and auth.get("status") == "active":
-            return org["name"], token, created, False
-    perms = [{"action": action, "resource": {"type": "buckets", "id": ids[b], "orgID": org["id"]}}
-             for b in BUCKETS for action in ("read", "write")]
+            # Reused only while it still reads and writes every bucket as it is now (a bucket made again has a new id).
+            have = {(p.get("action"), (p.get("resource") or {}).get("id")) for p in auth.get("permissions", [])}
+            if all((p["action"], p["resource"]["id"]) in have for p in perms):
+                return org["name"], token, created, False
+            stale = token_id
     code, auth, _ = influx("POST", "/api/v2/authorizations",
                            {"orgID": org["id"], "description": f"benchmarkle {slug} (read/write Tests, Performance, OBUX)",
                             "permissions": perms})
     if code not in (200, 201):
         raise Fail(f"could not create the InfluxDB token ({code}).")
     save_settings(INFLUX_TOKEN_ID=auth["id"], INFLUX_TOKEN=auth["token"], INFLUX_TOKEN_ENV=slug)
+    if stale:  # the appliance's own earlier token for this environment, replaced in GitHub right after this
+        influx("DELETE", f"/api/v2/authorizations/{stale}")
     return org["name"], auth["token"], created, True
 
 
