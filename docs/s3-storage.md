@@ -25,6 +25,14 @@ aws --no-verify-ssl s3 ls s3://go-euc/
 
 rclone, WinSCP, Cyberduck and the S3 libraries work too, with path-style addressing. Garage has no bucket policies, ACLs or object versioning ([what it supports](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/)).
 
+## Browse the files
+
+*Services → S3 files* on the landing page (`/files/`) opens a file browser ([s3manager](https://github.com/cloudlena/s3manager)): list, search, upload, download, delete and share files. It has no login of its own: everyone signed in to the appliance can use it, also from outside (*Continue with Google*).
+
+- **Other buckets:** it shows `go-euc` and the buckets you make in it. For a bucket made elsewhere, give the key `file-browser` access to it in `/ui/`.
+- **Share links** open one file without signing in, until they expire. They use the appliance's public address, where only the bucket `go-euc` answers; without a public address they use port 3900, on your own network. An HTML file opened through one can't run scripts.
+- **Large uploads from outside:** Cloudflare refuses a request above its size limit (100 MB on most plans), so use an S3 client or the local network for those.
+
 ## From GitHub (benchmarkle)
 
 *Setup → Set up environment* also writes what a workflow needs to upload files into your GitHub environment:
@@ -58,5 +66,5 @@ Set these on the upload step only: in a job that also uses AWS they would replac
 - **It shares the appliance's disk** with InfluxDB: a full disk stops both. There's no limit by default; set one per bucket with `sudo docker exec garage /garage bucket set-quotas --max-size 50GiB go-euc`.
 - **From outside, only the bucket `go-euc`**, on the web port, and only with an access key (every request is signed). Port 3900, with every bucket, doesn't go through the GO-EUC tunnel; don't forward it. From outside, `/ui/` needs *Continue with Google* like the other web interfaces.
 - **Updates:** Garage follows the newest 2.x release ([Containers](updates.md#containers)). A version that doesn't start is rolled back.
-- **Files:** `/opt/influx-grafana/stack/garage/` (`garage.toml`, `garage.env` with the secrets, `meta/`, `data/`), managed by `go-euc-s3.py`.
-- **Not working?** `sudo go-euc-status`, then `sudo docker logs garage`. `sudo go-euc-s3.py apply` sets up whatever is missing.
+- **Files:** `/opt/influx-grafana/stack/garage/` (`garage.toml`, `garage.env` and `files.env` with the secrets, `meta/`, `data/`), managed by `go-euc-s3.py`.
+- **Not working?** `sudo go-euc-status`, then `sudo docker logs garage` (the file browser: `s3manager`). `sudo go-euc-s3.py apply` sets up whatever is missing.

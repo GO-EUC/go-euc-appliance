@@ -27,6 +27,7 @@ With 80 and 443 forwarded (or 8080 and 4443, or through your reverse proxy), the
 | `/api/v2/`, `/influx/` (InfluxDB) | research VMs in the cloud, the analysis on GitHub | an InfluxDB token (machines, so never Google) |
 | `/ping`, `/ready`, `/health` (exact paths) | InfluxDB clients (OBUX pings before it writes), InfluxDB's web UI | none: InfluxDB answers them without a token too; they tell only that InfluxDB is up |
 | `/go-euc/` (the S3 bucket `go-euc`) | GitHub's runners, S3 clients | no sign-in page: every request signed with an access key, checked by Garage |
+| `/files/` (S3 file browser) | people looking at files | the sign-in page, external: **only Google**; no login of its own, so everyone signed in can read, upload and delete |
 | `/ui/`, `/v2/` (S3 storage's web interface) | rarely anyone | the sign-in page, external: **only Google**; then Garage's admin token |
 | `/goeucweb/` | GO-EUC Web | external: Google when *only Google* is on |
 | `/config.txt` (every appliance password) | nobody | **local subnet only**, no login; refused when it came through a reverse proxy |
@@ -49,6 +50,7 @@ Everything below is root-only on the appliance (mode 600 or a root-only folder).
 | InfluxDB admin token | `credentials.env` | read, change or delete all data | – | replace the appliance (below) |
 | Your environment's InfluxDB token | in GitHub (`INFLUXDB_TOKEN`) | read and write the Tests, Performance and OBUX buckets only | already scoped | delete it in InfluxDB, then *Set up environment* again |
 | Your environment's S3 key | in GitHub (`S3_ACCESS_KEY`, `S3_SECRET_KEY`) and in Garage | read, change or delete the objects in the bucket `go-euc`, also from the internet | already limited to that bucket | delete it in `/ui/`, then *Set up environment* again |
+| The S3 file browser's key (`file-browser`) | `stack/garage/files.env` | read, change or delete the objects in the buckets it may use | only `go-euc` and buckets it is given or makes | delete it in `/ui/`, and `files.env` and `files-initialized` in `stack/garage/`; then `sudo go-euc-s3.py apply` makes a new one |
 | S3 access key and Garage admin token | `stack/garage/garage.env` | the key: read, change or delete the objects; the token: every bucket and key | a key per tool, for only its buckets | the key: replace it in `/ui/`; the token: change it in `garage.env` and recreate the container |
 | Grafana and Portainer admin | `credentials.env` | Grafana: dashboards and users. **Portainer: every container, so root** | keep `/portainer/` local | change the passwords |
 | Claude token (`claude setup-token`) | `credentials.env` (not `config.txt`) | use your Claude Team seat's limits as you | saved only by a GO-EUC member signed in with Google; valid for a year | claude.ai → Settings (Claude Code tokens), then *Remove* on the card |

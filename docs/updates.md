@@ -54,6 +54,7 @@ Each image follows a **line**: the newest release within a version the appliance
 | Grafana | newest 13.x | `grafana/grafana:13.<newest>` |
 | GO-EUC Web | latest | `goeuc/webserver:latest` |
 | S3 storage (Garage) | newest 2.x | `dxflrs/garage:v2.<newest>` |
+| S3 file browser (s3manager) | newest 0.x | `cloudlena/s3manager:v0.<newest>` |
 | Portainer | LTS | `portainer/portainer-ce:lts` |
 | nginx | newest, Alpine | `nginx:alpine` |
 | Cloudflare tunnel | latest | `cloudflare/cloudflared:latest` |

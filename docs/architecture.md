@@ -27,6 +27,7 @@ flowchart LR
             portainer["Portainer<br/>portainer:9443"]
             goeucweb["GO-EUC Web<br/>goeucweb:8080"]
             garage[("S3 storage (Garage)<br/>garage:3900 :3903")]
+            s3m["S3 file browser (s3manager)<br/>s3manager:8080"]
             coll["Collectors (optional)<br/>telegraf-vsphere / -nutanix / -proxmox"]
         end
     end
@@ -50,6 +51,8 @@ flowchart LR
     nginx --> portainer
     nginx --> goeucweb
     nginx --> garage
+    nginx --> s3m
+    s3m --> garage
     nginx -- "/api/ via Unix socket" --> api
 
     grafana -- "Flux queries" --> influx
@@ -106,6 +109,7 @@ flowchart LR
 
     p443 -- "/ui/, /v2/  (login)" --> s3ui["garage:3903"]
     p443 -- "/go-euc/  (S3 key)" --> s3
+    p443 -- "/files/  (login, prefix stripped)" --> s3m["s3manager:8080"]
     p3900 -- "/ (everything)" --> s3["garage:3900"]
     p8086 -- "/ (everything)" --> i2["influxdb:8086"]
 ```
@@ -124,6 +128,7 @@ flowchart LR
 | `/ping`, `/ready`, `/health` | InfluxDB's health checks at the root (exact paths): clients ping before they write, the web UI checks `/health` | none, as on InfluxDB itself |
 | `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
 | `/go-euc/` | the S3 bucket `go-euc` (same path as on 3900, so signatures hold), for GitHub's runners | none; Garage checks each request's signature |
+| `/files/` | the S3 file browser, s3manager (prefix stripped; `ROOT_URL` makes its links) | appliance login; from outside, only Google. It has no login of its own |
 | `/ui/`, `/v2/` | Garage's web interface and the admin API it uses (fixed paths: Garage has no base-path setting) | appliance login; then Garage's admin token |
 | `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 

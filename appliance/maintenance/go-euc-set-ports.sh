@@ -123,6 +123,7 @@ if [[ "${RESTART}" == true && -f "${STACK_FILE}" ]]; then
   echo "[ports] nginx restarted"
   # With a Let's Encrypt domain, Grafana's own URL carries the port too.
   [[ -x "${GRAFANA_URL_SCRIPT}" ]] && "${GRAFANA_URL_SCRIPT}" || true
+  [[ -x /usr/local/bin/go-euc-s3.py ]] && /usr/local/bin/go-euc-s3.py apply || true  # the file browser's share links
 fi
 suffix=""; [[ "${https}" != 443 ]] && suffix=":${https}"
 echo "[ports] The appliance is now at https://${ip}${suffix}/  (router: forward external ${http} -> ${http} and ${https} -> ${https})"

@@ -52,7 +52,7 @@ grep -Eq 'allow 172\.' /opt/influx-grafana/nginx/auth/local-subnets.conf && bad 
 check "htpasswd present (SHA-512)" grep -q '^goeucadmin:\$6\$' /opt/influx-grafana/nginx/auth/htpasswd
 
 echo "===== containers and ports"
-for c in influxdb grafana goeuc-nginx goeucweb portainer garage; do
+for c in influxdb grafana goeuc-nginx goeucweb portainer garage s3manager; do
   st="$(docker inspect -f '{{.State.Status}} {{.Config.Image}}' "$c" 2>/dev/null)"
   [[ "${st}" == running* ]] && ok "container ${c}: ${st}" || bad "container ${c}: ${st:-missing}"
 done
@@ -70,6 +70,7 @@ systemctl is-enabled go-euc-upgrade.timer >/dev/null 2>&1 && info "upgrade timer
 echo "===== S3 storage (Garage)"
 [[ -z "$(docker port garage 2>/dev/null)" ]] && ok "Garage container not published on the host" || bad "Garage container published: $(docker port garage | tr '\n' ' ')"
 [[ "$(stat -c '%a' /opt/influx-grafana/stack/garage/garage.env 2>/dev/null)" == 600 ]] && ok "garage.env is mode 600" || bad "garage.env missing or not mode 600"
+[[ -z "$(docker port s3manager 2>/dev/null)" ]] && ok "File browser container not published on the host" || bad "File browser container published: $(docker port s3manager | tr '\n' ' ')"
 check "bucket go-euc exists" docker exec garage /garage bucket info go-euc
 if command -v aws >/dev/null 2>&1; then
   # Through nginx, as clients use it: a signed write, read and delete.

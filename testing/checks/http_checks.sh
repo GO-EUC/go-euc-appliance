@@ -110,6 +110,7 @@ expect "plain HTTP to :8086 refused by TLS listener" "400" "$(code "http://${IP}
 expect "S3 https://${IP}:3900/ without a key" "403" "$(code "https://${IP}:3900/")"
 expect "S3 bucket /go-euc/ on the web port without a key" "403" "$(code "${BASE}/go-euc/")"
 expect "S3 web interface /ui/ without login" "302" "$(code "${BASE}/ui/")"
+expect "S3 file browser /files/ without login" "302" "$(code "${BASE}/files/")"
 expect "Garage's /metrics isn't passed on" "302" "$(code "${BASE}/metrics")"
 expect "/portainer/" "200" "$(code "${BASE}/portainer/")"
 expect "/goeucweb/" "200" "$(code "${BASE}/goeucweb/")"

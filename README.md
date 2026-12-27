@@ -136,7 +136,7 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 - InfluxDB API for clients: `https://<appliance-ip>/influx`. nginx strips the `/influx` prefix; this is the URL in the Telegraf downloads and the Proxmox Metric Server "API Path Prefix".
 - Grafana: `https://<appliance-ip>/grafana/`
 - GO-EUC Web: `https://<appliance-ip>/goeucweb/`
-- S3 storage (Garage): `https://<appliance-ip>:3900` for S3 clients, `https://<appliance-ip>/ui/` for its web interface; see [docs/s3-storage.md](docs/s3-storage.md).
+- S3 storage (Garage): `https://<appliance-ip>:3900` for S3 clients, `https://<appliance-ip>/files/` to browse the files, `https://<appliance-ip>/ui/` for buckets and keys; see [docs/s3-storage.md](docs/s3-storage.md).
 - Portainer direct access remains available: `https://<appliance-ip>:9443`. Portainer is the tool for managing the appliance's containers, including the collectors.
 - InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries): `https://<appliance-ip>/api/v2/...` (token required).
 - The InfluxDB container isn't published on the host (nginx serves `:8086` with TLS), and Grafana (`3000`) is bound to localhost; use the HTTPS addresses above.

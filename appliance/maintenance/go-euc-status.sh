@@ -49,7 +49,7 @@ systemctl is-enabled go-euc-upgrade.timer >/dev/null 2>&1 && ok "daily upgrade t
 
 section "Containers"
 if command -v docker >/dev/null 2>&1; then
-  for c in goeuc-nginx influxdb grafana portainer goeucweb garage; do
+  for c in goeuc-nginx influxdb grafana portainer goeucweb garage s3manager; do
     st="$(docker inspect -f '{{.State.Status}} (restarts {{.RestartCount}}) {{.Config.Image}}' "$c" 2>/dev/null)"
     [[ "${st}" == running* ]] && ok "${c}: ${st}" || bad "${c}: ${st:-missing}   ->  docker logs ${c}"
   done
@@ -103,6 +103,7 @@ probe "Portainer" "200" "${web}/portainer/"
 probe "GO-EUC Web" "200" "${web}/goeucweb/"
 probe "S3 on :3900 asks for a key" "403" "https://127.0.0.1:3900/"
 probe "S3 web interface asks for login" "302" "${web}/ui/"
+probe "S3 file browser asks for login" "302" "${web}/files/"
 probe "landing page API backend" "200" "http://127.0.0.1:18080/api/collectors/nutanix/status"
 
 section "Recent errors"
@@ -118,7 +119,7 @@ cat <<EOF
   First boot / install      sudo journalctl -u go-euc-firstboot.service --no-pager | tail -100
                             sudo tail -100 ${LOG_FILE}
   Full appliance update     sudo tail -100 /var/log/go-euc-appliance-update.log
-  A container               sudo docker logs --tail 100 <goeuc-nginx|influxdb|grafana|portainer|goeucweb|garage>
+  A container               sudo docker logs --tail 100 <goeuc-nginx|influxdb|grafana|portainer|goeucweb|garage|s3manager>
   A collector               sudo go-euc-collector.sh <vsphere|nutanix|proxmox> status
   Credentials               sudo cat ${INSTALL_ROOT}/install-summary.txt   (or ${INSTALL_ROOT}/public/config.txt)
   Break-glass account       sudo cat /etc/go-euc/break-glass.env

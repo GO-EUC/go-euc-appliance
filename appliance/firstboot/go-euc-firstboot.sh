@@ -1590,6 +1590,11 @@ EOF
           <p>Buckets and access keys (Garage). S3 clients use port 3900; the keys and this page's admin token are in config.txt.</p>
           <span class="go">Open &rarr;</span>
         </a>
+        <a class="card tile" href="/files/">
+          <h3>S3 files</h3>
+          <p>Browse, upload, download and share the files in the S3 storage.</p>
+          <span class="go">Open &rarr;</span>
+        </a>
         <a class="card tile" href="/portainer/">
           <h3>Portainer</h3>
           <p>Manage the appliance's containers, including the collectors.</p>
