@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""GO-EUC appliance: S3 storage (Garage, https://garagehq.deuxfleurs.fr), one node on the appliance's own disk.
+
+    go-euc-s3.py prepare    write its settings, the nginx files and the compose service; starts nothing
+                            (step1_install_base.sh, before it starts the stack)
+    go-euc-s3.py apply      the same on a running appliance: checks and reloads nginx, publishes port 3900, starts Garage
+                            with its bucket and key, and adds them to config.txt. Changes only what is missing
+                            (step1_install_base.sh; go-euc-local-access.sh, so an appliance that updates gets it)
+    go-euc-s3.py publish    add the S3 section to config.txt and the install summary (first boot)
+    go-euc-s3.py upload-key NAME
+                            JSON: an access key called NAME that reads and writes the bucket go-euc and nothing else, made
+                            when there is none yet (go-euc-benchmarkle.py, for a GitHub environment)
+
+S3 API: https://<appliance>:3900, through nginx with the appliance's certificate. It has a port of its own because S3
+requests are signed over their host and path: a prefix such as /s3/ on the web port would break every signature.
+Clients use path-style addressing (https://<appliance>:3900/<bucket>/<key>).
+The bucket go-euc is also at https://<appliance>/go-euc/<key> on the web port (endpoint https://<appliance>, bucket
+go-euc: the path is the same, so signatures hold), for machines that only reach the public address, such as GitHub's
+runners through the GO-EUC tunnel. Garage refuses anything that isn't signed with a key. Other buckets: port 3900 only.
+File browser: /files/ on the web port (s3manager), behind the appliance's sign-in only: it holds an access key of its own
+(file-browser, stack/garage/files.env), so whoever is signed in can read, upload and delete. It shows the buckets that key
+may use: go-euc, and any other the key is given in the web interface.
+Web interface: /ui/ on the web port, with its admin API /v2/ (Garage has no base-path option), behind the appliance's
+sign-in and then Garage's admin token. Garage's other admin paths (/metrics needs no login) aren't passed on.
+
+On its first start this makes the bucket go-euc and an access key that may use it and create more buckets, once: they can
+be changed or deleted in the web interface afterwards. (Not with Garage's own --default-bucket: it wants its key on every
+start, and Garage stops starting once somebody deleted that key.) The secrets are in stack/garage/garage.env
+(root-only), the objects in stack/garage/data. Objects are NOT in restore points or exports: they can be far larger than everything else.
+"""
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+INSTALL_ROOT = "/opt/influx-grafana"
+STACK_DIR = os.path.join(INSTALL_ROOT, "stack")
+COMPOSE_FILE = os.path.join(STACK_DIR, "docker-compose.yml")
+GARAGE_DIR = os.path.join(STACK_DIR, "garage")
+ENV_FILE = os.path.join(GARAGE_DIR, "garage.env")
+TOML_FILE = os.path.join(GARAGE_DIR, "garage.toml")
+INITIALIZED = os.path.join(GARAGE_DIR, "initialized")  # the bucket and key were made: never again
+FILES_ENV = os.path.join(GARAGE_DIR, "files.env")  # the file browser's settings and access key
+FILES_INITIALIZED = os.path.join(GARAGE_DIR, "files-initialized")  # its key was made: never again
+NGINX_CONF = os.path.join(INSTALL_ROOT, "nginx/conf.d/default.conf")
+AUTH_DIR = os.path.join(INSTALL_ROOT, "nginx/auth")  # /etc/nginx/auth in the nginx container
+HTTP_CONF = os.path.join(AUTH_DIR, "garage-http.conf")
+SERVER_CONF = os.path.join(AUTH_DIR, "garage-server.conf")
+CONFIG_TXT = os.path.join(INSTALL_ROOT, "public/config.txt")
+SUMMARY = os.path.join(INSTALL_ROOT, "install-summary.txt")
+CONFIG_FILE = "/etc/go-euc/config.env"
+CONTAINERS_CMD = "/usr/local/bin/go-euc-containers.py"
+SSO_CMD = "/usr/local/bin/go-euc-sso.py"
+PUBLIC_URL_CMD = "/usr/local/bin/go-euc-public-url.sh"
+NGINX, CONTAINER, FILES = "goeuc-nginx", "garage", "s3manager"
+DEFAULT_IMAGES = {CONTAINER: "dxflrs/garage:v2.6.0", FILES: "cloudlena/s3manager:v0.13.0"}
+PORT = 3900
+REGION = "go-euc-lab"  # only a name, but clients must set it: it is part of every request's signature
+BUCKET = "go-euc"
+
+TOML = f"""# Garage (go-euc-s3.py). The secrets are in garage.env.
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "127.0.0.1:3901"
+
+[s3_api]
+s3_region = "{REGION}"
+api_bind_addr = "[::]:3900"
+
+[admin]
+api_bind_addr = "[::]:3903"
+"""
+
+# The names are looked up per request (Docker's DNS): nginx starts and keeps running without Garage, and finds it again
+# after an update gave it another address.
+RESOLVER = "resolver 127.0.0.11 valid=10s ipv6=off;"
+HTTP_NGINX = f"""# Generated by go-euc-s3.py: the S3 API (Garage) over TLS.
+server {{
+  listen {PORT} ssl;
+  listen [::]:{PORT} ssl;
+  server_name _;
+
+  ssl_certificate /etc/nginx/certs/cert.pem;
+  ssl_certificate_key /etc/nginx/certs/key.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_ciphers HIGH:!aNULL:!MD5;
+
+  # Objects of any size, streamed instead of written to nginx's disk first.
+  client_max_body_size 0;
+  proxy_request_buffering off;
+  proxy_buffering off;
+  # Object metadata (x-amz-meta-my_key) is signed: a dropped header is a refused request.
+  underscores_in_headers on;
+  {RESOLVER}
+
+  location / {{
+    set $goeuc_s3 http://garage:3900;
+    proxy_pass $goeuc_s3;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;  # signed, with the port
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+  }}
+}}
+"""
+
+
+# The bucket go-euc on the web port: the visitor's path and host as they are, because they are signed. An object opened
+# here is on the appliance's own web origin: the sandbox keeps an HTML file from acting as whoever is signed in.
+BUCKET_NGINX = f"""location ~ ^/{BUCKET}(/|$) {{
+    client_max_body_size 0;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    {RESOLVER}
+    set $goeuc_s3 http://garage:3900;
+    proxy_pass $goeuc_s3;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Cookie "";
+    proxy_hide_header Content-Security-Policy;
+    add_header Content-Security-Policy "sandbox" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}}
+"""
+
+# The file browser. Its links start with /files (ROOT_URL), its own paths don't. It has no login: the sign-in is the
+# only lock (with the basic auth of an appliance without the sign-in page). It refuses changes that another site asks for,
+# which it sees by the Host header.
+FILES_NGINX = f"""location = /files {{
+    return 301 /files/;
+}}
+location /files/ {{
+    auth_basic $goeuc_basic;
+    auth_basic_user_file /etc/nginx/auth/htpasswd;
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
+    client_max_body_size 0;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    {RESOLVER}
+    set $goeuc_files http://{FILES}:8080;
+    rewrite ^/files/(.*)$ /$1 break;
+    proxy_pass $goeuc_files;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}}
+"""
+
+
+def _admin_location(path):
+    return f"""location {path} {{
+    auth_request /goeuc-gate;
+    error_page 401 = @goeuc_signin;
+    {RESOLVER}
+    set $goeuc_s3_admin http://garage:3903;
+    proxy_pass $goeuc_s3_admin;
+    proxy_set_header Host $host;
+}}
+"""
+
+
+SERVER_NGINX = ("# Generated by go-euc-s3.py: the bucket and the file browser on the web port, Garage's web interface and the admin API it uses.\n"
+                + BUCKET_NGINX + FILES_NGINX + _admin_location("/ui/") + _admin_location("/v2/"))
+
+# default.conf's includes, after the sign-in's. A pattern: nginx also starts when the files aren't there.
+INCLUDES = (("include /etc/nginx/auth/sso-http.conf;\n", "include /etc/nginx/auth/garage-http*.conf;\n"),
+            ("  include /etc/nginx/auth/sso-server.conf;\n", "  include /etc/nginx/auth/garage-server*.conf;\n"))
+
+SERVICE = """  garage:
+    image: {image}
+    container_name: garage
+    restart: unless-stopped
+    command: ["/garage", "server", "--single-node"]
+    env_file: ./garage/garage.env
+    volumes:
+      - ./garage/garage.toml:/etc/garage.toml:ro
+      - ./garage/meta:/var/lib/garage/meta
+      - ./garage/data:/var/lib/garage/data
+    networks:
+      - monitoring_net
+
+"""
+
+FILES_SERVICE = """  s3manager:
+    image: {image}
+    container_name: s3manager
+    restart: unless-stopped
+    env_file: ./garage/files.env
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - monitoring_net
+
+"""
+
+
+class Fail(Exception):
+    pass
+
+
+def log(text):
+    print(f"[s3] {text}", flush=True)
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def write_new(path, text, mode):
+    """Writes a file when its content differs; True when it did."""
+    if read(path) == text:
+        return False
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(path + ".tmp", mode)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+def rewrite(path, text):
+    """Same inode (nginx's default.conf is bind-mounted as a file), owner and mode."""
+    with open(path, "r+", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.truncate()
+
+
+def run(*args, timeout=120):
+    try:
+        return subprocess.run(list(args), capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return subprocess.CompletedProcess(args, 124, "", str(err))
+
+
+def settings(path=ENV_FILE):
+    return dict(line.split("=", 1) for line in read(path).splitlines() if "=" in line and not line.startswith("#"))
+
+
+# ----------------------------------------------------------------------------- files
+
+def write_garage_files():
+    for name in ("", "meta", "data"):
+        os.makedirs(os.path.join(GARAGE_DIR, name), mode=0o700, exist_ok=True)
+    if not settings().get("S3_SECRET_KEY"):
+        write_new(ENV_FILE, "# Garage's secrets (go-euc-s3.py)\n"
+                  f"GARAGE_RPC_SECRET={secrets.token_hex(32)}\n"
+                  f"GARAGE_ADMIN_TOKEN={secrets.token_hex(32)}\n"
+                  f"S3_ACCESS_KEY=GK{secrets.token_hex(12)}\n"
+                  f"S3_SECRET_KEY={secrets.token_hex(32)}\n", 0o600)
+    return write_new(TOML_FILE, TOML, 0o644)
+
+
+def write_files_env():
+    """The file browser's settings; True when they changed. The links it makes to share a file are for the public
+    address (only the bucket go-euc answers there), or port 3900 when there is none."""
+    s = settings(FILES_ENV)
+    public = dict(line.split("=", 1) for line in run(PUBLIC_URL_CMD).stdout.splitlines() if "=" in line)
+    ip = (run("hostname", "-I").stdout.split() or [""])[0]
+    link = public.get("PUBLIC_BASE") if public.get("PUBLIC_SOURCE", "ip") != "ip" else ip and f"https://{ip}:{PORT}"
+    return write_new(FILES_ENV, "# The S3 file browser, /files/ (go-euc-s3.py)\n"
+                     f"S3_1_NAME=appliance\nS3_1_ENDPOINT=garage:3900\nS3_1_USE_SSL=false\nS3_1_REGION={REGION}\n"
+                     "S3_1_BUCKET_LOOKUP=Path\n"
+                     f"S3_1_ACCESS_KEY_ID={s.get('S3_1_ACCESS_KEY_ID') or 'GK' + secrets.token_hex(12)}\n"
+                     f"S3_1_SECRET_ACCESS_KEY={s.get('S3_1_SECRET_ACCESS_KEY') or secrets.token_hex(32)}\n"
+                     + (f"S3_1_PRESIGN_URL={link}\n" if link else "") + "ROOT_URL=/files\n", 0o600)
+
+
+def write_nginx_files():
+    os.makedirs(AUTH_DIR, exist_ok=True)
+    changed = [write_new(HTTP_CONF, HTTP_NGINX, 0o644), write_new(SERVER_CONF, SERVER_NGINX, 0o644)]
+    text = new = read(NGINX_CONF)
+    for anchor, include in INCLUDES:
+        if include not in new and anchor in new:
+            new = new.replace(anchor, anchor + include, 1)
+    if new != text:
+        rewrite(NGINX_CONF, new)
+    return any(changed) or new != text
+
+
+def image(key):
+    r = run(CONTAINERS_CMD, "ref", key)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else DEFAULT_IMAGES[key]
+
+
+def patch_compose():
+    """The garage and s3manager services and nginx's port 3900 in the compose file (once); True when the port is new."""
+    text = new = read(COMPOSE_FILE)
+    for key, service in ((CONTAINER, SERVICE), (FILES, FILES_SERVICE)):
+        if f"\n  {key}:\n" not in new:
+            new = new.replace("\n  nginx:\n", "\n" + service.format(image=image(key)) + "  nginx:\n", 1)
+    port = f'      - "{PORT}:{PORT}"\n'
+    if port not in new:
+        new = new.replace('      - "8086:8086"\n', '      - "8086:8086"\n' + port, 1)
+    if "\n  garage:\n" not in new or port not in new:
+        raise Fail(f"{COMPOSE_FILE} has no nginx service to add S3 to.")
+    if new != text:
+        rewrite(COMPOSE_FILE, new)
+    return port not in text
+
+
+# ----------------------------------------------------------------------------- the running appliance
+
+def container_state(name):
+    r = run("docker", "inspect", "-f", "{{.State.Status}}", name)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def compose_up(service):
+    r = run("docker", "compose", "-f", COMPOSE_FILE, "up", "-d", "--no-deps", service, timeout=900)
+    if r.returncode != 0:
+        raise Fail(f"Starting {service} failed: {(r.stderr or r.stdout).strip()[-300:]}")
+
+
+def apply_nginx():
+    """nginx's files, checked and loaded; everything back when nginx refuses them."""
+    before = {path: read(path) for path in (NGINX_CONF, HTTP_CONF, SERVER_CONF)}
+    if not write_nginx_files() or container_state(NGINX) != "running":
+        return
+    r = run("docker", "exec", NGINX, "nginx", "-t")
+    if r.returncode != 0:
+        rewrite(NGINX_CONF, before[NGINX_CONF])
+        for path in (HTTP_CONF, SERVER_CONF):
+            if before[path]:
+                write_new(path, before[path], 0o644)
+            else:
+                os.remove(path)
+        raise Fail(f"nginx rejected the S3 configuration, it is unchanged: {(r.stderr or r.stdout).strip()[-300:]}")
+    run("docker", "exec", NGINX, "nginx", "-s", "reload")
+
+
+def admin(path, body=None):
+    """Garage's admin API, on the container's own address: (status, answer)."""
+    r = run("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", CONTAINER)
+    ip = (r.stdout.split() or [""])[0]
+    if not ip:
+        return 0, {}
+    req = urllib.request.Request(f"http://{ip}:3903{path}", data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": f"Bearer {settings().get('GARAGE_ADMIN_TOKEN', '')}",
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read()
+            return resp.status, json.loads(raw) if raw[:1] in (b"{", b"[") else {}
+    except urllib.error.HTTPError as err:
+        return err.code, {"message": err.read().decode("utf-8", "replace")[:200]}
+    except (OSError, ValueError) as err:
+        return 0, {"message": str(err)}
+
+
+def wait_healthy(seconds=60):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if admin("/health")[0] == 200:
+            return
+        time.sleep(2)
+    raise Fail("Garage doesn't answer: docker logs garage")
+
+
+def call(path, body=None, exists_ok=False):
+    code, answer = admin(path, body)
+    if code != 200 and not (exists_ok and code == 409):
+        raise Fail(f"Garage refused {path.split('?')[0]} (HTTP {code}): {answer.get('message', '') if isinstance(answer, dict) else ''}")
+    return answer
+
+
+def allow_bucket(key, owner):
+    bucket = call(f"/v2/GetBucketInfo?globalAlias={BUCKET}")
+    call("/v2/AllowBucketKey", {"bucketId": bucket["id"], "accessKeyId": key,
+                                "permissions": {"read": True, "write": True, "owner": owner}})
+
+
+def upload_key(name):
+    """Looked up by its name and read back from Garage, so nothing else keeps the secret."""
+    found = next((k["id"] for k in call("/v2/ListKeys") if k.get("name") == name and not k.get("expired")), None)
+    key = call(f"/v2/GetKeyInfo?id={found}&showSecretKey=true") if found else call("/v2/CreateKey", {"name": name})
+    allow_bucket(key["accessKeyId"], owner=False)
+    return {"ok": True, "access_key": key["accessKeyId"], "secret_key": key["secretAccessKey"], "bucket": BUCKET,
+            "region": REGION, "new": not found}
+
+
+def initialize():
+    """The first bucket and access key, once. After a half-finished try, what exists already (409) is fine."""
+    key = settings()["S3_ACCESS_KEY"]
+    call("/v2/ImportKey", {"accessKeyId": key, "secretAccessKey": settings()["S3_SECRET_KEY"], "name": "appliance"}, True)
+    call(f"/v2/UpdateKey?id={key}", {"allow": {"createBucket": True}})
+    call("/v2/CreateBucket", {"globalAlias": BUCKET}, True)
+    allow_bucket(key, owner=True)
+    write_new(INITIALIZED, "The first bucket and key were made (go-euc-s3.py).\n", 0o600)
+    log(f"Made the bucket {BUCKET} and its access key")
+
+
+def initialize_files():
+    """The file browser's key, once. A bucket somebody deleted is no reason to fail."""
+    s = settings(FILES_ENV)
+    key = s["S3_1_ACCESS_KEY_ID"]
+    call("/v2/ImportKey", {"accessKeyId": key, "secretAccessKey": s["S3_1_SECRET_ACCESS_KEY"], "name": "file-browser"}, True)
+    call(f"/v2/UpdateKey?id={key}", {"allow": {"createBucket": True}})
+    if admin(f"/v2/GetBucketInfo?globalAlias={BUCKET}")[0] != 404:
+        allow_bucket(key, owner=False)
+    write_new(FILES_INITIALIZED, "The file browser's key was made (go-euc-s3.py).\n", 0o600)
+
+
+def apply():
+    if not os.path.exists(COMPOSE_FILE) or not os.path.exists(NGINX_CONF):
+        return  # first boot hasn't got that far: step1_install_base.sh does it
+    settings_changed = write_garage_files()
+    files_changed = write_files_env()
+    apply_nginx()
+    port_added = patch_compose()
+    state = container_state(CONTAINER)
+    if not state or (settings_changed and state == "running"):  # one that somebody stopped stays stopped
+        log("Starting S3 storage (Garage)")
+        compose_up("garage")
+        if state:  # a changed garage.toml is no reason for compose to restart it
+            run("docker", "restart", CONTAINER)
+        state = "running"
+    if state == "running" and not os.path.exists(INITIALIZED):
+        wait_healthy()
+        initialize()
+    if port_added:
+        log(f"Publishing port {PORT}: nginx restarts")
+        compose_up("nginx")
+        if os.path.exists(SSO_CMD):  # Grafana trusts nginx by its address, which may have changed
+            run(SSO_CMD, "apply", timeout=600)
+    publish()
+    # Last: the storage works without its file browser.
+    if state == "running" and not os.path.exists(FILES_INITIALIZED):
+        wait_healthy()
+        initialize_files()
+    state = container_state(FILES)
+    if not state or (files_changed and state == "running"):
+        log("Starting the S3 file browser (s3manager)")
+        compose_up(FILES)
+
+
+def publish():
+    """The S3 section of config.txt and the install summary (once: address and port changes keep them current)."""
+    s = settings()
+    if not s:
+        return
+    ip = (run("hostname", "-I").stdout.split() or ["<unknown>"])[0]
+    ports = re.findall(r"^APPLIANCE_HTTPS_PORT=['\"]?(\d+)", read(CONFIG_FILE), re.M)
+    web = f"https://{ip}" + (f":{ports[-1]}" if ports and ports[-1] != "443" else "")
+    endpoint = f"https://{ip}:{PORT}"
+    key, secret, token = (s.get(k, "") for k in ("S3_ACCESS_KEY", "S3_SECRET_KEY", "GARAGE_ADMIN_TOKEN"))
+    text = read(CONFIG_TXT)
+    if text and "\nS3\n" not in text:
+        rewrite(CONFIG_TXT, text.rstrip("\n") + f"\n\nS3\nEndpoint={endpoint}\nRegion={REGION}\nBucket={BUCKET}\n"
+                f"AccessKey={key}\nSecretKey={secret}\nPathStyle=true\nWebURL={web}/ui/\nAdminToken={token}\n")
+    text = read(SUMMARY)
+    if text and "\nS3 storage (Garage)\n" not in text:
+        block = (f"S3 storage (Garage)\n  Endpoint:   {endpoint}  (path-style, region {REGION})\n  Bucket:     {BUCKET}\n"
+                 f"  Access key: {key}\n  Secret key: {secret}\n  Web:        {web}/ui/\n  Web admin token: {token}\n\n")
+        rewrite(SUMMARY, text.replace("Credential files\n", block + "Credential files\n", 1))
+
+
+def prepare():
+    write_garage_files()
+    write_files_env()
+    write_nginx_files()
+    patch_compose()
+
+
+def main():
+    commands = {"prepare": prepare, "apply": apply, "publish": publish}
+    with_key = len(sys.argv) == 3 and sys.argv[1] == "upload-key" and sys.argv[2]
+    if not with_key and (len(sys.argv) != 2 or sys.argv[1] not in commands):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        os.execvp("sudo", ["sudo", sys.executable, *sys.argv])
+    if with_key:
+        try:
+            print(json.dumps(upload_key(sys.argv[2])))
+            return 0
+        except (Fail, OSError, KeyError) as err:
+            print(json.dumps({"ok": False, "message": str(err)}))
+            return 1
+    try:
+        commands[sys.argv[1]]()
+    except (Fail, OSError) as err:
+        log(f"FAILED: {err}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

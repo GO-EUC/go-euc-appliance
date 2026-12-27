@@ -46,6 +46,7 @@ WORKDIR /runner
 ENV RUNNER_ALLOW_RUNASROOT=0 \
     TF_IN_AUTOMATION=1 \
     ANSIBLE_HOST_KEY_CHECKING=False \
+    GO_EUC_CLAUDE_SOCKET=/run/go-euc-claude/analysis.sock \
     NO_COLOR=1
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/runner/run.sh"]

@@ -36,5 +36,6 @@ fi
 if [[ -x "${GRAFANA_URL_SCRIPT}" ]]; then
   "${GRAFANA_URL_SCRIPT}" || true
 fi
+[[ -x /usr/local/bin/go-euc-s3.py ]] && /usr/local/bin/go-euc-s3.py apply || true  # the file browser's share links
 
 echo "[le-deploy-hook] Installed certificate from ${lineage} and reloaded nginx."

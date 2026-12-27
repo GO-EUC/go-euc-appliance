@@ -6,7 +6,7 @@
 #   sudo go-euc-set-ports <http> <https>  any other pair
 #   ... [--no-restart]                    only write the settings (used by first boot)
 #
-# InfluxDB's TLS port (8086), Portainer (9443) and SSH (22) do not change. Updates
+# InfluxDB's TLS port (8086), S3 (3900), Portainer (9443) and SSH (22) do not change. Updates
 # /etc/go-euc/config.env (APPLIANCE_HTTP_PORT / APPLIANCE_HTTPS_PORT), the nginx redirect,
 # the Docker Compose port mapping, the Telegraf downloads, config.txt and the install summary,
 # then recreates the nginx container. The landing page calls this through its API.
@@ -39,7 +39,7 @@ for p in "${http}" "${https}"; do
     echo "[ports] invalid port '${p}'" >&2; exit 64
   fi
   case "${p}" in
-    22|3000|8086|9443|18080) echo "[ports] port ${p} is already used by the appliance" >&2; exit 64 ;;
+    22|3000|3900|8086|9443|18080) echo "[ports] port ${p} is already used by the appliance" >&2; exit 64 ;;
   esac
 done
 [[ "${http}" != "${https}" ]] || { echo "[ports] HTTP and HTTPS ports must differ" >&2; exit 64; }
@@ -123,6 +123,7 @@ if [[ "${RESTART}" == true && -f "${STACK_FILE}" ]]; then
   echo "[ports] nginx restarted"
   # With a Let's Encrypt domain, Grafana's own URL carries the port too.
   [[ -x "${GRAFANA_URL_SCRIPT}" ]] && "${GRAFANA_URL_SCRIPT}" || true
+  [[ -x /usr/local/bin/go-euc-s3.py ]] && /usr/local/bin/go-euc-s3.py apply || true  # the file browser's share links
 fi
 suffix=""; [[ "${https}" != 443 ]] && suffix=":${https}"
 echo "[ports] The appliance is now at https://${ip}${suffix}/  (router: forward external ${http} -> ${http} and ${https} -> ${https})"

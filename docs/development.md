@@ -10,7 +10,7 @@ Maintainer documentation: how the appliance image is built, released and tested.
 | `appliance/firstboot/` | First-boot provisioning, `config.env.example` |
 | `appliance/maintenance/` | Tools installed in `/usr/local/bin`: updates, collectors, status, backup/restore, Telegraf publishing, local access, Let's Encrypt hook, dashboard normaliser, API backend |
 | `appliance/collectors/` | Telegraf configs for the infrastructure collectors |
-| `scripts/step1_install_base.sh` | The installer first boot runs: Docker, Portainer, InfluxDB, Grafana, nginx, GO-EUC Web |
+| `scripts/step1_install_base.sh` | The installer first boot runs: Docker, Portainer, InfluxDB, Grafana, nginx, GO-EUC Web, S3 storage (Garage, through `go-euc-s3.py`) |
 | `Telegraf/` | Windows Telegraf config templates and install guide (published under `/telegraf/` on the appliance) |
 | `Dashboards.zip` | Grafana dashboard bundle (published to Azure on `main` builds) |
 | `terraform/` | Azure prerequisites for CI (storage, OIDC identity); see [terraform/README.md](../terraform/README.md) |

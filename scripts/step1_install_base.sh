@@ -685,6 +685,12 @@ networks:
     name: monitoring_net
 YAML
 
+# S3 storage (Garage): its service, nginx's port 3900 and their settings (go-euc-s3.py, the appliance's tool).
+GARAGE_STATUS="not-installed"
+if [[ -x /usr/local/bin/go-euc-s3.py ]]; then
+  /usr/local/bin/go-euc-s3.py prepare && GARAGE_STATUS="prepared" || GARAGE_STATUS="prepare-failed"
+fi
+
 # --- Start services and apply readiness checks ---
 echo "==> Starting core stack (influxdb + grafana + nginx)"
 docker compose -f "${STACK_DIR}/docker-compose.yml" up -d influxdb grafana nginx
@@ -700,6 +706,18 @@ for _ in 1 2 3; do
   GOEUCWEB_STATUS="pull-or-start-failed"
   sleep 5
 done
+
+if [[ "${GARAGE_STATUS}" == "prepared" ]]; then
+  echo "==> Starting S3 storage (Garage, best effort)"
+  for _ in 1 2 3; do
+    if /usr/local/bin/go-euc-s3.py apply; then
+      GARAGE_STATUS="ready"
+      break
+    fi
+    GARAGE_STATUS="pull-or-start-failed"
+    sleep 5
+  done
+fi
 
 echo "==> Waiting for InfluxDB and Grafana readiness"
 if wait_for_influx 90 2; then
@@ -735,6 +753,8 @@ echo "- InfluxDB: https://<vm-ip>:8086/ (API also at https://<vm-ip>/influx)"
 echo "- Portainer: https://<vm-ip>/portainer/"
 echo "- GO-EUC Web: https://<vm-ip>/goeucweb/"
 echo "  - status:   ${GOEUCWEB_STATUS}"
+echo "- S3 storage (Garage): https://<vm-ip>:3900 (web interface: https://<vm-ip>/ui/)"
+echo "  - status:   ${GARAGE_STATUS}"
 echo "- Portainer direct: https://<vm-ip>:9443 (InfluxDB/Grafana direct ports are localhost-only)"
 echo "  - username: ${PORTAINER_ADMIN_USER}"
 echo "  - password: ${PORTAINER_PASSWORD_DISPLAY}"

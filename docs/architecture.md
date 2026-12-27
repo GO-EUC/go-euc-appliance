@@ -21,11 +21,13 @@ flowchart LR
             api["API backend<br/>go-euc-webfiles.py<br/>Unix socket + 127.0.0.1:18080"]
         end
         subgraph docker["Docker network monitoring_net"]
-            nginx["nginx (goeuc-nginx)<br/>:80 :443 :8086<br/>(alternative: :8080 :4443 :8086)"]
+            nginx["nginx (goeuc-nginx)<br/>:80 :443 :3900 :8086<br/>(alternative: :8080 :4443)"]
             influx[("InfluxDB 2<br/>influxdb:8086")]
             grafana["Grafana<br/>grafana:3000"]
             portainer["Portainer<br/>portainer:9443"]
             goeucweb["GO-EUC Web<br/>goeucweb:8080"]
+            garage[("S3 storage (Garage)<br/>garage:3900 :3903")]
+            s3m["S3 file browser (s3manager)<br/>s3manager:8080"]
             coll["Collectors (optional)<br/>telegraf-vsphere / -nutanix / -proxmox"]
         end
     end
@@ -48,6 +50,9 @@ flowchart LR
     nginx --> influx
     nginx --> portainer
     nginx --> goeucweb
+    nginx --> garage
+    nginx --> s3m
+    s3m --> garage
     nginx -- "/api/ via Unix socket" --> api
 
     grafana -- "Flux queries" --> influx
@@ -57,8 +62,8 @@ flowchart LR
     coll -- "polls" --> pve
 ```
 
-- **One way in:** nginx is the only container published on ports 80, 443 and 8086 (8080, 4443 and 8086 with the alternative ports). It terminates TLS (self-signed or Let's Encrypt) and routes requests to the containers on the internal Docker network.
-- **Not reachable from outside:** InfluxDB and GO-EUC Web aren't published on the host. Grafana listens on `127.0.0.1:3000` only. The landing page's API backend runs on the host, and nginx reaches it through a Unix socket (`/opt/influx-grafana/run/api.sock`), so it never listens on the network.
+- **One way in:** nginx is the only container published on ports 80, 443, 3900 and 8086 (8080 and 4443 instead of 80 and 443 with the alternative ports). It terminates TLS (self-signed or Let's Encrypt) and routes requests to the containers on the internal Docker network.
+- **Not reachable from outside:** InfluxDB, Garage and GO-EUC Web aren't published on the host. Grafana listens on `127.0.0.1:3000` only. The landing page's API backend runs on the host, and nginx reaches it through a Unix socket (`/opt/influx-grafana/run/api.sock`), so it never listens on the network.
 - **Portainer** is the exception: it's also published directly on 9443, its own HTTPS port.
 - **The ISO server** (`go-euc-iso-server`, a host service) serves the Windows installation ISOs on 8090 outside nginx, because Prism Central downloads them and can't log in. It is read-only, serves only those ISOs (Windows and the Nutanix VirtIO drivers), answers only private (local-network) addresses and runs as an unprivileged, sandboxed systemd user. See [Testing with benchmarkle](testing-with-benchmarkle.md#on-prem-providers).
 
@@ -70,6 +75,7 @@ flowchart LR
 | 80 (alternative: 8080) | nginx | Redirects to HTTPS; Let's Encrypt HTTP validation (`/.well-known/acme-challenge/`) | browsers; Let's Encrypt (from the internet) |
 | 443 (alternative: 4443) | nginx | Landing page, Grafana, Portainer, GO-EUC Web, InfluxDB API (`/influx` and `/api/v2`), API backend | browsers; Telegraf clients; Proxmox Metric Server; test tooling |
 | 8086 | nginx | InfluxDB UI and API over TLS (whole host:port is InfluxDB) | tools that want InfluxDB at the root of a host:port (the UI is also at `/influx/` on 443) |
+| 3900 | nginx | [S3 storage](s3-storage.md) (Garage) over TLS; its own port because S3 signatures cover the path, so a prefix would break them | S3 clients |
 | 9443 | Portainer | Portainer direct (HTTPS) | admins (optional) |
 | 8090 | host (`go-euc-iso-server`) | Windows installation ISOs, plain HTTP, read-only, private addresses only | Prism Central (Nutanix CE image builds) |
 | 3000 | `127.0.0.1` only | Grafana (local health checks) | the appliance itself |
@@ -86,6 +92,7 @@ flowchart LR
     c["Client"] --> p80[":80 (or :8080)"]
     c --> p443[":443 (or :4443)"]
     c --> p8086[":8086"]
+    c --> p3900[":3900"]
 
     p80 -- "/.well-known/acme-challenge/" --> acme["ACME web root"]
     p80 -- "everything else" --> redirect["301 to https"]
@@ -100,6 +107,10 @@ flowchart LR
     p443 -- "/portainer/  (prefix stripped)" --> pt["portainer:9443/"]
     p443 -- "/goeucweb/" --> gw["goeucweb:8080/"]
 
+    p443 -- "/ui/, /v2/  (login)" --> s3ui["garage:3903"]
+    p443 -- "/go-euc/  (S3 key)" --> s3
+    p443 -- "/files/  (login, prefix stripped)" --> s3m["s3manager:8080"]
+    p3900 -- "/ (everything)" --> s3["garage:3900"]
     p8086 -- "/ (everything)" --> i2["influxdb:8086"]
 ```
 
@@ -116,6 +127,9 @@ flowchart LR
 | `/api/v2/` | InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries) | InfluxDB token |
 | `/ping`, `/ready`, `/health` | InfluxDB's health checks at the root (exact paths): clients ping before they write, the web UI checks `/health` | none, as on InfluxDB itself |
 | `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
+| `/go-euc/` | the S3 bucket `go-euc` (same path as on 3900, so signatures hold), for GitHub's runners | none; Garage checks each request's signature |
+| `/files/` | the S3 file browser, s3manager (prefix stripped; `ROOT_URL` makes its links) | appliance login; from outside, only Google. It has no login of its own |
+| `/ui/`, `/v2/` | Garage's web interface and the admin API it uses (fixed paths: Garage has no base-path setting) | appliance login; then Garage's admin token |
 | `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 
 The InfluxDB **web UI** runs under `/influx/`: InfluxDB has no base-path option, so nginx rewrites the UI's page and script loader (`sub_filter`) to load from `/influx/`; the UI's own API calls go to `/api/v2/` and its health check to `/health`. Through a reverse proxy or the GO-EUC tunnel it works the same way. `https://<appliance>:8086/` still serves InfluxDB at the root of a host:port, for tools that need that.
@@ -184,7 +198,7 @@ flowchart LR
 | 2. Reverse proxy (one public IP shared with other services) | 80, 443 → proxy; proxy sends `goeuc.example.com` to `https://appliance:443` | standard 80/443 (or 4443) | on the proxy; the appliance keeps its self-signed certificate |
 | 3. Alternative ports (80/443 already in use) | 8080 → appliance:8080, 4443 → appliance:4443; public address `https://goeuc.example.com:4443/` | alternative 8080/4443 | self-signed, or Let's Encrypt only if whatever owns port 80 passes `/.well-known/acme-challenge/` to appliance:8080 |
 
-Never forward 22, 9443 or 8086; use a VPN for remote administration.
+Never forward 22, 3900, 9443 or 8086; use a VPN for remote administration.
 
 Things to know before forwarding:
 - The landing page, `/telegraf/` and `/api/` stay behind the appliance login. Grafana and Portainer use their own logins, and the InfluxDB API (`/influx`, `/api/v2`) needs a token.
@@ -210,7 +224,7 @@ Things to know before forwarding:
 | `iam.amazonaws.com`, `s3.<region>.amazonaws.com`, `ec2.<region>.amazonaws.com`, `servicequotas.<region>.amazonaws.com` | 443 | Cloud Providers → AWS: `scripts/aws/Setup.ps1` (IAM, S3); region list and the Research Builder's AWS check (EC2, Service Quotas), read-only |
 | `accounts.google.com`, `oauth2.googleapis.com`, `sdk.cloud.google.com` | 443 | Cloud Providers → Google Cloud: `gcloud auth login` (the browser shows the code on `sdk.cloud.google.com`) and token refresh |
 | `compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `serviceusage.googleapis.com`, `iam.googleapis.com`, `storage.googleapis.com` | 443 | Cloud Providers → Google Cloud: `scripts/gcp/Setup.ps1` (project, billing, APIs, workload identity, service account, state bucket); region list and the Research Builder's Google Cloud check (Compute Engine, read-only) |
-| `api.anthropic.com` | 443 | Setup → 4 Claude: checking the Claude token; the Research Builder's *Ask Claude* (Claude Code on the member's Claude seat) |
+| `api.anthropic.com` | 443 | Setup → 4 Claude: checking the Claude token; the Research Builder's *Ask Claude* and benchmarkle's analysis on the self-hosted runner (Claude Code on the member's Claude seat) |
 | `claude.ai` and the download host its installer names | 443 | Claude Code's installer and its download (first boot, full update) |
 | vCenter (your lab) and its ESXi hosts | 443 | On-Prem Providers → VMware vSphere: the wizard (REST, read-only) and benchmarkle's `Setup.ps1` / `Test-Environment.ps1` in the runner image; Packer uploads ISOs to the datastore through the hosts |
 | `region1.v2.argotunnel.com`, `region2.v2.argotunnel.com` | 7844 (TCP and UDP) | GO-EUC tunnel: `cloudflared` (container `goeuc-cloudflared`) connects to Cloudflare |

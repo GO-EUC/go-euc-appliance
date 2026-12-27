@@ -33,7 +33,7 @@ Steps 1 to 3 (public host name, web ports, certificates) are described in [Exter
 
 ### 4 Claude (GO-EUC Team seat)
 
-On your own computer, with Claude Code signed in to your GO-EUC account, run `claude setup-token` and paste the token it prints (`sk-ant-oat...`, valid for a year) on the card. Saving it needs a sign-in with *Continue with Google* (your GO-EUC account): the token is a seat of GO-EUC's Team plan, so the appliance records whose it is. The appliance checks the token with one small Claude Code request and stores it root-only in `credentials.env`, never in `config.txt`. *Remove* deletes it from the appliance; revoke it in your Claude account settings too. The Research Builder's *Ask Claude* uses it ([below](#ask-claude)).
+On your own computer, with Claude Code signed in to your GO-EUC account, run `claude setup-token` and paste the token it prints (`sk-ant-oat...`, valid for a year) on the card. Saving it needs a sign-in with *Continue with Google* (your GO-EUC account): the token is a seat of GO-EUC's Team plan, so the appliance records whose it is. The appliance checks the token with one small Claude Code request and stores it root-only in `credentials.env`, never in `config.txt`. *Remove* deletes it from the appliance; revoke it in your Claude account settings too. The Research Builder's *Ask Claude* uses it ([below](#ask-claude)), and so does benchmarkle's analysis when it runs on this appliance's self-hosted runner.
 
 **Connect your own Claude Code to this appliance** (on the same card): *Make a token* shows a `claude mcp add` command once. Claude Code on your computer can then hand Testing work to the appliance: design a research with the appliance's agent, check it, open the pull request, start and follow runs, asking you before each step unless you allow it. The MCP server (`https://<appliance>/mcp`) answers on the appliance's own network only. With a self-signed certificate, start Claude Code with `NODE_EXTRA_CA_CERTS` pointing at a copy of the appliance's certificate.
 
@@ -57,8 +57,8 @@ Then, under **Your environment** in the same card, enter your full name and the 
 | InfluxDB buckets | `Tests`, `Performance` and `OBUX` exist (`OBUX` is created if needed) |
 | InfluxDB token | a token for this environment with read and write on those three buckets (reused when you run it again, as long as it still covers them) |
 | GitHub environment | `<your-name>` in GO-EUC/benchmarkle |
-| Secrets | `INFLUXDB_TOKEN` |
-| Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (required; *Run research* refuses an environment without it) |
+| Secrets | `INFLUXDB_TOKEN`; `S3_ACCESS_KEY` and `S3_SECRET_KEY` (a key for this environment, for the bucket `go-euc` only) |
+| Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (required; *Run research* refuses an environment without it); `S3_ENDPOINT`, `S3_BUCKET` and `S3_REGION` for uploads to the appliance's [S3 storage](s3-storage.md#from-github-benchmarkle) (optional: runs don't need them) |
 
 These are shared by every cloud and Nutanix CE. Run it again whenever you change the public host name or the web ports.
 
@@ -226,7 +226,7 @@ The *Run a research* card links to benchmarkle's guides for writing your own res
 Pick a research file (read live from the repository), then:
 
 - **Validate only** (ticked by default): checks the research file in GitHub Actions without creating anything. Use it first.
-- **Analyse afterwards**: benchmarkle's analysis of the run: the statistics, and a written conclusion and charts when benchmarkle's Claude login works (workload identity federation: repository variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID`, set once for benchmarkle, not by the appliance). Without it the analysis gives the statistics only.
+- **Analyse afterwards**: benchmarkle's analysis of the run: the statistics, and a written conclusion and charts. With the self-hosted runner (environment variable `SELF_HOSTED_RUNNER` = `true`) it runs on this appliance and Claude Code writes them on your Claude seat; otherwise it runs on GitHub, with benchmarkle's own Claude login (workload identity federation: repository variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID`, set once for benchmarkle, not by the appliance). Without it the analysis gives the statistics only.
 
 A real run needs the shared settings from step 5 (`INFLUXDB_TOKEN`, `INFLUX_URL`, `INFLUX_ORG`) **and the variables of the research's cloud** from Cloud Providers (the six Azure variables; `AWS_ROLE_ARN`, `AWS_REGION` and `TF_STATE_BUCKET`; or the four `GCP_*` variables). A **Nutanix CE** research (`"cloud": "nutanix"`) needs the Nutanix settings from *On-Prem Providers → Nutanix CE* instead, and this appliance's self-hosted runner registered for your environment and online (*Setup step 5*): its jobs run there, and an offline runner would leave them waiting in GitHub's queue. Its first run of an image builds that image first (1 to 3 hours); `research/nutanix-environment-test.json` (one Windows Server 2025 VM) proves the whole path end to end. Under the list, the card says what the selected research's cloud still needs; the appliance checks this on GitHub and refuses a real run until it's there. Untick *Validate only* for a real run. The page asks for confirmation: a real run deploys the research's VMs in your subscription or account, which costs money until they are destroyed (always, also on failure). *Recent runs* lists your environment's runs with links to GitHub.
 

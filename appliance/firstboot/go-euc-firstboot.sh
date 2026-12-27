@@ -1006,6 +1006,7 @@ EOF
 # InfluxDB UI and API on InfluxDB's usual port, over TLS (for tools that want InfluxDB at the
 # root of a host:port). The web UI also runs under /influx/ on the web server, below.
 include /etc/nginx/auth/sso-http.conf;
+include /etc/nginx/auth/garage-http*.conf;
 
 # GO-EUC Web: the image since December 2026 (nginx, unprivileged) listens on 8080; the older one on 80. Both are
 # listed so the site keeps working whichever image runs (go-euc-local-access.sh adds this to older configs).
@@ -1070,6 +1071,7 @@ server {
   }
 
   include /etc/nginx/auth/sso-server.conf;
+  include /etc/nginx/auth/garage-server*.conf;
 
   location /grafana/ {
     auth_request /goeuc-gate;
@@ -1583,6 +1585,16 @@ EOF
           <p>Time-series database (Tests, Performance, OBUX and Proxmox buckets), with its own login.</p>
           <span class="go">Open &rarr;</span>
         </a>
+        <a class="card tile" href="/ui/">
+          <h3>S3 storage</h3>
+          <p>Buckets and access keys (Garage). S3 clients use port 3900; the keys and this page's admin token are in config.txt.</p>
+          <span class="go">Open &rarr;</span>
+        </a>
+        <a class="card tile" href="/files/">
+          <h3>S3 files</h3>
+          <p>Browse, upload, download and share the files in the S3 storage.</p>
+          <span class="go">Open &rarr;</span>
+        </a>
         <a class="card tile" href="/portainer/">
           <h3>Portainer</h3>
           <p>Manage the appliance's containers, including the collectors.</p>
@@ -1746,7 +1758,7 @@ EOF
             <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
           </details>
           <h4>Your environment</h4>
-          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1) and a token for its Tests, Performance and OBUX buckets. Run it again after changing the public host name.</p>
+          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1) and a token for its Tests, Performance and OBUX buckets, and with a key to upload files to its S3 storage. Run it again after changing the public host name.</p>
           <form id="envForm">
             <label for="bmName">Your full name</label>
             <input id="bmName" name="name" type="text" placeholder="Jane Doe">
@@ -2137,7 +2149,7 @@ EOF
       </div>
       <div class="card span" id="bkCard">
         <h3>Backups <span id="bkBadge" class="badge">checking...</span></h3>
-        <p>A <strong>restore point</strong> holds the InfluxDB, Grafana and Portainer data and the container versions of one moment. One is made before every container update and appliance release (the newest 5 of those are kept), and whenever you make one. Restoring it puts the data and versions back exactly as they were, on this appliance. An <strong>export</strong> is for moving to a new appliance: upload it there and import it. <strong>Appliance files</strong> are the scripts and pages an appliance release replaced. A backup holds the appliance's data and passwords: downloads are logged, keep the file private.</p>
+        <p>A <strong>restore point</strong> holds the InfluxDB, Grafana and Portainer data (not the S3 storage's objects) and the container versions of one moment. One is made before every container update and appliance release (the newest 5 of those are kept), and whenever you make one. Restoring it puts the data and versions back exactly as they were, on this appliance. An <strong>export</strong> is for moving to a new appliance: upload it there and import it. <strong>Appliance files</strong> are the scripts and pages an appliance release replaced. A backup holds the appliance's data and passwords: downloads are logged, keep the file private.</p>
         <table class="kv" id="bkSummary" hidden></table>
         <table class="scan" id="bkTable" hidden>
           <thead><tr><th>Made</th><th>Kind</th><th>Holds</th><th>Size</th><th></th></tr></thead>
@@ -5195,6 +5207,7 @@ DASHBOARDS_ZIP_URL="${INSTALLER_DASHBOARDS_ZIP_URL}" "${INSTALLER}" | tee "${LOG
 add_login_user_to_docker_group
 "${LE_RENEW_SCRIPT}" auto || true
 publish_final_summary
+/usr/local/bin/go-euc-s3.py publish || true
 
 # The address everything was set up with: go-euc-address-changed.sh refreshes it all when DHCP gives a new one.
 /usr/local/bin/go-euc-address-changed.sh --record || true
