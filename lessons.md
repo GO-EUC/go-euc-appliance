@@ -41,6 +41,7 @@ Things that cost time while building and testing the appliance, and how to avoid
 - **The Ubuntu cloud image disables SSH passwords** in `/etc/ssh/sshd_config.d/60-cloudimg-settings.conf`. The appliance's drop-in `10-go-euc.conf` sorts first and wins (sshd keeps the first value it reads).
 - **Internet checks must fail fast.** Sequential probes with long timeouts took about 12 minutes to report "no internet". Probes now run in parallel with a 2-minute deadline.
 - **Restarts look like errors.** `go-euc-status` ignores InfluxDB errors in the 2 minutes after a container restart.
+- **A redirect to the sign-in says nothing about the service behind it.** nginx answers 302 to `/login` before it reaches the service, so `go-euc-status` checks the sign-in on the web port and the service on its container. A new page behind the sign-in needs both lines.
 - **`influx restore` into another org** needs both `--org <old>` and `--new-org <new>`.
 
 ## Ports and addresses
