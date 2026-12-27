@@ -30,8 +30,9 @@ The container (the "agent" image of /opt/go-euc-installer/images.json, python 3 
 import fcntl
 import json
 import os
-import shutil
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -194,11 +195,11 @@ def saved_token():
 
 
 def read_analysis_request(stream):
-    text = stream.read(MAX_REQUEST + 1)
-    if len(text) > MAX_REQUEST:
+    raw = stream.read(MAX_REQUEST + 1)
+    if len(raw) > MAX_REQUEST:
         raise Fail("The analysis request is too large.")
     try:
-        req = json.loads(text)
+        req = json.loads(raw)
     except ValueError:
         raise Fail("The analysis request isn't JSON.")
     if not isinstance(req, dict) or not isinstance(req.get("schema"), dict) \
@@ -207,6 +208,10 @@ def read_analysis_request(stream):
     if any(len(t.encode("utf-8")) > MAX_ARGUMENT for t in (req["system"], json.dumps(req["schema"]))):
         raise Fail("The system prompt or the schema of the analysis request is too large.")
     return req
+
+
+def stopped(*_):
+    raise Fail("The analysis was stopped: it took too long (waiting for other analyses included), or the appliance stopped it.")
 
 
 def cmd_analyse(req):
@@ -229,10 +234,11 @@ def cmd_analyse(req):
             # The prompt on stdin: the statistics don't fit in an argument
             r = subprocess.run(cmd, input=req["prompt"], capture_output=True, text=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
-            subprocess.run(["docker", "kill", name], capture_output=True)
             raise Fail("Claude took too long (15 minutes).")
         finally:
             os.unlink(env_file)
+            # Still there after a timeout or a stop (--rm removed it otherwise): killing docker run leaves it running
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     try:
         out = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -472,7 +478,14 @@ def main():
         if cmd == "design":
             out = cmd_design(json.load(sys.stdin))
         elif cmd == "analyse":
-            out = cmd_analyse(read_analysis_request(sys.stdin))
+            # systemd's stop (RuntimeMaxSec) as an exception: the token's file and the container are cleaned up, and
+            # the job gets an answer
+            signal.signal(signal.SIGTERM, stopped)
+            try:
+                out = cmd_analyse(read_analysis_request(sys.stdin.buffer))
+            except (OSError, subprocess.SubprocessError) as err:
+                print(f"analysis failed: {err}", file=sys.stderr)  # the journal; the job needs no details
+                raise Fail("The analysis failed on the appliance: see its journal (go-euc-claude-analysis@).")
         elif cmd == "check-token":
             out = cmd_check_token(json.load(sys.stdin))
         elif cmd == "progress":

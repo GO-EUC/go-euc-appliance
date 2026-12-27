@@ -94,7 +94,7 @@ cmd_start() {
   systemctl start go-euc-claude-analysis.socket 2>/dev/null || log "no Claude socket: analyses on this runner use the API"
   # The folder, not the socket: it survives a restart of the socket unit, and at boot Docker can be first
   docker run -d --name "${CONTAINER}" --hostname "${CONTAINER}" --restart unless-stopped \
-    -v "${DATA}:/runner" -v "${STATE}:${STATE}" -v "${CLAUDE_SOCKET_DIR}:${CLAUDE_SOCKET_DIR}" "${IMAGE}" >/dev/null
+    -v "${DATA}:/runner" -v "${STATE}:${STATE}" -v "${CLAUDE_SOCKET_DIR}:${CLAUDE_SOCKET_DIR}:ro" "${IMAGE}" >/dev/null
   log "started"
 }
 

@@ -2463,7 +2463,7 @@ def cmd_runner_setup(_):
     token, repo, slug = need_token(s), s["BENCHMARKLE_REPO"], need_environment(s)
     if any(job_status(j)["state"] == "running" for j in ("runner-setup", "runner-remove")):
         raise Fail("The runner is already being set up or removed: follow it in Activity.")
-    need_tools("docker")
+    need_tools("docker", "gh")
     reg = runner_token(s, token, "registration")
     script = "\n".join([
         "echo '==> Runner image (built once, a few minutes)'",
@@ -2474,7 +2474,6 @@ def cmd_runner_setup(_):
         f" || echo 'note: could not set the variable {RUNNER_VARIABLE}: analyses keep running on GitHub'",
         "echo '==> The runner is running; GitHub shows it online within a minute.'",
     ])
-    need_tools("gh")
     env = gh_env()
     start_job("runner-setup", ["/bin/bash", "-c", script],
               {"RUNNER_TOKEN": reg, **{k: env[k] for k in ("GH_TOKEN", "GH_CONFIG_DIR", "GH_PROMPT_DISABLED")}})
@@ -2490,13 +2489,13 @@ def cmd_runner_remove(_):
     local = runner_local()
     if not local.get("registered") and local.get("container", "none") == "none":
         raise Fail("There's no runner on this appliance.")
+    remove_token = runner_token(s, token, "remove") if local.get("registered") else ""
     slug = (local.get("runner") or {}).get("environment")
-    if slug:  # first, or an analysis started now would wait for a runner that is gone
+    if slug:  # before the runner goes, or an analysis started now would wait for a runner that is gone
         try:
             set_variable(s["BENCHMARKLE_REPO"], slug, token, RUNNER_VARIABLE, "false")
         except Fail:
             pass  # the environment is gone from GitHub: nothing starts there any more
-    remove_token = runner_token(s, token, "remove") if local.get("registered") else ""
     script = "\n".join(["echo '==> Stopping and unregistering the runner'",
                          f"printf '%s\\n' \"$RUNNER_TOKEN\" | {RUNNER_CMD} unregister"])
     start_job("runner-remove", ["/bin/bash", "-c", script], {"RUNNER_TOKEN": remove_token})
