@@ -44,6 +44,9 @@ jobs:
     environment: appliance-build
     env:
       RELEASE_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.create_release }}
+      # Where the images go: dev and main at the top of the container, a hand-started build of another branch under
+      # test/. In this order: an empty string counts as false, so `<dev or main> && '' || 'test/'` is always test/.
+      BLOB_PREFIX: ${{ github.ref_name != 'dev' && github.ref_name != 'main' && 'test/' || '' }}
 
     steps:
       - name: Checkout
@@ -138,14 +141,11 @@ jobs:
 
       - name: Upload appliance images to Azure Blob
         if: github.ref_name == 'dev' || github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
-        env:
-          # dev and main at the top of the container; a hand-started build of another branch under test/.
-          PREFIX: ${{ (github.ref_name == 'dev' || github.ref_name == 'main') && '' || 'test/' }}
         run: |
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${PREFIX}${{ steps.files.outputs.ova_name }}" \
+            --name "${BLOB_PREFIX}${{ steps.files.outputs.ova_name }}" \
             --file "${{ steps.files.outputs.ova_file }}" \
             --auth-mode login \
             --overwrite true
@@ -153,7 +153,7 @@ jobs:
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${PREFIX}${{ steps.files.outputs.ova_checksum_name }}" \
+            --name "${BLOB_PREFIX}${{ steps.files.outputs.ova_checksum_name }}" \
             --file "${{ steps.files.outputs.ova_checksum_file }}" \
             --auth-mode login \
             --overwrite true
@@ -161,7 +161,7 @@ jobs:
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${PREFIX}${{ steps.files.outputs.vhd_name }}" \
+            --name "${BLOB_PREFIX}${{ steps.files.outputs.vhd_name }}" \
             --file "${{ steps.files.outputs.vhd_file }}" \
             --auth-mode login \
             --overwrite true
@@ -169,7 +169,7 @@ jobs:
           az storage blob upload \
             --account-name "${{ vars.AZURE_STORAGE_ACCOUNT }}" \
             --container-name "${{ vars.AZURE_STORAGE_CONTAINER }}" \
-            --name "${PREFIX}${{ steps.files.outputs.vhd_checksum_name }}" \
+            --name "${BLOB_PREFIX}${{ steps.files.outputs.vhd_checksum_name }}" \
             --file "${{ steps.files.outputs.vhd_checksum_file }}" \
             --auth-mode login \
             --overwrite true
@@ -190,15 +190,15 @@ jobs:
       - name: Show download URLs
         if: github.ref_name == 'dev' || github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
         env:
-          BASE: https://${{ vars.AZURE_STORAGE_ACCOUNT }}.blob.core.windows.net/${{ vars.AZURE_STORAGE_CONTAINER }}${{ (github.ref_name == 'dev' || github.ref_name == 'main') && '' || '/test' }}
+          BASE: https://${{ vars.AZURE_STORAGE_ACCOUNT }}.blob.core.windows.net/${{ vars.AZURE_STORAGE_CONTAINER }}
         run: |
           {
             echo "### Appliance images"
             echo ""
             echo "| Image | Download | SHA-256 |"
             echo "|---|---|---|"
-            echo "| OVA | ${BASE}/${{ steps.files.outputs.ova_name }} | \`${{ steps.files.outputs.ova_sha256 }}\` |"
-            echo "| VHD | ${BASE}/${{ steps.files.outputs.vhd_name }} | \`${{ steps.files.outputs.vhd_sha256 }}\` |"
+            echo "| OVA | ${BASE}/${BLOB_PREFIX}${{ steps.files.outputs.ova_name }} | \`${{ steps.files.outputs.ova_sha256 }}\` |"
+            echo "| VHD | ${BASE}/${BLOB_PREFIX}${{ steps.files.outputs.vhd_name }} | \`${{ steps.files.outputs.vhd_sha256 }}\` |"
           } | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: Write release notes
@@ -215,6 +215,11 @@ jobs:
           VHD_NAME: ${{ steps.files.outputs.vhd_name }}
           VHD_SHA: ${{ steps.files.outputs.vhd_sha256 }}
         run: |
+          # The release links to these: no release when one can't be downloaded
+          for name in "${OVA_NAME}" "${OVA_NAME}.sha256" "${VHD_NAME}" "${VHD_NAME}.sha256"; do
+            curl -fsSI --retry 3 -o /dev/null "${BASE}/${BLOB_PREFIX}${name}" \
+              || { echo "::error::Not downloadable: ${BASE}/${BLOB_PREFIX}${name}"; exit 1; }
+          done
           {
             if [[ -n "${RELEASE_NOTES_INPUT}" ]]; then
               printf '%s\n\n' "${RELEASE_NOTES_INPUT}"
@@ -223,8 +228,8 @@ jobs:
             echo ""
             echo "| Image | Use it for | Download | SHA-256 |"
             echo "|---|---|---|---|"
-            echo "| OVA | VMware vSphere / ESXi | [${OVA_NAME}](${BASE}/${OVA_NAME}) ([checksum](${BASE}/${OVA_NAME}.sha256)) | \`${OVA_SHA}\` |"
-            echo "| VHD | Hyper-V, Nutanix AHV, Proxmox VE / KVM | [${VHD_NAME}](${BASE}/${VHD_NAME}) ([checksum](${BASE}/${VHD_NAME}.sha256)) | \`${VHD_SHA}\` |"
+            echo "| OVA | VMware vSphere / ESXi | [${OVA_NAME}](${BASE}/${BLOB_PREFIX}${OVA_NAME}) ([checksum](${BASE}/${BLOB_PREFIX}${OVA_NAME}.sha256)) | \`${OVA_SHA}\` |"
+            echo "| VHD | Hyper-V, Nutanix AHV, Proxmox VE / KVM | [${VHD_NAME}](${BASE}/${BLOB_PREFIX}${VHD_NAME}) ([checksum](${BASE}/${BLOB_PREFIX}${VHD_NAME}.sha256)) | \`${VHD_SHA}\` |"
             echo ""
             echo "## Getting started"
             echo ""
