@@ -49,7 +49,7 @@ systemctl is-enabled go-euc-upgrade.timer >/dev/null 2>&1 && ok "daily upgrade t
 
 section "Containers"
 if command -v docker >/dev/null 2>&1; then
-  for c in goeuc-nginx influxdb grafana portainer goeucweb; do
+  for c in goeuc-nginx influxdb grafana portainer goeucweb garage s3manager; do
     st="$(docker inspect -f '{{.State.Status}} (restarts {{.RestartCount}}) {{.Config.Image}}' "$c" 2>/dev/null)"
     [[ "${st}" == running* ]] && ok "${c}: ${st}" || bad "${c}: ${st:-missing}   ->  docker logs ${c}"
   done
@@ -92,15 +92,41 @@ probe() {
   got="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 "${url}")"
   [[ "${got}" =~ ^(${want})$ ]] && ok "${desc} (${got})" || bad "${desc}: got ${got}, expected ${want}   ${url}"
 }
-probe "landing page asks for login" "401" "${web}/"
-probe "Grafana" "200|302" "${web}/grafana/"
+# Behind the appliance's sign-in: without a session nginx sends every one of these to /login, whether the service
+# behind it works or not. So the sign-in is checked here, and the service itself on its container (probe_container).
+probe_login() {
+  local desc="$1" url="$2" got
+  got="$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 8 "${url}")"
+  [[ "${got}" =~ ^302\ https://[^/]+/login(\?|$) ]] && ok "${desc} asks for login (302)" || bad "${desc}: got ${got}, expected 302 to /login   ${url}"
+}
+probe_container() {
+  local desc="$1" container="$2" scheme="$3" path="$4" ip port got="" url=""
+  shift 4
+  ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${container}" 2>/dev/null | awk '{print $1}')"
+  [[ -n "${ip}" ]] || { bad "${desc}: container ${container} has no address (not running?)   ->  docker logs ${container}"; return; }
+  for port in "$@"; do
+    url="${scheme}://${ip}:${port}${path}"
+    got="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 "${url}")"
+    [[ "${got}" == 200 ]] && { ok "${desc} answers (200)"; return; }
+  done
+  bad "${desc}: got ${got}, expected 200   ${url}   ->  docker logs ${container}"
+}
+probe_login "landing page" "${web}/"
+probe "sign-in page" "200" "${web}/login"
+probe_login "Grafana" "${web}/grafana/"
+probe_container "Grafana" grafana http /api/health 3000
 probe "InfluxDB API via /influx" "200" "${web}/influx/health"
 probe "InfluxDB UI/API on :8086" "200" "https://127.0.0.1:8086/health"
 # InfluxDB clients (OBUX, benchmarkle) ping before they write: open on the web port, like on InfluxDB itself.
 probe "InfluxDB /ping on the web port" "204" "${web}/ping"
 probe "InfluxDB /ready on the web port" "200" "${web}/ready"
-probe "Portainer" "200" "${web}/portainer/"
-probe "GO-EUC Web" "200" "${web}/goeucweb/"
+probe_login "Portainer" "${web}/portainer/"
+probe_container "Portainer" portainer https /api/system/status 9443
+probe_login "GO-EUC Web" "${web}/goeucweb/"
+probe_container "GO-EUC Web" goeucweb http / 8080 80  # 80: images before the unprivileged one (nginx's backup too)
+probe "S3 on :3900 asks for a key" "403" "https://127.0.0.1:3900/"
+probe_login "S3 web interface" "${web}/ui/"
+probe_login "S3 file browser" "${web}/files/"
 probe "landing page API backend" "200" "http://127.0.0.1:18080/api/collectors/nutanix/status"
 
 section "Recent errors"
@@ -116,7 +142,7 @@ cat <<EOF
   First boot / install      sudo journalctl -u go-euc-firstboot.service --no-pager | tail -100
                             sudo tail -100 ${LOG_FILE}
   Full appliance update     sudo tail -100 /var/log/go-euc-appliance-update.log
-  A container               sudo docker logs --tail 100 <goeuc-nginx|influxdb|grafana|portainer|goeucweb>
+  A container               sudo docker logs --tail 100 <goeuc-nginx|influxdb|grafana|portainer|goeucweb|garage|s3manager>
   A collector               sudo go-euc-collector.sh <vsphere|nutanix|proxmox> status
   Credentials               sudo cat ${INSTALL_ROOT}/install-summary.txt   (or ${INSTALL_ROOT}/public/config.txt)
   Break-glass account       sudo cat /etc/go-euc/break-glass.env

@@ -13,7 +13,7 @@ Commands:
     clear-claude-token
     setup-environment         {"name", "obux_email"}
                                             InfluxDB bucket and token, then the person's GitHub environment
-                                            with INFLUXDB_TOKEN, INFLUX_URL, INFLUX_ORG, OBUX_EMAIL
+                                            with INFLUXDB_TOKEN, INFLUX_URL, INFLUX_ORG, OBUX_EMAIL, S3_*
     azure-login               {"tenant"}    start an Azure device sign-in (code shown by status)
     azure-cancel                            stop a pending Azure sign-in or setup
     azure-subscriptions                     subscriptions of the signed-in account
@@ -122,6 +122,9 @@ ONPREM = ("nutanix", "vsphere", "proxmox")
 # cloud; AWS_RESEARCH_REGIONS is optional).
 ENV_VARS = ("INFLUX_URL", "INFLUX_ORG", "OBUX_EMAIL")  # OBUX quits within seconds without an email
 ENV_SECRETS = ("INFLUXDB_TOKEN",)
+# Also written by step 1, for uploads to the appliance's S3 storage: the variables S3_ENDPOINT, S3_BUCKET and S3_REGION, the
+# secrets S3_ACCESS_KEY and S3_SECRET_KEY. Not in the lists above: a run doesn't need them.
+S3_CMD = "/usr/local/bin/go-euc-s3.py"
 AZURE_VARS = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "TF_STATE_RG", "TF_STATE_STORAGE", "TF_STATE_CONTAINER")
 AWS_VARS = ("AWS_ROLE_ARN", "AWS_REGION", "TF_STATE_BUCKET")
 GCP_VARS = ("GCP_PROJECT_ID", "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_SERVICE_ACCOUNT", "GCP_STATE_BUCKET")
@@ -996,6 +999,16 @@ def ensure_influx_token(slug):
     return org["name"], auth["token"], created, True
 
 
+def s3_upload_key(slug):
+    """The environment's own access key for the S3 storage: (key, "") or (None, why not)."""
+    try:
+        r = subprocess.run([S3_CMD, "upload-key", f"benchmarkle {slug}"], capture_output=True, text=True, timeout=120)
+        out = json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as err:
+        return None, str(err)
+    return (out, "") if out.get("ok") else (None, out.get("message") or r.stderr.strip()[-200:])
+
+
 def cmd_setup_environment(data):
     name = " ".join(str(data.get("name", "")).split())
     slug = slugify(name)
@@ -1029,6 +1042,21 @@ def cmd_setup_environment(data):
     for var, value in variables.items():
         set_variable(repo, slug, token, var, value)
         steps.append(f"variable {var} = {value}")
+    s3, why = s3_upload_key(slug)
+    if s3:
+        set_secret(repo, slug, "S3_ACCESS_KEY", s3["access_key"])
+        set_secret(repo, slug, "S3_SECRET_KEY", s3["secret_key"])
+        steps.append(("created" if s3["new"] else "reused") + f" the S3 access key for this environment (read/write bucket {s3['bucket']})")
+        steps.append("secrets S3_ACCESS_KEY and S3_SECRET_KEY set")
+        for var, value in {"S3_ENDPOINT": pub["PUBLIC_BASE"], "S3_BUCKET": s3["bucket"], "S3_REGION": s3["region"]}.items():
+            set_variable(repo, slug, token, var, value)
+            steps.append(f"variable {var} = {value}")
+    else:  # research runs don't need it
+        steps.append(f"note: no S3 settings, the S3 storage doesn't answer ({why}). Run Set up environment again once it does")
+    local = runner_local()
+    if local.get("registered") and (local.get("runner") or {}).get("environment") == slug:
+        set_variable(repo, slug, token, RUNNER_VARIABLE, "true")
+        steps.append(f"variable {RUNNER_VARIABLE} = true (the analysis runs on this appliance's runner)")
     save_settings(BENCHMARKLE_NAME=name, BENCHMARKLE_ENV=slug, OBUX_EMAIL=email or None,
                   BENCHMARKLE_SETUP_UTC=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     if not pub.get("PUBLIC_TLS_VERIFY") == "true":
@@ -2424,22 +2452,31 @@ def cmd_onprem_keep_shared(data):
     return {"ok": True, "message": f"Put back {', '.join(names)}: {labels} still set up.", "restored": names}
 
 
+# The environment variable that sends benchmarkle's analysis to this runner (analysis.yml, job runner): a workflow
+# can't ask GitHub which runners exist.
+RUNNER_VARIABLE = "SELF_HOSTED_RUNNER"
+
+
 def cmd_runner_setup(_):
     """Build the runner image (once) and register the runner for the person's environment, then start it."""
     s = settings()
     token, repo, slug = need_token(s), s["BENCHMARKLE_REPO"], need_environment(s)
     if any(job_status(j)["state"] == "running" for j in ("runner-setup", "runner-remove")):
         raise Fail("The runner is already being set up or removed: follow it in Activity.")
-    need_tools("docker")
+    need_tools("docker", "gh")
     reg = runner_token(s, token, "registration")
     script = "\n".join([
         "echo '==> Runner image (built once, a few minutes)'",
         f"{RUNNER_CMD} image || exit 1",
         f"echo '==> Registering go-euc-{slug} with {repo} (labels self-hosted, benchmarkle, benchmarkle-{slug})'",
         f"printf '%s\\n' \"$RUNNER_TOKEN\" | {RUNNER_CMD} register {shlex.quote(repo)} {shlex.quote(slug)} || exit 1",
+        f"gh variable set {RUNNER_VARIABLE} --env {shlex.quote(slug)} --repo {shlex.quote(repo)} --body true"
+        f" || echo 'note: could not set the variable {RUNNER_VARIABLE}: analyses keep running on GitHub'",
         "echo '==> The runner is running; GitHub shows it online within a minute.'",
     ])
-    start_job("runner-setup", ["/bin/bash", "-c", script], {"RUNNER_TOKEN": reg})
+    env = gh_env()
+    start_job("runner-setup", ["/bin/bash", "-c", script],
+              {"RUNNER_TOKEN": reg, **{k: env[k] for k in ("GH_TOKEN", "GH_CONFIG_DIR", "GH_PROMPT_DISABLED")}})
     return {"ok": True, "message": f"Setting up the runner go-euc-{slug}: follow it in Activity (the first time builds the "
                                    "runner image, a few minutes)."}
 
@@ -2453,6 +2490,12 @@ def cmd_runner_remove(_):
     if not local.get("registered") and local.get("container", "none") == "none":
         raise Fail("There's no runner on this appliance.")
     remove_token = runner_token(s, token, "remove") if local.get("registered") else ""
+    slug = (local.get("runner") or {}).get("environment")
+    if slug:  # before the runner goes, or an analysis started now would wait for a runner that is gone
+        try:
+            set_variable(s["BENCHMARKLE_REPO"], slug, token, RUNNER_VARIABLE, "false")
+        except Fail:
+            pass  # the environment is gone from GitHub: nothing starts there any more
     script = "\n".join(["echo '==> Stopping and unregistering the runner'",
                          f"printf '%s\\n' \"$RUNNER_TOKEN\" | {RUNNER_CMD} unregister"])
     start_job("runner-remove", ["/bin/bash", "-c", script], {"RUNNER_TOKEN": remove_token})

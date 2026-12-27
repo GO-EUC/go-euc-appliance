@@ -29,6 +29,7 @@ Things that cost time while building and testing the appliance, and how to avoid
 - **A folder without an index file returns 403** unless `autoindex on;` is set (the `/telegraf/` bug in the first v2.0 build).
 - **Reach host services through a Unix socket.** nginx in Docker couldn't reliably reach the API backend on the host over TCP (502). It uses `/opt/influx-grafana/run/api.sock`, shared with the container's group.
 - **A request can't restart the server that carries it.** `POST /api/ports` schedules the port change as a separate systemd unit a few seconds later (`systemd-run --on-active=3`), answers first, and the page then moves to the new address.
+- **S3 can't live under a path prefix.** Its requests are signed over host and path, so S3 storage has its own port (one bucket can be on the web port at its own unchanged path, `/go-euc/`; files opened there are on the appliance's own origin, so nginx adds `Content-Security-Policy: sandbox`), and nginx passes `Host` with the port (`$http_host`) and keeps headers with underscores (object metadata is signed too).
 - **Writes need room.** Proxmox Metric Server sends batches up to 25 MB; `/influx/` allows 32 MB. Any reverse proxy in front needs the same.
 
 ## Services and images
@@ -40,6 +41,7 @@ Things that cost time while building and testing the appliance, and how to avoid
 - **The Ubuntu cloud image disables SSH passwords** in `/etc/ssh/sshd_config.d/60-cloudimg-settings.conf`. The appliance's drop-in `10-go-euc.conf` sorts first and wins (sshd keeps the first value it reads).
 - **Internet checks must fail fast.** Sequential probes with long timeouts took about 12 minutes to report "no internet". Probes now run in parallel with a 2-minute deadline.
 - **Restarts look like errors.** `go-euc-status` ignores InfluxDB errors in the 2 minutes after a container restart.
+- **A redirect to the sign-in says nothing about the service behind it.** nginx answers 302 to `/login` before it reaches the service, so `go-euc-status` checks the sign-in on the web port and the service on its container. A new page behind the sign-in needs both lines.
 - **`influx restore` into another org** needs both `--org <old>` and `--new-org <new>`.
 
 ## Ports and addresses
@@ -86,6 +88,7 @@ The landing page's Setup (steps 5 and 6) and Testing sections depend on [GO-EUC/
   | `scripts/nutanix/Setup.ps1`: its parameters (`-Name -Repo -NonInteractive -Json -Endpoint -Port -Insecure -Username -Cluster -Subnet -StorageContainer -IsoWs2022 -IsoWs2025 -IsoWin11 -VirtioIso -StateDir`, `-Teardown`), secrets taken from the environment (`NUTANIX_PASSWORD`, `IMAGE_ADMIN_USERNAME`, `IMAGE_ADMIN_PASSWORD`), its `-Json` check objects (`id, title, status, detail, fix, parameters, value`), that it must run where the runner's tools and `TF_STATE_DIR` are, and the variables it writes | `cmd_nutanix_setup`, `NUTANIX_VARS`, `NUTANIX_SECRETS`, `NTX_STEP_OF` in the landing page |
   | The Prism Central v3 calls of `scripts/nutanix/NutanixApi.psm1` (users/me, clusters/subnets/images list, groups for storage containers, cluster memory and host threads) | `prism`, `prism_list`, `prism_groups`, `cmd_nutanix_discover` |
   | The runner labels (`self-hosted` + `benchmarkle-<environment>` in `runs-on`) and the tools of the workflows' *Check tooling* steps | `go-euc-runner.sh register`, `appliance/runner/Dockerfile` |
+  | `.github/workflows/analysis.yml` (job `runner`: `SELF_HOSTED_RUNNER`) and `ask_appliance` in `analysis/analyze.py` (the request and answer on `GO_EUC_CLAUDE_SOCKET`) | `RUNNER_VARIABLE`, `cmd_analyse` in `go-euc-claude-agent.py`, `go-euc-claude-analysis.socket`, `appliance/runner/Dockerfile` |
   | Nutanix ISO settings (`NUTANIX_ISO_WS2022`, `NUTANIX_ISO_WS2025`, `NUTANIX_ISO_WIN11`: a Prism image name or an http(s) URL) and the Packer plugin's reuse rule for a URL ISO: the image is named after the URL's file name and reused while name **and** URL match (`CreateImageURL` / `sourceImageExists` in packer-plugin-nutanix 1.2.1). The appliance's versioned ISO URLs depend on that rule | `SLOTS` in `go-euc-iso.py`, the `/<version>/<slot>.iso` route in `go-euc-iso-server.py` |
 
   If anything differs, **don't release**: amend the appliance (and `docs/testing-with-benchmarkle.md`), test it, and only then continue. Quick check: `git grep -hoE '(vars|secrets)\.[A-Z_][A-Z0-9_]*' origin/main -- .github | sort -u` in a benchmarkle clone must list nothing the appliance doesn't create.

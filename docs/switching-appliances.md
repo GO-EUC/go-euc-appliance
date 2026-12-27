@@ -20,7 +20,7 @@ Use this guide when a new release of the GO-EUC appliance comes out and you want
 | | **Proxmox Metric Server**, if you use it: point it at the new appliance |
 | | **Let's Encrypt**, if you use it: move the DNS name, then request the certificate again |
 
-Not copied: the preloaded GO-EUC dashboards (the new appliance has its own, newer copies), passwords and tokens (the new appliance keeps its own; see its `config.txt`), and Portainer settings.
+Not copied: the preloaded GO-EUC dashboards (the new appliance has its own, newer copies), passwords and tokens (the new appliance keeps its own; see its `config.txt`), Portainer settings, and the objects in [S3 storage](s3-storage.md) (copy them with an S3 client).
 
 ## Before you start
 

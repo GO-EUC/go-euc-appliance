@@ -49,6 +49,7 @@ install -m 600 "${tmp}" "${CONFIG_FILE}"; rm -f "${tmp}"
 
 [[ -x "${TELEGRAF_PUBLISH_SCRIPT}" ]] && "${TELEGRAF_PUBLISH_SCRIPT}" || true
 [[ -x "${GRAFANA_URL_SCRIPT}" ]] && "${GRAFANA_URL_SCRIPT}" || true
+[[ -x /usr/local/bin/go-euc-s3.py ]] && /usr/local/bin/go-euc-s3.py apply || true  # the file browser's share links
 
 base="$(sed -n 's/^PUBLIC_BASE=//p' < <("${PUBLIC_URL_SCRIPT}"))"
 if [[ -n "${value}" ]]; then
