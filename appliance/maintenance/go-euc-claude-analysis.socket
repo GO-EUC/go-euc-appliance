@@ -1,0 +1,16 @@
+[Unit]
+Description=GO-EUC Claude analysis for the self-hosted runner (benchmarkle's Analysis workflow)
+
+# The only way from the runner container to Claude: go-euc-runner.sh mounts this folder into it. The jobs run as uid
+# 1001 there, so the socket belongs to that uid (a number, no such user on the appliance itself).
+[Socket]
+ListenStream=/run/go-euc-claude/analysis.sock
+DirectoryMode=0755
+SocketMode=0600
+ExecStartPost=/bin/chown 1001:1001 /run/go-euc-claude/analysis.sock
+RemoveOnStop=yes
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=multi-user.target

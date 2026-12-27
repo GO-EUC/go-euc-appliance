@@ -1053,6 +1053,10 @@ def cmd_setup_environment(data):
             steps.append(f"variable {var} = {value}")
     else:  # research runs don't need it
         steps.append(f"note: no S3 settings, the S3 storage doesn't answer ({why}). Run Set up environment again once it does")
+    local = runner_local()
+    if local.get("registered") and (local.get("runner") or {}).get("environment") == slug:
+        set_variable(repo, slug, token, RUNNER_VARIABLE, "true")
+        steps.append(f"variable {RUNNER_VARIABLE} = true (the analysis runs on this appliance's runner)")
     save_settings(BENCHMARKLE_NAME=name, BENCHMARKLE_ENV=slug, OBUX_EMAIL=email or None,
                   BENCHMARKLE_SETUP_UTC=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     if not pub.get("PUBLIC_TLS_VERIFY") == "true":
@@ -2448,6 +2452,11 @@ def cmd_onprem_keep_shared(data):
     return {"ok": True, "message": f"Put back {', '.join(names)}: {labels} still set up.", "restored": names}
 
 
+# The environment variable that sends benchmarkle's analysis to this runner (analysis.yml, job runner): a workflow
+# can't ask GitHub which runners exist.
+RUNNER_VARIABLE = "SELF_HOSTED_RUNNER"
+
+
 def cmd_runner_setup(_):
     """Build the runner image (once) and register the runner for the person's environment, then start it."""
     s = settings()
@@ -2461,9 +2470,14 @@ def cmd_runner_setup(_):
         f"{RUNNER_CMD} image || exit 1",
         f"echo '==> Registering go-euc-{slug} with {repo} (labels self-hosted, benchmarkle, benchmarkle-{slug})'",
         f"printf '%s\\n' \"$RUNNER_TOKEN\" | {RUNNER_CMD} register {shlex.quote(repo)} {shlex.quote(slug)} || exit 1",
+        f"gh variable set {RUNNER_VARIABLE} --env {shlex.quote(slug)} --repo {shlex.quote(repo)} --body true"
+        f" || echo 'note: could not set the variable {RUNNER_VARIABLE}: analyses keep running on GitHub'",
         "echo '==> The runner is running; GitHub shows it online within a minute.'",
     ])
-    start_job("runner-setup", ["/bin/bash", "-c", script], {"RUNNER_TOKEN": reg})
+    need_tools("gh")
+    env = gh_env()
+    start_job("runner-setup", ["/bin/bash", "-c", script],
+              {"RUNNER_TOKEN": reg, **{k: env[k] for k in ("GH_TOKEN", "GH_CONFIG_DIR", "GH_PROMPT_DISABLED")}})
     return {"ok": True, "message": f"Setting up the runner go-euc-{slug}: follow it in Activity (the first time builds the "
                                    "runner image, a few minutes)."}
 
@@ -2476,6 +2490,12 @@ def cmd_runner_remove(_):
     local = runner_local()
     if not local.get("registered") and local.get("container", "none") == "none":
         raise Fail("There's no runner on this appliance.")
+    slug = (local.get("runner") or {}).get("environment")
+    if slug:  # first, or an analysis started now would wait for a runner that is gone
+        try:
+            set_variable(s["BENCHMARKLE_REPO"], slug, token, RUNNER_VARIABLE, "false")
+        except Fail:
+            pass  # the environment is gone from GitHub: nothing starts there any more
     remove_token = runner_token(s, token, "remove") if local.get("registered") else ""
     script = "\n".join(["echo '==> Stopping and unregistering the runner'",
                          f"printf '%s\\n' \"$RUNNER_TOKEN\" | {RUNNER_CMD} unregister"])

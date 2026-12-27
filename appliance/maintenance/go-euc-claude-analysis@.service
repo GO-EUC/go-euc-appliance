@@ -1,0 +1,11 @@
+[Unit]
+Description=GO-EUC Claude analysis (one request of the self-hosted runner)
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/go-euc-claude-agent.py analyse
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=2100

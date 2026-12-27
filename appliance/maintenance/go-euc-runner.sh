@@ -19,6 +19,9 @@
 #                              the agent updates itself here, so it survives an image rebuild
 #   /var/lib/go-euc/tfstate    Terraform state of every Nutanix scenario (TF_STATE_DIR, same path in the container);
 #                              a leftover folder means VMs may still exist, so it is never removed here
+#   /run/go-euc-claude         the socket on which a job asks this appliance's Claude for the conclusion of an analysis
+#                              (go-euc-claude-analysis.socket, same path in the container). The Claude token and the
+#                              Docker socket stay out of the container
 
 set -euo pipefail
 
@@ -31,6 +34,7 @@ CONTAINER=go-euc-runner
 CONTEXT=/opt/go-euc-installer/runner
 DATA=/var/lib/go-euc/runner
 STATE=/var/lib/go-euc/tfstate
+CLAUDE_SOCKET_DIR=/run/go-euc-claude
 META="${DATA}/go-euc-runner.json"
 RUNNER_UID=1001
 
@@ -87,8 +91,10 @@ cmd_start() {
   [[ -f "${DATA}/.runner" ]] || die "not registered yet"
   image_exists || cmd_build
   if [[ "$(container_state)" != none ]]; then docker rm -f "${CONTAINER}" >/dev/null; fi
+  systemctl start go-euc-claude-analysis.socket 2>/dev/null || log "no Claude socket: analyses on this runner use the API"
+  # The folder, not the socket: it survives a restart of the socket unit, and at boot Docker can be first
   docker run -d --name "${CONTAINER}" --hostname "${CONTAINER}" --restart unless-stopped \
-    -v "${DATA}:/runner" -v "${STATE}:${STATE}" "${IMAGE}" >/dev/null
+    -v "${DATA}:/runner" -v "${STATE}:${STATE}" -v "${CLAUDE_SOCKET_DIR}:${CLAUDE_SOCKET_DIR}" "${IMAGE}" >/dev/null
   log "started"
 }
 

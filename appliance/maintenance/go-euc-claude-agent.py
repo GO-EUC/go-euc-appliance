@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""GO-EUC appliance: Claude Code as the Research Builder's agent, on the person's own Claude (Team) seat.
+"""GO-EUC appliance: Claude Code as the Research Builder's agent, on the person's own Claude (Team) seat. It also
+writes the conclusion of benchmarkle's analysis for the self-hosted runner.
 
     go-euc-claude-agent.py design        stdin {"token", "cloud", "prompt", "docs", "context", "current"}
                                          Claude Code designs a research in a throwaway container; stdout JSON
                                          {"ok", "research", "explanation", "caveats", "usage", "steps"}
+    go-euc-claude-agent.py analyse       stdin {"system", "prompt", "schema"}: one answer in that JSON schema, for
+                                         benchmarkle's Analysis workflow on this appliance's runner; stdout JSON
+                                         {"ok", "output", "usage"}. go-euc-claude-analysis.socket starts it: the
+                                         request comes from a job, so the token is read here and never sent back
     go-euc-claude-agent.py check-token   stdin {"token"}: one tiny request, to see that the token works
     go-euc-claude-agent.py progress      JSON: the design that runs now (or ran last), step by step
     go-euc-claude-agent.py version       the Claude Code version on the appliance
@@ -19,12 +24,14 @@ The container (the "agent" image of /opt/go-euc-installer/images.json, python 3 
   - sees only its work folder (the benchmarkle guides, the context, the research it writes) and, read-only, this file
     and go-euc-benchmarkle.py (for check_research, the builder's own rules). No Docker socket, no credentials.env, no
     GitHub token, no cloud credentials;
-  - may only read files and call check_research (--tools Read,Grep,Glob, --permission-mode dontAsk).
+  - may only read files and call check_research (--tools Read,Grep,Glob, --permission-mode dontAsk). For an analysis:
+    no tools at all, and nothing of the appliance but Claude Code itself.
 """
 import fcntl
 import json
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -41,6 +48,11 @@ HELPER = "/usr/local/bin/go-euc-research-claude.py"  # the instructions per clou
 STATE_DIR = "/var/lib/go-euc/claude"
 PROGRESS = os.path.join(STATE_DIR, "progress.json")
 LOCK = "/run/lock/go-euc-claude.lock"
+ANALYSIS_LOCK = "/run/lock/go-euc-claude-analysis.lock"
+CREDENTIALS_FILE = "/opt/influx-grafana/credentials.env"
+TOKEN_KEY = "SAVED_CLAUDE_CODE_OAUTH_TOKEN"
+MAX_REQUEST = 4 * 1024 * 1024  # an analysis: the statistics of one research, normally well below 1 MB
+MAX_ARGUMENT = 100_000         # Linux takes at most 128 KB in one argument (the system prompt, the schema)
 DEFAULT_IMAGE = "python:3-slim"
 MODEL = "claude-opus-5-5"
 TIMEOUT = 900
@@ -106,15 +118,15 @@ def ensure_image(ref):
 # ----------------------------------------------------------------------------- the container
 
 def docker_args(name, env_file, work, image):
+    mounts = ["-w", "/home/agent"] if work is None else [
+        "-v", f"{SELF}:{MOUNT}/agent.py:ro", "-v", f"{BENCHMARKLE}:{MOUNT}/benchmarkle.py:ro", "-v", f"{work}:{WORK}", "-w", WORK]
     return ["docker", "run", "--rm", "-i", "--name", name, "--label", "go-euc.claude-agent=1",
             "--user", f"{NOBODY}:{NOBODY}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--tmpfs", f"/home/agent:rw,size=256m,uid={NOBODY},gid={NOBODY},mode=0700",
             "--pids-limit", "256", "--memory", "2g", "--cpus", "2",
             "--env-file", env_file, "-e", "HOME=/home/agent", "-e", "DISABLE_AUTOUPDATER=1",
             "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-e", "PYTHONDONTWRITEBYTECODE=1",
-            "-v", f"{os.path.dirname(CLAUDE_BIN)}:/opt/claude:ro",
-            "-v", f"{SELF}:{MOUNT}/agent.py:ro", "-v", f"{BENCHMARKLE}:{MOUNT}/benchmarkle.py:ro",
-            "-v", f"{work}:{WORK}", "-w", WORK, image]
+            "-v", f"{os.path.dirname(CLAUDE_BIN)}:/opt/claude:ro", *mounts, image]
 
 
 def token_env(token):
@@ -166,6 +178,73 @@ def cmd_check_token(data):
     if out.get("is_error"):
         raise Fail(explain_failure(str(out.get("result") or r.stderr)))
     return {"ok": True, "version": claude_version()}
+
+
+# ----------------------------------------------------------------------------- benchmarkle's analysis
+
+def saved_token():
+    try:
+        with open(CREDENTIALS_FILE, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith(TOKEN_KEY + "="):
+                    return "".join(shlex.split(line.split("=", 1)[1]))
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def read_analysis_request(stream):
+    text = stream.read(MAX_REQUEST + 1)
+    if len(text) > MAX_REQUEST:
+        raise Fail("The analysis request is too large.")
+    try:
+        req = json.loads(text)
+    except ValueError:
+        raise Fail("The analysis request isn't JSON.")
+    if not isinstance(req, dict) or not isinstance(req.get("schema"), dict) \
+            or not all(isinstance(req.get(k), str) and req[k].strip() for k in ("system", "prompt")):
+        raise Fail("An analysis request needs system, prompt and schema.")
+    if any(len(t.encode("utf-8")) > MAX_ARGUMENT for t in (req["system"], json.dumps(req["schema"]))):
+        raise Fail("The system prompt or the schema of the analysis request is too large.")
+    return req
+
+
+def cmd_analyse(req):
+    token = saved_token()
+    if not token:
+        raise Fail("The appliance has no Claude token: save one under Setup > Claude.")
+    if not os.access(CLAUDE_BIN, os.X_OK):
+        raise Fail("Claude Code isn't installed on the appliance yet: run Maintenance > Run Full Appliance Update.")
+    image = image_ref()
+    ensure_image(image)
+    name = f"goeuc-claude-analysis-{uuid.uuid4().hex[:8]}"
+    with open(ANALYSIS_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # one at a time; the next one waits (the service's RuntimeMaxSec ends it)
+        env_file = token_env(token)
+        try:
+            cmd = docker_args(name, env_file, None, image) + [
+                "/opt/claude/claude", "-p", "--output-format", "json", "--json-schema", json.dumps(req["schema"]),
+                "--system-prompt", req["system"], "--model", MODEL, "--fallback-model", "sonnet", "--effort", "high",
+                "--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk", "--no-session-persistence"]
+            # The prompt on stdin: the statistics don't fit in an argument
+            r = subprocess.run(cmd, input=req["prompt"], capture_output=True, text=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["docker", "kill", name], capture_output=True)
+            raise Fail("Claude took too long (15 minutes).")
+        finally:
+            os.unlink(env_file)
+    try:
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise Fail(explain_failure(r.stderr or r.stdout))
+    if out.get("is_error") or out.get("subtype") != "success":
+        raise Fail(explain_failure(str(out.get("result") or r.stderr or out.get("subtype"))))
+    if not isinstance(out.get("structured_output"), dict):
+        raise Fail("Claude's answer wasn't in the requested format.")
+    u = out.get("usage") or {}
+    return {"ok": True, "output": out["structured_output"],
+            "usage": {"input": u.get("input_tokens", 0), "output": u.get("output_tokens", 0), "model": MODEL, "seat": True,
+                      "seconds": round((out.get("duration_ms") or 0) / 1000)}}
 
 
 # ----------------------------------------------------------------------------- designing a research
@@ -392,6 +471,8 @@ def main():
     try:
         if cmd == "design":
             out = cmd_design(json.load(sys.stdin))
+        elif cmd == "analyse":
+            out = cmd_analyse(read_analysis_request(sys.stdin))
         elif cmd == "check-token":
             out = cmd_check_token(json.load(sys.stdin))
         elif cmd == "progress":
