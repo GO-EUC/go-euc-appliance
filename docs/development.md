@@ -32,6 +32,8 @@ Images uploaded to the Azure Blob container (`vars.AZURE_STORAGE_CONTAINER`):
 - `go-euc-appliance-<timestamp>-<sha>.vhd`
 - matching `.sha256` for each image format
 
+Builds of `dev` and `main` are at the top of the container, hand-started builds of another branch under `test/`. v6.0's images are under `test/` too (its release links there): keep them.
+
 The images are too large for GitHub Release assets, so each GitHub Release body contains download links to the Azure Blob files. The Azure prerequisites (storage account, containers, GitHub OIDC identity) are created by the Terraform in `terraform/`.
 
 ## Security scan

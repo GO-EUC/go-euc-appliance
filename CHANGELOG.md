@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased (dev)
+## v6.1 (2026-12-27)
 
 ### Added
 - **benchmarkle's analysis on the appliance:** with the self-hosted runner set up, benchmarkle's Analysis workflow runs on it, and the conclusion and charts are written by Claude Code in a throwaway container on your Claude seat (*Setup → 4 Claude*) instead of the Claude API. The runner asks for it through a local socket (`go-euc-claude-analysis.socket`), so its jobs never see the Claude token or Docker. The appliance sets the variable `SELF_HOSTED_RUNNER` in your GitHub environment when it registers or removes the runner; with a runner that is already registered, run *Set up environment* once. The update rebuilds and restarts the runner.
 - **S3 storage** ([Garage](https://garagehq.deuxfleurs.fr), open source): an S3 endpoint at `https://<appliance>:3900` with a `go-euc` bucket and an access key (both in `config.txt`), and Garage's web interface for buckets and keys under *Services → S3 storage* (`/ui/`, behind the appliance's sign-in). *Services → S3 files* (`/files/`, [s3manager](https://github.com/cloudlena/s3manager)) browses, uploads, downloads, deletes and shares the files, behind the same sign-in. Existing appliances get it with *Update appliance*. It follows the newest Garage 2.x. Objects are not in restore points, exports or `go-euc-migrate`. *Set up environment* writes `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` (a key for that environment only) into your GitHub environment, and the bucket `go-euc` also answers on the web port (`/go-euc/`, access key needed), so GitHub's runners reach it. Run *Set up environment* again to add them to an environment you already have. See [S3 storage](docs/s3-storage.md).
 
 ### Fixed
+- **Download links of a release:** the build put every image under `test/`, while the release linked to the place without it (v6.0's links were corrected by hand). The build now uses one place for both, and stops before publishing when a file can't be downloaded.
 - **`go-euc-status` reported three problems on a working appliance:** the landing page, Portainer and GO-EUC Web redirect to the sign-in page since v6.0, and it still expected the answers from before. It now checks that they (and Grafana and the S3 pages) ask for login, and asks Grafana, Portainer and GO-EUC Web themselves whether they work: behind the sign-in, a stopped Grafana still looked fine.
 
 ## v6.0 (2026-12-18)
