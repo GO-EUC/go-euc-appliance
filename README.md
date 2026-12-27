@@ -22,6 +22,7 @@ This repository builds and publishes the GO-EUC virtual appliance as an OVA (VMw
 - **Running GO-EUC research (benchmarkle) from the appliance:** [docs/testing-with-benchmarkle.md](docs/testing-with-benchmarkle.md): your GitHub environment, Azure, AWS and Google Cloud setup and research runs, from the landing page's Setup and Testing sections.
 - **Reaching it from the internet:** [docs/external-access.md](docs/external-access.md): the GO-EUC tunnel for GO-EUC members (`https://<first name>.go-euc.com`, no public IP needed), or DNS and port forwarding (direct, through a reverse proxy you already run, or on the alternative ports 8080/4443), Let's Encrypt.
 - **Security:** [docs/security.md](docs/security.md): what is exposed, what the appliance holds and what an attacker could do with it, how to keep that small (only Google, with 2-step verification, for everything opened from outside, signing out of the clouds, a read-only Prism Central account), and what to do if the appliance is compromised.
+- **S3 storage:** [docs/s3-storage.md](docs/s3-storage.md): the appliance's S3 endpoint (Garage), connecting to it, buckets and keys, and what isn't backed up.
 - **Something not working?** Run `sudo go-euc-status` on the appliance; see [Troubleshooting](docs/getting-started.md#8-troubleshooting).
 - **Keeping it current:** [docs/updates.md](docs/updates.md): scheduled updates, the update banner and *Update appliance*, which installs a newer release in place.
 - **Moving to a fresh appliance instead?** Follow [docs/switching-appliances.md](docs/switching-appliances.md): deploy the new appliance, run `sudo go-euc-migrate <old-ip>` on it, switch clients over, switch the old one off.
@@ -135,6 +136,7 @@ On Nutanix AHV, pass this as the VM's guest customization (cloud-init); on VMwar
 - InfluxDB API for clients: `https://<appliance-ip>/influx`. nginx strips the `/influx` prefix; this is the URL in the Telegraf downloads and the Proxmox Metric Server "API Path Prefix".
 - Grafana: `https://<appliance-ip>/grafana/`
 - GO-EUC Web: `https://<appliance-ip>/goeucweb/`
+- S3 storage (Garage): `https://<appliance-ip>:3900` for S3 clients, `https://<appliance-ip>/ui/` for its web interface; see [docs/s3-storage.md](docs/s3-storage.md).
 - Portainer direct access remains available: `https://<appliance-ip>:9443`. Portainer is the tool for managing the appliance's containers, including the collectors.
 - InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries): `https://<appliance-ip>/api/v2/...` (token required).
 - The InfluxDB container isn't published on the host (nginx serves `:8086` with TLS), and Grafana (`3000`) is bound to localhost; use the HTTPS addresses above.

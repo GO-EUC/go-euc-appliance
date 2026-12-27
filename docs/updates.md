@@ -53,6 +53,7 @@ Each image follows a **line**: the newest release within a version the appliance
 | InfluxDB | newest 2.x, Alpine (the appliance relies on InfluxDB 2) | `influxdb:2-alpine` |
 | Grafana | newest 13.x | `grafana/grafana:13.<newest>` |
 | GO-EUC Web | latest | `goeuc/webserver:latest` |
+| S3 storage (Garage) | newest 2.x | `dxflrs/garage:v2.<newest>` |
 | Portainer | LTS | `portainer/portainer-ce:lts` |
 | nginx | newest, Alpine | `nginx:alpine` |
 | Cloudflare tunnel | latest | `cloudflare/cloudflared:latest` |
@@ -80,6 +81,7 @@ Activity shows the update and its result (also one the schedule ran), and the sy
 | **Export** | every InfluxDB bucket as line protocol, collector settings, Grafana's database (`go-euc-backup.sh`) | with *Export for a new appliance* | *Import* adds the points to this appliance's buckets of the same name and restores the collector settings, optionally Grafana: made for moving to a new appliance |
 | **Appliance files** | the scripts and pages an appliance release replaced | by *Update appliance* | *Put back*: the appliance's scripts and pages of before that release; data and containers stay |
 
+- **S3 storage isn't in any of them:** its objects can be far larger than the rest. Copy what you want to keep with an S3 client ([S3 storage](s3-storage.md#good-to-know)).
 - **Making a restore point** pauses InfluxDB, Grafana and Portainer for the copy (a few seconds; nothing restarts), so each copy is consistent.
 - **Restoring a restore point** first makes a restore point of how things are now, so a restore can be undone. You choose: *data and versions* (exactly as it was; the versions you leave are skipped by updates until newer ones come out) or *only the data* (the containers stay on their current versions). Data written since is lost.
 - **Download** any backup: a restore point comes as one `.tar`, an export as its `.tar.gz`. A backup holds the appliance's data and secrets (InfluxDB's tokens, collector passwords): each download is logged with who asked (`journalctl -t go-euc-backup`), and the file is yours to keep private.

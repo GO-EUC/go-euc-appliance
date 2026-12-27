@@ -44,7 +44,7 @@ for v in SAVED_INFLUX_ADMIN_TOKEN SAVED_TELEGRAF_WRITE_TOKEN SAVED_PROXMOX_WRITE
   [[ -n "${!v:-}" ]] && ok "${v} set" || bad "${v} empty"
 done
 [[ "${SAVED_TELEGRAF_WRITE_TOKEN:-x}" != "${SAVED_INFLUX_ADMIN_TOKEN:-y}" ]] && ok "Telegraf token differs from admin token" || bad "Telegraf token equals admin token"
-for k in "Password=" "AdminToken=" "ProxmoxMetricServer" "InfluxToken="; do
+for k in "Password=" "AdminToken=" "ProxmoxMetricServer" "InfluxToken=" "SecretKey="; do
   grep -q "${k}" /opt/influx-grafana/public/config.txt && ok "config.txt contains ${k}" || bad "config.txt missing ${k}"
 done
 grep -q "allow 192.168.102.0/24;" /opt/influx-grafana/nginx/auth/local-subnets.conf && ok "local-subnets.conf allows 192.168.102.0/24" || bad "local-subnets.conf: $(grep allow /opt/influx-grafana/nginx/auth/local-subnets.conf | tr '\n' ' ')"
@@ -52,7 +52,7 @@ grep -Eq 'allow 172\.' /opt/influx-grafana/nginx/auth/local-subnets.conf && bad 
 check "htpasswd present (SHA-512)" grep -q '^goeucadmin:\$6\$' /opt/influx-grafana/nginx/auth/htpasswd
 
 echo "===== containers and ports"
-for c in influxdb grafana goeuc-nginx goeucweb portainer; do
+for c in influxdb grafana goeuc-nginx goeucweb portainer garage; do
   st="$(docker inspect -f '{{.State.Status}} {{.Config.Image}}' "$c" 2>/dev/null)"
   [[ "${st}" == running* ]] && ok "container ${c}: ${st}" || bad "container ${c}: ${st:-missing}"
 done
@@ -60,12 +60,26 @@ listen() { ss -ltnH "sport = :$1" | awk '{print $4}' | tr '\n' ' '; }
 l="$(listen 3000)"; [[ -n "$l" && "$l" != *0.0.0.0* && "$l" != *"[::]"* && "$l" != *"*:"* ]] && ok "port 3000 (Grafana) localhost-only (${l})" || bad "port 3000 listeners: ${l:-none}"
 [[ -z "$(docker port influxdb 2>/dev/null)" ]] && ok "InfluxDB container not published on the host" || bad "InfluxDB container published: $(docker port influxdb | tr '\n' ' ')"
 [[ "$(docker port goeuc-nginx 8086/tcp 2>/dev/null)" == *8086* ]] && ok "port 8086 served by nginx (TLS)" || bad "nginx does not publish 8086"
-for p in 80 443 8086 9443; do l="$(listen $p)"; [[ -n "$l" ]] && ok "port ${p} listening (${l})" || bad "port ${p} not listening"; done
+for p in 80 443 3900 8086 9443; do l="$(listen $p)"; [[ -n "$l" ]] && ok "port ${p} listening (${l})" || bad "port ${p} not listening"; done
 [[ -z "$(listen 8000)" ]] && ok "port 8000 (Portainer edge) closed" || bad "port 8000 listening: $(listen 8000)"
 l="$(listen 18080)"; [[ "$l" == "127.0.0.1:18080 " ]] && ok "API backend localhost-only (${l})" || bad "API backend listeners: ${l:-none}"
 docker exec goeuc-nginx nginx -t >/dev/null 2>&1 && ok "nginx -t" || bad "nginx -t: $(docker exec goeuc-nginx nginx -t 2>&1 | tail -2 | tr '\n' ' ')"
 check "go-euc-webfiles.service active" systemctl is-active go-euc-webfiles.service
 systemctl is-enabled go-euc-upgrade.timer >/dev/null 2>&1 && info "upgrade timer enabled" || ok "upgrade timer disabled by default (AUTO_UPGRADE_ENABLED unset)"
+
+echo "===== S3 storage (Garage)"
+[[ -z "$(docker port garage 2>/dev/null)" ]] && ok "Garage container not published on the host" || bad "Garage container published: $(docker port garage | tr '\n' ' ')"
+[[ "$(stat -c '%a' /opt/influx-grafana/stack/garage/garage.env 2>/dev/null)" == 600 ]] && ok "garage.env is mode 600" || bad "garage.env missing or not mode 600"
+check "bucket go-euc exists" docker exec garage /garage bucket info go-euc
+if command -v aws >/dev/null 2>&1; then
+  # Through nginx, as clients use it: a signed write, read and delete.
+  s3() { ( set -a; source /opt/influx-grafana/stack/garage/garage.env; AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY}" AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY}" \
+    AWS_DEFAULT_REGION=go-euc-lab AWS_ENDPOINT_URL=https://127.0.0.1:3900 PYTHONWARNINGS=ignore; aws --no-verify-ssl s3 "$@" 2>/dev/null ); }
+  [[ "$(echo selftest | s3 cp - s3://go-euc/goeuc-selftest && s3 cp s3://go-euc/goeuc-selftest -)" == selftest ]] && ok "S3 write and read on :3900" || bad "S3 write and read on :3900 failed"
+  s3 rm s3://go-euc/goeuc-selftest >/dev/null
+else
+  info "aws CLI not installed: S3 write and read not checked"
+fi
 
 echo "===== Portainer"
 [[ "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:9443/api/users/admin/check)" == 204 ]] && ok "Portainer admin account exists" || bad "Portainer has no admin account (it locks itself after ~5 minutes)"

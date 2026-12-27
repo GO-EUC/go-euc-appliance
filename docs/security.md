@@ -11,7 +11,7 @@ Do these when the appliance is reachable from the internet:
 3. **Keep `/config.txt` off the internet.** It holds every appliance password and has no login. The appliance answers it only on its local subnet, and refuses any request that came through a reverse proxy (which adds `X-Forwarded-For` or `Forwarded`), because a proxy's own address is often local. An appliance from before that rule gets it with *Update appliance* ([Updating the appliance](updates.md)); until then, block `/config.txt` on your proxy.
 4. **Sign the appliance out of each cloud after its setup:** *Sign out* on the Azure, AWS and Google Cloud cards ([below](#cloud-sign-ins-sign-out-after-setup)). Research keeps running: GitHub signs in to the clouds itself.
 5. **A dedicated, least-privilege account for each hypervisor:** the appliance keeps the account you set up a hypervisor with, for monitoring and the Research Builder's check ([below](#hypervisor-accounts-on-the-appliance)). Use a dedicated account with only the privileges benchmarkle lists, not your administrator.
-6. **Forward only 80 and 443.** Never 22 (SSH, which accepts passwords), 8086 (InfluxDB) or 9443 (Portainer).
+6. **Forward only 80 and 443.** Never 22 (SSH, which accepts passwords), 3900 (S3), 8086 (InfluxDB) or 9443 (Portainer).
 7. **Give the GitHub token an expiry date**, and revoke a Claude token you no longer use (claude.ai → Settings).
 
 ## What is reachable
@@ -26,11 +26,12 @@ With 80 and 443 forwarded (or 8080 and 4443, or through your reverse proxy), the
 | `/grafana/` | people looking at results | external: Google when *only Google* is on, which also signs you in to Grafana; local: Grafana's login |
 | `/api/v2/`, `/influx/` (InfluxDB) | research VMs in the cloud, the analysis on GitHub | an InfluxDB token (machines, so never Google) |
 | `/ping`, `/ready`, `/health` (exact paths) | InfluxDB clients (OBUX pings before it writes), InfluxDB's web UI | none: InfluxDB answers them without a token too; they tell only that InfluxDB is up |
+| `/ui/`, `/v2/` (S3 storage's web interface) | rarely anyone | the sign-in page, external: **only Google**; then Garage's admin token |
 | `/goeucweb/` | GO-EUC Web | external: Google when *only Google* is on |
 | `/config.txt` (every appliance password) | nobody | **local subnet only**, no login; refused when it came through a reverse proxy |
 | `/.well-known/acme-challenge/` | Let's Encrypt | nothing to protect |
 
-On the local network only: the ISO server on 8090 (read-only, answers private addresses only), SSH on 22, InfluxDB's UI on 8086 and Portainer on 9443.
+On the local network only: the ISO server on 8090 (read-only, answers private addresses only), SSH on 22, S3 storage on 3900 (every request signed with an access key), InfluxDB's UI on 8086 and Portainer on 9443.
 
 Your **local network is trusted**: anyone on the appliance's subnet (and on the extra networks of *Setup → Internal networks*, `APPLIANCE_EXTRA_LOCAL_SUBNETS`; private ranges only) can read `/config.txt` without a login. It holds every appliance login, `goeucadmin` and `recovery` included, the InfluxDB admin token, and the Grafana and Portainer passwords, so that network effectively has full control of the appliance. Keep the appliance on a network only you and your admins use. `/config.txt` doesn't hold the GitHub token, the Claude token, the cloud sign-ins or the Prism Central check account.
 
@@ -46,6 +47,7 @@ Everything below is root-only on the appliance (mode 600 or a root-only folder).
 | Cloud sign-ins (Azure, AWS, Google) | `/var/lib/go-euc/azure`, `aws`, `gcloud` | act in the cloud **as you** while the sign-in lasts (Azure and Google: until revoked; AWS: up to 12 hours) | **sign out after setup** | *Sign out* on the card; at the provider, revoke your sessions |
 | InfluxDB admin token | `credentials.env` | read, change or delete all data | – | replace the appliance (below) |
 | Your environment's InfluxDB token | in GitHub (`INFLUXDB_TOKEN`) | read and write the Tests, Performance and OBUX buckets only | already scoped | delete it in InfluxDB, then *Set up environment* again |
+| S3 access key and Garage admin token | `stack/garage/garage.env` | the key: read, change or delete the objects; the token: every bucket and key | a key per tool, for only its buckets | the key: replace it in `/ui/`; the token: change it in `garage.env` and recreate the container |
 | Grafana and Portainer admin | `credentials.env` | Grafana: dashboards and users. **Portainer: every container, so root** | keep `/portainer/` local | change the passwords |
 | Claude token (`claude setup-token`) | `credentials.env` (not `config.txt`) | use your Claude Team seat's limits as you | saved only by a GO-EUC member signed in with Google; valid for a year | claude.ai → Settings (Claude Code tokens), then *Remove* on the card |
 | MCP access tokens | `/etc/go-euc/mcp-tokens.json` (fingerprints only) | from the appliance's network: everything the Testing section's buttons can do (open pull requests, start runs) | refused from outside; Claude Code asks before each tool unless allowed | *Setup → Claude → Revoke* |

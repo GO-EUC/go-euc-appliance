@@ -29,6 +29,7 @@ Things that cost time while building and testing the appliance, and how to avoid
 - **A folder without an index file returns 403** unless `autoindex on;` is set (the `/telegraf/` bug in the first v2.0 build).
 - **Reach host services through a Unix socket.** nginx in Docker couldn't reliably reach the API backend on the host over TCP (502). It uses `/opt/influx-grafana/run/api.sock`, shared with the container's group.
 - **A request can't restart the server that carries it.** `POST /api/ports` schedules the port change as a separate systemd unit a few seconds later (`systemd-run --on-active=3`), answers first, and the page then moves to the new address.
+- **S3 can't live under a path prefix.** Its requests are signed over host and path, so S3 storage has its own port, and nginx passes `Host` with the port (`$http_host`) and keeps headers with underscores (object metadata is signed too).
 - **Writes need room.** Proxmox Metric Server sends batches up to 25 MB; `/influx/` allows 32 MB. Any reverse proxy in front needs the same.
 
 ## Services and images

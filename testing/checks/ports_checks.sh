@@ -45,6 +45,7 @@ check_ports() {  # check_ports <http> <https>
   expect "InfluxDB API /influx on ${https}" 200 "${web}/influx/health"
   expect "/api/v2 root on ${https} without token" 401 -X POST "${web}/api/v2/write?org=x&bucket=y"
   expect "Portainer on ${https}" 200 "${web}/portainer/"
+  expect "S3 :3900 unchanged" 403 "https://${IP}:3900/"
   expect "InfluxDB :8086 unchanged" 200 "https://${IP}:8086/health"
   local loc
   loc="$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 8 "http://${IP}:${http}/grafana/")"

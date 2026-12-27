@@ -190,6 +190,12 @@ if [[ -x /usr/local/bin/go-euc-sso.py ]]; then
   /usr/local/bin/go-euc-sso.py apply >/dev/null || echo "[local-access] WARN: go-euc-sso.py apply failed" >&2
 fi
 
+# S3 storage (Garage): an appliance from before it gets it here (an update runs this script). After the sign-in: it adds
+# its nginx includes next to the sign-in's.
+if [[ -x /usr/local/bin/go-euc-s3.py ]]; then
+  /usr/local/bin/go-euc-s3.py apply || echo "[local-access] WARN: S3 storage isn't set up (go-euc-s3.py apply)" >&2
+fi
+
 if [[ "${#subnets[@]}" -eq 0 || -z "${subnets[0]:-}" ]]; then
   echo "[local-access] WARN: no local IPv4 subnet found; /config.txt is blocked for all clients."
 else

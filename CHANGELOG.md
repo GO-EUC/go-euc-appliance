@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (dev)
+
+### Added
+- **S3 storage** ([Garage](https://garagehq.deuxfleurs.fr), open source): an S3 endpoint at `https://<appliance>:3900` with a `go-euc` bucket and an access key (both in `config.txt`), and Garage's web interface for buckets and keys under *Services → S3 storage* (`/ui/`, behind the appliance's sign-in). Existing appliances get it with *Update appliance*. It follows the newest Garage 2.x. Objects are not in restore points, exports or `go-euc-migrate`. See [S3 storage](docs/s3-storage.md).
+
 ## v6.0 (2026-12-18)
 
 ### Added
