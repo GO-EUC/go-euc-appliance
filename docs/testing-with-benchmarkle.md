@@ -57,8 +57,8 @@ Then, under **Your environment** in the same card, enter your full name and the 
 | InfluxDB buckets | `Tests`, `Performance` and `OBUX` exist (`OBUX` is created if needed) |
 | InfluxDB token | a token for this environment with read and write on those three buckets (reused when you run it again, as long as it still covers them) |
 | GitHub environment | `<your-name>` in GO-EUC/benchmarkle |
-| Secrets | `INFLUXDB_TOKEN` |
-| Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (required; *Run research* refuses an environment without it) |
+| Secrets | `INFLUXDB_TOKEN`; `S3_ACCESS_KEY` and `S3_SECRET_KEY` (a key for this environment, for the bucket `go-euc` only) |
+| Variables | `INFLUX_URL` (the appliance's public address), `INFLUX_ORG` (its InfluxDB organisation), `OBUX_EMAIL` (required; *Run research* refuses an environment without it); `S3_ENDPOINT`, `S3_BUCKET` and `S3_REGION` for uploads to the appliance's [S3 storage](s3-storage.md#from-github-benchmarkle) (optional: runs don't need them) |
 
 These are shared by every cloud and Nutanix CE. Run it again whenever you change the public host name or the web ports.
 

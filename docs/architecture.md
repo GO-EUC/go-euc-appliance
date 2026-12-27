@@ -105,6 +105,7 @@ flowchart LR
     p443 -- "/goeucweb/" --> gw["goeucweb:8080/"]
 
     p443 -- "/ui/, /v2/  (login)" --> s3ui["garage:3903"]
+    p443 -- "/go-euc/  (S3 key)" --> s3
     p3900 -- "/ (everything)" --> s3["garage:3900"]
     p8086 -- "/ (everything)" --> i2["influxdb:8086"]
 ```
@@ -122,6 +123,7 @@ flowchart LR
 | `/api/v2/` | InfluxDB API at the root, for tools that take a host and port instead of a URL (OBUX, InfluxDB client libraries) | InfluxDB token |
 | `/ping`, `/ready`, `/health` | InfluxDB's health checks at the root (exact paths): clients ping before they write, the web UI checks `/health` | none, as on InfluxDB itself |
 | `/portainer/` | Portainer (prefix stripped; WebSocket enabled for consoles) | Portainer's own login; from outside, Google first when *only Google* is on |
+| `/go-euc/` | the S3 bucket `go-euc` (same path as on 3900, so signatures hold), for GitHub's runners | none; Garage checks each request's signature |
 | `/ui/`, `/v2/` | Garage's web interface and the admin API it uses (fixed paths: Garage has no base-path setting) | appliance login; then Garage's admin token |
 | `/goeucweb/` | GO-EUC Web | none; from outside, Google when *only Google* is on |
 

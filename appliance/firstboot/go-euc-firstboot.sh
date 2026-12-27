@@ -1753,7 +1753,7 @@ EOF
             <p class="hint">Your account needs admin on the repository. If the organisation reviews fine-grained tokens, an owner approves it first.</p>
           </details>
           <h4>Your environment</h4>
-          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1) and a token for its Tests, Performance and OBUX buckets. Run it again after changing the public host name.</p>
+          <p>Creates the GitHub environment named after you, with this appliance's InfluxDB address (<code id="bmInfluxUrl">...</code>, from step 1) and a token for its Tests, Performance and OBUX buckets, and with a key to upload files to its S3 storage. Run it again after changing the public host name.</p>
           <form id="envForm">
             <label for="bmName">Your full name</label>
             <input id="bmName" name="name" type="text" placeholder="Jane Doe">

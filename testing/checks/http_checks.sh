@@ -108,6 +108,7 @@ grep -q '"status": *"pass"' "${BODY}" && ok ":8086/health is InfluxDB's JSON" ||
 expect "InfluxDB UI https://${IP}:8086/" "200" "$(code "https://${IP}:8086/")"
 expect "plain HTTP to :8086 refused by TLS listener" "400" "$(code "http://${IP}:8086/")"
 expect "S3 https://${IP}:3900/ without a key" "403" "$(code "https://${IP}:3900/")"
+expect "S3 bucket /go-euc/ on the web port without a key" "403" "$(code "${BASE}/go-euc/")"
 expect "S3 web interface /ui/ without login" "302" "$(code "${BASE}/ui/")"
 expect "Garage's /metrics isn't passed on" "302" "$(code "${BASE}/metrics")"
 expect "/portainer/" "200" "$(code "${BASE}/portainer/")"

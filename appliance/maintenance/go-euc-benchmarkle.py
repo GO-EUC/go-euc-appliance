@@ -13,7 +13,7 @@ Commands:
     clear-claude-token
     setup-environment         {"name", "obux_email"}
                                             InfluxDB bucket and token, then the person's GitHub environment
-                                            with INFLUXDB_TOKEN, INFLUX_URL, INFLUX_ORG, OBUX_EMAIL
+                                            with INFLUXDB_TOKEN, INFLUX_URL, INFLUX_ORG, OBUX_EMAIL, S3_*
     azure-login               {"tenant"}    start an Azure device sign-in (code shown by status)
     azure-cancel                            stop a pending Azure sign-in or setup
     azure-subscriptions                     subscriptions of the signed-in account
@@ -122,6 +122,9 @@ ONPREM = ("nutanix", "vsphere", "proxmox")
 # cloud; AWS_RESEARCH_REGIONS is optional).
 ENV_VARS = ("INFLUX_URL", "INFLUX_ORG", "OBUX_EMAIL")  # OBUX quits within seconds without an email
 ENV_SECRETS = ("INFLUXDB_TOKEN",)
+# Also written by step 1, for uploads to the appliance's S3 storage: the variables S3_ENDPOINT, S3_BUCKET and S3_REGION, the
+# secrets S3_ACCESS_KEY and S3_SECRET_KEY. Not in the lists above: a run doesn't need them.
+S3_CMD = "/usr/local/bin/go-euc-s3.py"
 AZURE_VARS = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "TF_STATE_RG", "TF_STATE_STORAGE", "TF_STATE_CONTAINER")
 AWS_VARS = ("AWS_ROLE_ARN", "AWS_REGION", "TF_STATE_BUCKET")
 GCP_VARS = ("GCP_PROJECT_ID", "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_SERVICE_ACCOUNT", "GCP_STATE_BUCKET")
@@ -996,6 +999,16 @@ def ensure_influx_token(slug):
     return org["name"], auth["token"], created, True
 
 
+def s3_upload_key(slug):
+    """The environment's own access key for the S3 storage: (key, "") or (None, why not)."""
+    try:
+        r = subprocess.run([S3_CMD, "upload-key", f"benchmarkle {slug}"], capture_output=True, text=True, timeout=120)
+        out = json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as err:
+        return None, str(err)
+    return (out, "") if out.get("ok") else (None, out.get("message") or r.stderr.strip()[-200:])
+
+
 def cmd_setup_environment(data):
     name = " ".join(str(data.get("name", "")).split())
     slug = slugify(name)
@@ -1029,6 +1042,17 @@ def cmd_setup_environment(data):
     for var, value in variables.items():
         set_variable(repo, slug, token, var, value)
         steps.append(f"variable {var} = {value}")
+    s3, why = s3_upload_key(slug)
+    if s3:
+        set_secret(repo, slug, "S3_ACCESS_KEY", s3["access_key"])
+        set_secret(repo, slug, "S3_SECRET_KEY", s3["secret_key"])
+        steps.append(("created" if s3["new"] else "reused") + f" the S3 access key for this environment (read/write bucket {s3['bucket']})")
+        steps.append("secrets S3_ACCESS_KEY and S3_SECRET_KEY set")
+        for var, value in {"S3_ENDPOINT": pub["PUBLIC_BASE"], "S3_BUCKET": s3["bucket"], "S3_REGION": s3["region"]}.items():
+            set_variable(repo, slug, token, var, value)
+            steps.append(f"variable {var} = {value}")
+    else:  # research runs don't need it
+        steps.append(f"note: no S3 settings, the S3 storage doesn't answer ({why}). Run Set up environment again once it does")
     save_settings(BENCHMARKLE_NAME=name, BENCHMARKLE_ENV=slug, OBUX_EMAIL=email or None,
                   BENCHMARKLE_SETUP_UTC=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     if not pub.get("PUBLIC_TLS_VERIFY") == "true":
