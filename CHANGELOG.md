@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (dev)
+
+### Added
+- **Run a research without a pull request:** *Testing → Run a research* takes a JSON of your own (pasted, or a local `.json` file), and the Research Builder has *Validate now* and *Run now* next to *Open pull request*. The appliance checks the JSON like a submitted research and sends it along with the run (benchmarkle's input `config_json`; at most 65,535 characters). A real run asks for confirmation with the title, cloud, scenarios and VMs; it skips the maintainer's review, so the pull request stays the way to add a research to the repository. Also in `go-euc-benchmarkle run-research` (`"file"`) and the MCP tool `start_run` (`research`). Needs a benchmarkle version with that input. See [Run a JSON without a pull request](docs/testing-with-benchmarkle.md#run-a-json-without-a-pull-request).
+
+### Changed
+- **The self-hosted runner is checked for every run** when benchmarkle runs all its jobs there (cloud research and *Validate only* too): with the runner offline, nothing is started that would wait in GitHub's queue.
+- The started run is found by the id GitHub returns, no longer only by its title and time.
+
+### Fixed
+- The confirmation and readiness texts of *Run a research* for vSphere and Proxmox VE research named the wrong platform.
+
 ## v6.1 (2026-12-27)
 
 ### Added

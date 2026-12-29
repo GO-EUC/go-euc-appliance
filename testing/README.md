@@ -27,6 +27,14 @@ It was written to verify the security hardening, the infrastructure collectors (
 
 Every check prints `PASS`, `FAIL` or `INFO`, and nothing prints passwords or tokens. Secrets are read from files and handed to `curl` through temporary config files, so they never appear on the command line.
 
+## Unit tests
+
+`testing/unit/` tests starting a research (`run-research`, the MCP tool) with a fake GitHub. It needs only Python 3, no appliance, and starts nothing:
+
+```bash
+python3 -m unittest discover -s testing/unit
+```
+
 ## Prerequisites
 
 - A client machine (macOS or Linux) with `python3`, `curl`, `openssl`, `ssh` and network access to Prism Element and the appliance subnet.
