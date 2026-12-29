@@ -491,15 +491,15 @@ function fixVolume(obj) {
 }
 // Settings whose change runs fixVolume (and redraws the step).
 const fixes = (key) => key === 'aws.root_volume_type' || key === 'gcp.boot_disk_type' || (key === 'location' && cloudOf(draft) === 'gcp');
-function save() {
+function saveNow() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(STORE, JSON.stringify(draft));
-      document.getElementById('saved').textContent = `draft saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    } catch (err) { /* storage full or disabled: the draft lives only in this window */ }
-  }, 300);
+  try {
+    localStorage.setItem(STORE, JSON.stringify(draft));
+    document.getElementById('saved').textContent = `draft saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    return true;
+  } catch (err) { return false; /* storage full or disabled: the draft lives only in this window */ }
 }
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); }
 function changed(full) { save(); if (full) render(); else { renderNav(); renderSummary(); } }
 
 // ----------------------------------------------------------------------------- rules (the guides as checks)
@@ -1673,8 +1673,12 @@ async function runDraft(button, box, validateOnly) {
   button.disabled = false; button.textContent = label;
   if (!r.ok) { box.hidden = false; put(box, h('p', { class: 'error' }, r.message)); return; }
   d.direct = { validateOnly, run: r.run || null, message: r.message };
-  try { if (window.opener && r.run && window.opener.followRun) window.opener.followRun(r.run); } catch (err) { /* opener closed or elsewhere */ }
+  let followed = false;  // the landing page shows the run from here on
+  try { if (window.opener && r.run && window.opener.followRun) { window.opener.followRun(r.run); followed = true; } } catch (err) { /* opener closed or elsewhere */ }
   changed(true);
+  // A started research needs nothing more here. The window stays open when nothing else shows the run, or when the
+  // draft would be lost with it; a validation stays too, because its result is fixed here.
+  if (!validateOnly && followed && saveNow()) window.close();
 }
 function drawDirect(box) {
   const s = draft.direct;
