@@ -49,8 +49,10 @@ Commands:
                                             runner go-euc-<environment> (labels benchmarkle, benchmarkle-<environment>)
     runner-remove                           stop and unregister the runner (the Terraform state folder is kept)
     research-list                           research files in the repository (with their cloud)
-    run-research              {"config", "validate_only", "analyse"}
-                                            start the Research workflow in the person's environment
+    run-research              {"config" or "file", "validate_only", "analyse"}
+                                            start the Research workflow in the person's environment: "config" is a file in
+                                            the repository (research/x.json), "file" a whole research as an object, checked
+                                            like submit-research and sent along without a commit or pull request
     runs                                    recent Research runs of the person's environment
     run-progress              {"id"}        one of those runs, job by job (status and current step)
     builder-context                         Research Builder: per cloud schema, catalogue, defaults, account and
@@ -70,7 +72,8 @@ Commands:
                                             the guides of that cloud: Claude Code as an agent on the saved Claude seat
                                             (go-euc-claude-agent.py)
     claude-progress                         the agent's steps for the design that runs now (or ran last)
-    check-research            {"file"}      the builder's checks of a research file (schema and rules), no cloud calls
+    check-research            {"file"}      the builder's checks of a research file (schema and rules) and a summary (title,
+                                            cloud, scenarios, VMs), no cloud calls
 
 Runs as root (the landing page's API backend runs as root). Settings: /etc/go-euc/benchmarkle.env.
 """
@@ -109,6 +112,7 @@ GITHUB_API = "https://api.github.com"
 DEFAULT_REPO = "GO-EUC/benchmarkle"
 DEFAULT_REF = "main"
 WORKFLOW = "research.yml"
+MAX_INPUT_CHARS = 65535  # what GitHub accepts for all inputs of a workflow_dispatch together
 CLOUDS = ("azure", "aws", "gcp")
 CLOUD_LABELS = {"azure": "Azure", "aws": "AWS", "gcp": "GCP", "nutanix": "Nutanix", "vsphere": "vSphere", "proxmox": "Proxmox VE"}
 CLOUD_NAMES = {"azure": "Azure", "aws": "AWS", "gcp": "Google Cloud", "nutanix": "Nutanix CE", "vsphere": "VMware vSphere",
@@ -778,6 +782,35 @@ def cloud_availability(s, token):
     return found
 
 
+def workflow_features(s, token, ref):
+    """What the Research workflow of a benchmarkle ref can do: config_json (it takes a whole research as input) and
+    self_hosted (every job, validate only too, runs on the environment's self-hosted runner). None: GitHub can't tell."""
+    text = repo_text(s, token, f".github/workflows/{WORKFLOW}", ref) if token else None
+    if text is None:
+        return {"config_json": None, "self_hosted": None}
+    text = text.replace("\r\n", "\n")
+    plan = re.search(r"^  plan:\n(.*?)(?=^  \S|\Z)", text, re.S | re.M)
+    runs_on = re.search(r"^    runs-on:(.*(?:\n     .*)*)", plan.group(1), re.M) if plan else None
+    return {"config_json": bool(re.search(r"^      config_json:", text, re.M)),
+            "self_hosted": bool(runs_on and "self-hosted" in runs_on.group(1))}
+
+
+def workflow_status(s, token):
+    """workflow_features of the configured ref for the pages, kept for 10 minutes (starting a run reads it live)."""
+    cache = os.path.join(STATE_DIR, "workflow-" + re.sub(r"[^A-Za-z0-9._-]", "_", f"{s['BENCHMARKLE_REPO']}-{s['BENCHMARKLE_REF']}") + ".json")
+    try:
+        if time.time() - os.path.getmtime(cache) < 600:
+            return json.load(open(cache, encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    found = workflow_features(s, token, s["BENCHMARKLE_REF"])
+    if None not in found.values():
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        with open(cache, "w", encoding="utf-8") as fh:
+            json.dump(found, fh)
+    return found
+
+
 PLATFORM_NAMES = {"proxmox": "Proxmox VE", "hyperv": "Hyper-V", "xcpng": "XCP-ng"}  # for the update notice
 
 
@@ -817,6 +850,7 @@ def cmd_status(_):
         f_az, f_aws, f_gcp = pool.submit(azure_account), pool.submit(aws_account), pool.submit(gcp_account)
         f_missing, f_avail = pool.submit(missing_or_all, s), pool.submit(cloud_availability, s, s.get("GITHUB_TOKEN"))
         f_unsupported = pool.submit(unsupported_platforms, s, s.get("GITHUB_TOKEN"))
+        f_workflow = pool.submit(workflow_status, s, s.get("GITHUB_TOKEN"))
         pub, tools, account, aws_acct, missing = f_pub.result(), f_tools.result(), f_az.result(), f_aws.result(), f_missing.result()
         gcp_acct, avail = f_gcp.result(), f_avail.result()
         nutanix = nutanix_status(s, missing, avail)
@@ -865,6 +899,8 @@ def cmd_status(_):
         "vsphere": vsphere,
         "proxmox": proxmox,
         "runner": runner,
+        # What benchmarkle's Research workflow can do on the configured ref (workflow_features)
+        "workflow": f_workflow.result(),
     }
 
 
@@ -2515,6 +2551,22 @@ def cloud_of(cfg):
     return "azure" if cloud is None else cloud
 
 
+def research_summary(cfg):
+    """Title, cloud, scenarios and VMs of a research file, for the lists and the confirmation of a run."""
+    item = {"title": "", "cloud": "azure", "scenarios": 0, "vms": 0}
+    try:
+        cloud = cloud_of(cfg)
+        defaults = cfg.get("defaults", {})
+        builtin = BUILTIN_DEFAULTS.get(cloud, BUILTIN_DEFAULTS["azure"])["vm_count"]
+        item.update(id=cfg["research"].get("id", ""), title=cfg["research"].get("title", ""),
+                    description=cfg["research"].get("description", ""), cloud=str(cloud),
+                    scenarios=len(cfg.get("scenarios", [])),
+                    vms=sum(int(sc.get("vm_count", defaults.get("vm_count", builtin))) for sc in cfg.get("scenarios", [])))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return item
+
+
 def research_files(s, token):
     repo, ref = s["BENCHMARKLE_REPO"], s["BENCHMARKLE_REF"]
     code, listing = github("GET", f"/repos/{repo}/contents/research?ref={urllib.parse.quote(ref)}", token)
@@ -2523,19 +2575,12 @@ def research_files(s, token):
 
     def entry(path):
         code, raw = github("GET", f"/repos/{repo}/contents/{path}?ref={urllib.parse.quote(ref)}", token, raw=True)
-        item = {"config": path, "title": path, "cloud": "azure", "scenarios": 0, "vms": 0}
         try:
             cfg = raw if isinstance(raw, dict) else json.loads(raw)  # http() already parses JSON bodies
-            cloud = cloud_of(cfg)
-            defaults = cfg.get("defaults", {})
-            builtin = BUILTIN_DEFAULTS.get(cloud, BUILTIN_DEFAULTS["azure"])["vm_count"]
-            item.update(id=cfg["research"].get("id", ""), title=cfg["research"].get("title", path),
-                        description=cfg["research"].get("description", ""), cloud=str(cloud),
-                        scenarios=len(cfg.get("scenarios", [])),
-                        vms=sum(int(sc.get("vm_count", defaults.get("vm_count", builtin))) for sc in cfg.get("scenarios", [])))
-        except (ValueError, KeyError, TypeError, AttributeError):
-            pass
-        return item
+        except (ValueError, TypeError):
+            cfg = None
+        item = research_summary(cfg)
+        return {"config": path, **item, "title": item["title"] or path}
 
     paths = [item.get("path", "") for item in listing if is_research_path(item.get("path", ""))]
     from concurrent.futures import ThreadPoolExecutor
@@ -2553,45 +2598,91 @@ def recent_runs(s, token, slug, limit=10):
     if code != 200:
         raise Fail(f"could not list workflow runs ({code}).")
     runs = [r for r in data.get("workflow_runs", []) if f"({slug})" in (r.get("display_title") or "")]
-    return [{"id": r["id"], "title": r.get("display_title"), "status": r.get("status"), "conclusion": r.get("conclusion"),
-             "created": r.get("created_at"), "url": r.get("html_url")} for r in runs[:limit]]
+    return [run_entry(r) for r in runs[:limit]]
 
 
-def dispatch_research(s, token, ref, slug, config, validate_only, analyse):
-    """Start the Research workflow on a branch and return its run (or None if it doesn't show up within 30 s)."""
+def run_entry(r):
+    return {"id": r["id"], "title": r.get("display_title"), "status": r.get("status"), "conclusion": r.get("conclusion"),
+            "created": r.get("created_at"), "url": r.get("html_url")}
+
+
+def dispatch_research(s, token, ref, slug, validate_only, analyse, config=None, cfg=None):
+    """Start the Research workflow on a branch, for a file in the repository (config) or a whole research (cfg, an
+    object), and return its run (or None if it doesn't show up within 30 s)."""
+    inputs = {"environment": slug, "validate_only": str(validate_only).lower(), "analyse": str(analyse).lower()}
+    too_large = ("The research is too large to run directly: GitHub accepts at most {:,} characters. Open a pull request "
+                 "with it instead (Research Builder), and run the file once it's merged.").format(MAX_INPUT_CHARS)
+    if cfg is None:
+        inputs["config"], marker = config, config
+    else:
+        marker = "pasted JSON"  # benchmarkle's run title: it names no file or research id
+        try:
+            inputs["config_json"] = json.dumps(cfg, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except ValueError:
+            raise Fail("The research isn't valid JSON: it has a number that JSON doesn't know (NaN or Infinity).")
+        if sum(len(k) + len(v) for k, v in inputs.items()) > MAX_INPUT_CHARS:
+            raise Fail(too_large)
+    # The runs from before, for the search below: every pasted run has the same title, so an older one looks the same
+    try:
+        before = {r["id"] for r in recent_runs(s, token, slug, limit=50)}
+    except Fail:
+        before = None
     started = time.time()
     code, body = github("POST", f"/repos/{s['BENCHMARKLE_REPO']}/actions/workflows/{WORKFLOW}/dispatches", token,
-                        {"ref": ref,
-                         "inputs": {"environment": slug, "config": config,
-                                    "validate_only": str(validate_only).lower(), "analyse": str(analyse).lower()}})
+                        {"ref": ref, "inputs": inputs, "return_run_details": True})
     if code not in (200, 204):
-        msg = body.get("message", "") if isinstance(body, dict) else ""
-        raise Fail(f"GitHub didn't start the workflow ({code}) {msg}".strip())
+        msg = str(body.get("message", "")) if isinstance(body, dict) else ""
+        if cfg is not None and code == 422 and re.search(r"unexpected inputs|required input", msg, re.I):
+            raise Fail(f"benchmarkle '{ref}' (BENCHMARKLE_REF) can't run a research without a file in the repository yet: its "
+                       "Research workflow has no config_json input. Open a pull request with it instead.")
+        if cfg is not None and code in (413, 422) and re.search(r"too (large|long|big)|exceed|maximum", msg, re.I):
+            raise Fail(too_large)
+        raise Fail(f"GitHub didn't start the workflow ({code}) {msg[:300]}".strip())
+    # From here on the run exists: a failing look-up must not read as "not started", or it gets started twice
+    if isinstance(body, dict) and body.get("workflow_run_id"):
+        run_id = body["workflow_run_id"]
+        try:
+            rcode, r = github("GET", f"/repos/{s['BENCHMARKLE_REPO']}/actions/runs/{run_id}", token)
+        except Fail:
+            rcode, r = 0, None
+        if rcode == 200 and isinstance(r, dict) and r.get("id") == run_id:
+            return run_entry(r)
+        return {"id": run_id, "title": f"Research {marker} ({slug}) run id {run_id}", "status": "queued", "conclusion": None,
+                "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "url": body.get("html_url")}
+    if before is None:
+        return None
     for _ in range(10):
         time.sleep(3)
-        for r in recent_runs(s, token, slug, limit=5):
+        try:
+            runs = recent_runs(s, token, slug, limit=5)
+        except Fail:
+            continue
+        for r in runs:
             created = datetime.strptime(r["created"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-            if config in (r["title"] or "") and created >= started - 10:
+            if r["id"] not in before and marker in (r["title"] or "") and created >= started - 10:
                 return r
     return None
 
 
-def cmd_run_research(data):
-    s = settings()
-    token, slug = need_token(s), need_environment(s)
-    config = str(data.get("config", ""))
-    if not CONFIG_PATH_RE.match(config):
-        raise Fail("Pick a research file.")
-    files = research_files(s, token)
-    if config not in {f["config"] for f in files}:
-        raise Fail(f"{config} isn't in the repository.")
-    validate_only = bool(data.get("validate_only"))
-    analyse = bool(data.get("analyse", True))
+def check_runner(s, slug, what, self_hosted):
+    """Refuse a run whose jobs would wait in GitHub's queue: they need this appliance's runner, online."""
+    where = "under Setup > GitHub access > Self-hosted runner"
+    also = "Validate only needs it too." if self_hosted else "Validate only works without it."
+    runner = runner_status(s)
+    if not runner["registered"] or not runner["matches_environment"]:
+        raise Fail(f"{what} runs on this appliance's self-hosted runner: start it for '{slug}' {where} first. {also}")
+    if not runner["github"] or runner["github"].get("status") != "online":
+        raise Fail(f"The self-hosted runner {runner['name']} is offline, so the run would wait in GitHub's queue: "
+                   f"start it again {where}. {also}")
+
+
+def check_run(s, token, slug, cloud, what, validate_only, self_hosted):
+    """What a run needs before it is started; what: the file's path or the research's title. Validate only needs
+    nothing but the runner, and that only when benchmarkle runs every job on it (self_hosted)."""
     if not validate_only:
-        cloud = next((f.get("cloud", "azure") for f in files if f["config"] == config), "azure")
         if cloud not in RESEARCH_CLOUDS:
-            raise Fail(f"{config} has research.cloud '{cloud}': the appliance runs Azure, AWS, Google Cloud, Nutanix CE and "
-                       "VMware vSphere research.")
+            raise Fail(f"{what} has research.cloud '{cloud}': the appliance runs Azure, AWS, Google Cloud, Nutanix CE, "
+                       "VMware vSphere and Proxmox VE research.")
         missing = environment_missing(s, token, slug)
         if missing is None:
             raise Fail(f"could not read the variables and secrets of environment '{slug}' on GitHub.")
@@ -2601,23 +2692,43 @@ def cmd_run_research(data):
         if cloud in ONPREM:
             need_available(s, cloud)
             if missing[cloud]:
-                raise Fail(f"{config} is a {CLOUD_NAMES[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "
+                raise Fail(f"{what} is a {CLOUD_NAMES[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "
                            f"settings yet ({', '.join(missing[cloud])}): finish On-Prem Providers > {CLOUD_NAMES[cloud]} first. "
                            "Validate only works without them.")
-            runner = runner_status(s)
-            if not runner["registered"] or not runner["matches_environment"]:
-                raise Fail(f"{CLOUD_NAMES[cloud]} research runs on this appliance's self-hosted runner: start it for '{slug}' "
-                           "under Setup > GitHub access > Self-hosted runner first. Validate only works without it.")
-            if not runner["github"] or runner["github"].get("status") != "online":
-                raise Fail(f"The self-hosted runner {runner['name']} is offline, so the research would wait in GitHub's "
-                           "queue: start it again under Setup > GitHub access > Self-hosted runner.")
         elif missing[cloud]:
             how = ("sign in, pick the subscription, Run Setup.ps1" if cloud == "azure"
                    else "sign in, Run Setup.ps1")
-            raise Fail(f"{config} is an {CLOUD_LABELS[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "
+            raise Fail(f"{what} is an {CLOUD_LABELS[cloud]} research and environment '{slug}' has no {CLOUD_LABELS[cloud]} "
                        f"settings yet ({', '.join(missing[cloud])}): finish Cloud Providers > {CLOUD_NAMES[cloud]} ({how}) first. "
                        "Validate only works without them.")
-    run = dispatch_research(s, token, s["BENCHMARKLE_REF"], slug, config, validate_only, analyse)
+    if self_hosted:
+        check_runner(s, slug, "Every benchmarkle job", True)
+    elif cloud in ONPREM and not validate_only:
+        check_runner(s, slug, f"{CLOUD_NAMES[cloud]} research", False)
+
+
+def cmd_run_research(data):
+    s = settings()
+    config, cfg = str(data.get("config") or ""), data.get("file")
+    if bool(config) == (cfg is not None):
+        raise Fail("Send either a research file of the repository (config) or a whole research (file), not both." if config
+                   else "Pick a research file, or send a whole research.")
+    token, slug = need_token(s), need_environment(s)
+    validate_only = bool(data.get("validate_only"))
+    analyse = bool(data.get("analyse", True))
+    if cfg is None:
+        if not CONFIG_PATH_RE.match(config):
+            raise Fail("Pick a research file.")
+        files = research_files(s, token)
+        if config not in {f["config"] for f in files}:
+            raise Fail(f"{config} isn't in the repository.")
+        cloud, what = next((f.get("cloud", "azure") for f in files if f["config"] == config), "azure"), config
+    else:
+        need_ready(s, token, cfg)
+        cloud, what = cloud_of(cfg), f"“{cfg['research']['title']}”"
+    features = workflow_features(s, token, s["BENCHMARKLE_REF"])
+    check_run(s, token, slug, cloud, what, validate_only, features["self_hosted"])
+    run = dispatch_research(s, token, s["BENCHMARKLE_REF"], slug, validate_only, analyse, config or None, cfg)
     what = "Validation" if validate_only else "Research"
     if run:
         return {"ok": True, "run": run, "message": f"{what} started: {run['url']}"}
@@ -2875,6 +2986,7 @@ def cmd_builder_context(_):
         jobs["prs"] = pool.submit(my_research_prs, s, token)
         jobs["missing"] = pool.submit(missing_or_all, s)
         jobs["claude"] = pool.submit(claude_state)
+        jobs["workflow"] = pool.submit(workflow_status, s, token)
         done = {k: f.result() for k, f in jobs.items()}
     clouds = {}
     saved = nutanix_saved(s)
@@ -2921,7 +3033,7 @@ def cmd_builder_context(_):
             "ready": not done["missing"][cloud], "missing": done["missing"][cloud],
         }
     runner = done["runner"]
-    for cloud in ONPREM:
+    for cloud in RESEARCH_CLOUDS if done["workflow"]["self_hosted"] else ONPREM:  # the clouds whose jobs run on it
         clouds[cloud]["runner"] = {"name": runner["name"], "registered": runner["registered"] and runner["matches_environment"],
                                    "online": bool(runner["github"] and runner["github"].get("status") == "online")}
     return {"ok": True, "repo": repo, "ref": ref, "login": s.get("GITHUB_LOGIN", ""),
@@ -2930,7 +3042,7 @@ def cmd_builder_context(_):
                             "limits": f"{blob}/docs/framework-limits.md"},
             "research": done["research"], "prs": done["prs"], "default_execution": DEFAULT_EXECUTION,
             "influx_placeholder": INFLUX_PLACEHOLDER, "claude": done["claude"],
-            "environment_missing": done["missing"]["environment"],
+            "environment_missing": done["missing"]["environment"], "workflow": done["workflow"],
             # Before multi-cloud (Azure only): kept for a Research Builder page that doesn't read "clouds" yet.
             "schema": clouds["azure"]["schema"], "schema_error": clouds["azure"]["schema_error"],
             "catalogue": clouds["azure"]["catalogue"], "catalogue_error": clouds["azure"]["catalogue_error"],
@@ -3018,6 +3130,27 @@ def cmd_claude_progress(_):
     return agent("progress", timeout=30)
 
 
+def research_problems(cfg, schema):
+    """blocking_problems for a file that can be anything (pasted by hand): a wrong shape is a problem, not a crash."""
+    try:
+        return blocking_problems(cfg, schema)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return (schema_errors(schema, cfg) if schema else []) or ["it doesn't have the format of a research file"]
+
+
+def need_ready(s, token, cfg):
+    """Refuse a research that isn't ready to submit or run: its cloud's schema and the builder's rules."""
+    if not isinstance(cfg, dict):
+        raise Fail("The research must be a JSON object, like a file in the repository's research folder.")
+    cloud = cloud_of(cfg)
+    schema, schema_error = read_schema(s, token, cloud if cloud in RESEARCH_CLOUDS else "azure")
+    if schema_error:
+        raise Fail(schema_error)
+    problems = research_problems(cfg, schema)
+    if problems:
+        raise Fail("The research isn't ready: " + "; ".join(problems[:5]))
+
+
 def cmd_check_research(data):
     """The builder's checks of a research file, for the appliance's MCP tools: the cloud's schema and the rules."""
     s = settings()
@@ -3032,8 +3165,8 @@ def cmd_check_research(data):
         raise Fail("Send the research file as a JSON object in \"file\".")
     cloud = cloud_of(cfg)
     schema = read_schema(s, token, cloud)[0] if cloud in RESEARCH_CLOUDS else None
-    problems = blocking_problems(cfg, schema)
-    return {"ok": True, "cloud": cloud, "passes": not problems, "problems": problems}
+    problems = research_problems(cfg, schema)
+    return {"ok": True, "cloud": cloud, "passes": not problems, "problems": problems, "summary": research_summary(cfg)}
 
 
 def cmd_research_file(data):
@@ -4124,13 +4257,7 @@ def cmd_submit_research(data):
     cfg, mode = data.get("file"), str(data.get("mode", "new"))
     if not isinstance(cfg, dict) or mode not in ("new", "edit", "update"):
         raise Fail("Nothing to submit.")
-    cloud = cloud_of(cfg)
-    schema, schema_error = read_schema(s, token, cloud if cloud in RESEARCH_CLOUDS else "azure")
-    if schema_error:
-        raise Fail(schema_error)
-    problems = blocking_problems(cfg, schema)
-    if problems:
-        raise Fail("The research isn't ready: " + "; ".join(problems[:5]))
+    need_ready(s, token, cfg)
     rid, title = cfg["research"]["id"], cfg["research"]["title"]
 
     def perm(code, what):
@@ -4215,7 +4342,8 @@ def cmd_submit_research(data):
             note = " Validation skipped: set up your environment first (Setup > GitHub access > Set up environment)."
         else:
             try:
-                run = dispatch_research(s, token, branch, slug, path, True, False)
+                check_run(s, token, slug, cloud_of(cfg), path, True, workflow_features(s, token, branch)["self_hosted"])
+                run = dispatch_research(s, token, branch, slug, True, False, config=path)
                 steps.append("validation started" if run else "validation requested")
             except Fail as err:
                 note = f" Validation didn't start: {err}"

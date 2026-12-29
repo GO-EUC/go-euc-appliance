@@ -491,15 +491,15 @@ function fixVolume(obj) {
 }
 // Settings whose change runs fixVolume (and redraws the step).
 const fixes = (key) => key === 'aws.root_volume_type' || key === 'gcp.boot_disk_type' || (key === 'location' && cloudOf(draft) === 'gcp');
-function save() {
+function saveNow() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(STORE, JSON.stringify(draft));
-      document.getElementById('saved').textContent = `draft saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    } catch (err) { /* storage full or disabled: the draft lives only in this window */ }
-  }, 300);
+  try {
+    localStorage.setItem(STORE, JSON.stringify(draft));
+    document.getElementById('saved').textContent = `draft saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    return true;
+  } catch (err) { return false; /* storage full or disabled: the draft lives only in this window */ }
 }
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); }
 function changed(full) { save(); if (full) render(); else { renderNav(); renderSummary(); } }
 
 // ----------------------------------------------------------------------------- rules (the guides as checks)
@@ -922,8 +922,8 @@ function cloudPicker() {
   if (offered(startCloud)) {
     if (!cc.account) notes.push(`${onprem ? `Set up ${CLOUDS[startCloud].account} under` : 'Sign in under'} ${where} on the appliance page for the Check step.`);
     if (cc.ready === false) notes.push(`A run needs ${(cc.missing || []).join(', ') || `the ${label} variables`} in your GitHub environment (${where}); you can still design and submit.`);
-    if (onprem && cc.runner && !cc.runner.registered) notes.push('A run needs this appliance\'s self-hosted runner (Setup > GitHub access > Self-hosted runner); you can still design and submit.');
-    else if (onprem && cc.runner && !cc.runner.online) notes.push('The self-hosted runner is offline: a run would wait in GitHub\'s queue. Start it under Setup > GitHub access > Self-hosted runner.');
+    if (cc.runner && !cc.runner.registered) notes.push('A run needs this appliance\'s self-hosted runner (Setup > GitHub access > Self-hosted runner); you can still design and submit.');
+    else if (cc.runner && !cc.runner.online) notes.push('The self-hosted runner is offline: a run would wait in GitHub\'s queue. Start it under Setup > GitHub access > Self-hosted runner.');
   }
   return h('div', { class: 'cloud-pick' },
     PLATFORM_GROUPS.map(([group, ids]) => h('div', { class: 'seg-group' }, h('h4', {}, group),
@@ -1615,8 +1615,12 @@ function stepSubmit() {
     : d.mode === 'edit' ? [`Change to ${d.path}`, `on branch research/${d.id}-${today}`]
       : [`New commit to ${d.path}`, `on branch ${d.branch} (pull request #${d.prNumber})`];
   const status = h('div', { class: 'card status' });
+  const direct = h('div', { class: 'card status' });
+  const blocked = directProblem(d);
+  const directButton = (validateOnly, text) => h('button', { type: 'button', disabled: !!fails.length || !!blocked,
+    onclick: (e) => runDraft(e.target, direct, validateOnly) }, text);
   const out = [
-    ...stepHead(7, 'The appliance creates a branch in the benchmarkle repository, commits the file and opens a pull request in your name. A maintainer reviews and approves it before it is merged.'),
+    ...stepHead(7, 'Open a pull request to add the research to the benchmarkle repository: the appliance creates a branch, commits the file and opens it in your name, and a maintainer reviews and approves it before it is merged. Or validate or run this draft now, without one.'),
     h('table', { class: 'kv' },
       h('tr', {}, h('td', {}, 'Repository'), h('td', {}, `${ctx.repo} (into ${'main'})`)),
       h('tr', {}, h('td', {}, 'What'), h('td', {}, where[0])),
@@ -1629,7 +1633,7 @@ function stepSubmit() {
       onchange: (e) => { d.validate = e.target.checked; changed(); } }),
     ctx.environment ? `Validate the file on the branch afterwards (validate-only run in ${ctx.environment}, no cost)` : 'Validate on the branch (set up your environment under Setup > GitHub access first)'),
     fails.length ? h('ul', { class: 'checks inline' }, fails.map((c) => h('li', { class: 'fail', onclick: () => { d.step = c.step; changed(true); } }, c.text))) : null,
-    h('button', { type: 'button', class: 'primary', disabled: !!fails.length, onclick: async (e) => {
+    h('div', { class: 'row-buttons' }, h('button', { type: 'button', class: 'primary', disabled: !!fails.length, onclick: async (e) => {
       e.target.disabled = true; e.target.textContent = 'Submitting...';
       const r = await api('submit-research', { file: toFile(d), mode: d.mode, path: d.path, branch: d.branch,
         pr_title: d.prTitle, pr_body: d.prBody, validate: d.validate && !!ctx.environment });
@@ -1641,9 +1645,64 @@ function stepSubmit() {
       try { if (window.opener && r.run && window.opener.followRun) window.opener.followRun(r.run); } catch (err) { /* opener closed or elsewhere */ }
       changed(true);
     } }, d.mode === 'update' ? `Update pull request #${d.prNumber}` : 'Open pull request'),
-    status];
+    directButton(true, 'Validate now'), directButton(false, 'Run now')),
+    blocked ? h('p', { class: 'hint' }, blocked) : null,
+    h('p', { class: 'hint' }, h('strong', {}, 'Run now skips the maintainer\'s review'), ' that a pull request gives, and deploys real VMs, which can cost money. '
+      + 'Validate now deploys nothing. Neither adds the research to the repository: the pull request does. '
+      + 'Everyone who can read the benchmarkle repository can read the research in the run, so it must not contain secrets.'),
+    direct, status];
   drawStatus(status);
+  drawDirect(direct);  // after drawStatus, which stops the timers of an earlier drawing
   return out;
+}
+
+// Validate now and Run now: this draft as a direct run, without a branch, commit or pull request.
+function directProblem(d) {
+  const runner = cloudCtx(cloudOf(d)).runner, wf = ctx.workflow || {};
+  if (!ctx.environment) return 'Validate now and Run now need your environment: Setup > GitHub access > Set up environment.';
+  if (wf.config_json === false) return `Validate now and Run now aren't available: benchmarkle ${ctx.ref} only runs files from the repository. Open a pull request instead.`;
+  if (wf.self_hosted && runner && !(runner.registered && runner.online)) return 'Validate now and Run now need this appliance\'s self-hosted runner online: Setup > GitHub access > Self-hosted runner.';
+  return '';
+}
+async function runDraft(button, box, validateOnly) {
+  const d = draft, est = estimate(), label = button.textContent;
+  if (!validateOnly && !confirm(`Run "${d.title}" now?\n\n${cloud().label}: ${est.scenarios} scenarios, ${est.deployments} VMs.\n\n`
+    + 'This deploys real VMs and can cost money. No maintainer has reviewed this research: a direct run skips the review that a pull request gives.')) return;
+  button.disabled = true; button.textContent = 'Starting...';
+  const r = await api('run', { file: toFile(d), validate_only: validateOnly, analyse: !validateOnly });
+  button.disabled = false; button.textContent = label;
+  if (!r.ok) { box.hidden = false; put(box, h('p', { class: 'error' }, r.message)); return; }
+  d.direct = { validateOnly, run: r.run || null, message: r.message };
+  let followed = false;  // the landing page shows the run from here on
+  try { if (window.opener && r.run && window.opener.followRun) { window.opener.followRun(r.run); followed = true; } } catch (err) { /* opener closed or elsewhere */ }
+  changed(true);
+  // A started research needs nothing more here. The window stays open when nothing else shows the run, or when the
+  // draft would be lost with it; a validation stays too, because its result is fixed here.
+  if (!validateOnly && followed && saveNow()) window.close();
+}
+function drawDirect(box) {
+  const s = draft.direct;
+  box.hidden = !s;
+  if (!s) return;
+  const line = h('div', {});
+  put(box, h('h3', {}, s.validateOnly ? 'Validation of this draft' : 'Run of this draft'), line);
+  if (s.run) followRun(line, s.run, s.validateOnly, s.validateOnly ? 'try again' : 'run it again');
+  else put(line, h('p', { class: 'hint' }, s.message));
+}
+// A run on GitHub, followed until it completes.
+function followRun(line, run, validateOnly, retry) {
+  const [busy, noun] = validateOnly ? ['validating...', 'Validation'] : ['running...', 'Research'];
+  const poll = async () => {
+    const r = await api('run-progress', { id: run.id });
+    if (r.ok) {
+      const done = r.run.status === 'completed';
+      put(line, h('p', {}, h('span', { class: `badge ${done ? (r.run.conclusion === 'success' ? 'ok' : 'err') : ''}` },
+        done ? `${noun.toLowerCase()} ${r.run.conclusion}` : busy), ' ', h('a', { href: r.run.url, target: '_blank', rel: 'noopener' }, `${noun} run ↗`),
+        done && r.run.conclusion !== 'success' ? ` Open the run to see what ${validateOnly ? 'the plan job' : 'it'} reported, fix it here and ${retry}.` : ''));
+      if (!done) tracking.timers.push(setTimeout(poll, 10000));
+    } else tracking.timers.push(setTimeout(poll, 15000));
+  };
+  poll();
 }
 
 // A submitted pull request that has been merged or closed: the draft moves on, so it never points at a
@@ -1702,17 +1761,7 @@ function drawStatus(box) {
   };
   tracking.timers.push(setTimeout(pollPr, 5000));
   if (s.run) {
-    const pollRun = async () => {
-      const r = await api('run-progress', { id: s.run.id });
-      if (r.ok) {
-        const done = r.run.status === 'completed';
-        put(runLine, h('p', {}, h('span', { class: `badge ${done ? (r.run.conclusion === 'success' ? 'ok' : 'err') : ''}` },
-          done ? `validation ${r.run.conclusion}` : 'validating...'), ' ', h('a', { href: r.run.url, target: '_blank', rel: 'noopener' }, 'Validation run ↗'),
-          done && r.run.conclusion !== 'success' ? ' Open the run to see what the plan job reported, fix it here and submit again.' : ''));
-        if (!done) tracking.timers.push(setTimeout(pollRun, 10000));
-      } else tracking.timers.push(setTimeout(pollRun, 15000));
-    };
-    pollRun();
+    followRun(runLine, s.run, true, 'submit again');
   } else if (s.message && /Validation/.test(s.message)) put(runLine, h('p', { class: 'hint' }, s.message.replace(/^.*?\.\s*It needs[^.]*\.\s*/, '')));
 }
 

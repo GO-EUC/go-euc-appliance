@@ -275,7 +275,7 @@ BENCHMARKLE_POST = {"github-token": "set-github-token", "github-token/clear": "c
                     "aws-cancel": "aws-cancel", "aws-setup": "aws-setup", "gcp-login": "gcp-login",
                     "gcp-login-code": "gcp-login-code", "gcp-cancel": "gcp-cancel", "gcp-setup": "gcp-setup",
                     "cloud-signout": "cloud-signout", "run": "run-research", "run-progress": "run-progress",
-                    "research-file": "research-file", "cloud-check": "cloud-check", "azure-check": "cloud-check",
+                    "research-file": "research-file", "check-research": "check-research", "cloud-check": "cloud-check", "azure-check": "cloud-check",
                     "submit-research": "submit-research", "pr-status": "pr-status", "claude-research": "claude-research",
                     "nutanix-discover": "nutanix-discover", "nutanix-setup": "nutanix-setup", "nutanix-remove": "nutanix-remove",
                     "vsphere-discover": "vsphere-discover", "vsphere-setup": "vsphere-setup", "vsphere-remove": "vsphere-remove",

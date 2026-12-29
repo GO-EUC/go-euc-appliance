@@ -133,6 +133,17 @@ def design(args):
     return out
 
 
+def start_run(args):
+    """A file of the repository (config) or a whole research (research): exactly what was sent, so the command itself
+    refuses both or neither."""
+    payload = {"validate_only": bool(args.get("validate_only")), "analyse": args.get("analyse", True)}
+    if args.get("config"):
+        payload["config"] = args["config"]
+    if args.get("research") is not None:
+        payload["file"] = args["research"]
+    return benchmarkle("run-research", payload)
+
+
 OBJ = {"type": "object"}
 TOOLS = [
     {"name": "appliance_overview", "fn": overview, "read_only": True,
@@ -183,14 +194,16 @@ TOOLS = [
     {"name": "pull_request_status", "read_only": True, "fn": lambda a: benchmarkle("pr-status", {"number": a.get("number")}),
      "description": "Review state of a research pull request: waiting, approved, changes requested or merged.",
      "schema": {"type": "object", "required": ["number"], "properties": {"number": {"type": "integer"}}}},
-    {"name": "start_run", "read_only": False,
-     "fn": lambda a: benchmarkle("run-research", {"config": a.get("config", ""), "validate_only": bool(a.get("validate_only")),
-                                                  "analyse": a.get("analyse", True)}),
-     "description": "Start the Research workflow for a research file in the repository, in the person's environment. A "
-                    "full run creates VMs in the cloud or on-prem and costs money and hours; validate_only checks the "
-                    "file without creating anything.",
-     "schema": {"type": "object", "required": ["config"], "properties": {
+    {"name": "start_run", "read_only": False, "fn": start_run,
+     "description": "Start the Research workflow in the person's environment, for a research file in the repository "
+                    "(config) or a whole research that is in no commit (research); give one of the two. A full run "
+                    "creates VMs in the cloud or on-prem and costs money and hours; validate_only checks the research "
+                    "without creating anything. A run of a whole research skips the maintainer's review that a pull "
+                    "request gives: tell the person, with its title, cloud, scenarios and VMs, before a full run. "
+                    "Everyone who can read the benchmarkle repository can read the research in the run: no secrets.",
+     "schema": {"type": "object", "properties": {
          "config": {"type": "string", "description": "research/<name>.json, as list_research shows it"},
+         "research": {**OBJ, "description": "Instead of config: the whole research, in the format of a research file"},
          "validate_only": {"type": "boolean"}, "analyse": {"type": "boolean"}}}},
     {"name": "list_runs", "read_only": True, "fn": lambda a: benchmarkle("runs"),
      "description": "Recent Research runs of the person's environment.",

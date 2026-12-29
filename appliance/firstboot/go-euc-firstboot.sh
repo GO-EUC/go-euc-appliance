@@ -1770,7 +1770,7 @@ EOF
           <div class="hint" id="envInfo"></div>
           <div class="runner-box" id="runnerBox">
             <h4>Self-hosted runner <span id="runnerBadge" class="badge">checking...</span></h4>
-            <p class="hint">Runs your on-prem jobs (Nutanix CE image builds, researches and cleanup) on this appliance: a GitHub Actions runner in a container, registered to the repository as <code id="runnerName">go-euc-&lt;environment&gt;</code> with the label <code id="runnerLabel">benchmarkle-&lt;environment&gt;</code>. Cloud research doesn't need it. The first start builds the runner image (a few minutes).</p>
+            <p class="hint">Runs your on-prem jobs (Nutanix CE image builds, researches and cleanup) on this appliance: a GitHub Actions runner in a container, registered to the repository as <code id="runnerName">go-euc-&lt;environment&gt;</code> with the label <code id="runnerLabel">benchmarkle-&lt;environment&gt;</code>. <span id="runnerCloudNote">Cloud research doesn't need it.</span> The first start builds the runner image (a few minutes).</p>
             <p class="hint" id="runnerInfo" hidden></p>
             <button id="runnerSetupBtn" class="primary small" type="button">Start runner</button>
             <button id="runnerRemoveBtn" class="small" type="button" hidden>Remove runner</button>
@@ -2039,9 +2039,20 @@ EOF
               <a data-doc="docs/framework-limits.md" href="https://github.com/GO-EUC/benchmarkle/blob/main/docs/framework-limits.md" target="_blank" rel="noopener">Framework limits</a></p>
             <button id="bmBuilderBtn" type="button">Design a research&hellip;</button>
             <p class="hint">Opens the Research Builder: a guided design based on these guides, checked against the research's cloud, submitted as a pull request for a maintainer to approve.</p>
-            <label for="bmResearch">Research</label>
-            <select id="bmResearch"><option value="">(add GitHub access first: Setup step 5)</option></select>
-            <div class="hint" id="bmResearchInfo"></div>
+            <label class="check"><input type="radio" name="bmSource" value="file" checked> A research file in the repository</label>
+            <label class="check"><input type="radio" name="bmSource" value="json"> A JSON of your own, without a pull request</label>
+            <div id="bmFileBox">
+              <label for="bmResearch">Research</label>
+              <select id="bmResearch"><option value="">(add GitHub access first: Setup step 5)</option></select>
+              <div class="hint" id="bmResearchInfo"></div>
+            </div>
+            <div id="bmJsonBox" hidden>
+              <label for="bmJson">Research JSON (same format as a file in <code>research/</code>)</label>
+              <textarea id="bmJson" rows="10" spellcheck="false" autocomplete="off" placeholder="Paste the whole JSON here, or pick a file below" style="font-family:monospace;font-size:13px"></textarea>
+              <input type="file" id="bmJsonFile" accept=".json,application/json" aria-label="Pick a local .json file">
+              <div class="hint" id="bmJsonInfo" style="white-space:pre-line"></div>
+              <p class="hint"><strong>No passwords, tokens or other secrets:</strong> everyone who can read the benchmarkle repository can read this JSON in the run. A direct run skips the maintainer's review that a pull request gives; to add a research to the repository, use <em>Design a research</em>.</p>
+            </div>
             <div class="hint" id="bmReadyInfo" style="color:#f0b429"></div>
             <label class="check"><input type="checkbox" id="bmValidateOnly" checked> Validate only (no cloud resources, no cost)</label>
             <label class="check"><input type="checkbox" id="bmAnalyse" checked> Analyse afterwards</label>
@@ -2691,8 +2702,9 @@ EOF
         }, (res, payload) => payload.message || (res.ok ? done : 'The step returned an error.'), keepOpen);
       }
     };
-    const CLOUD_LABEL = { azure: 'Azure', aws: 'AWS', gcp: 'GCP', nutanix: 'Nutanix' };
-    const CLOUD_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud' };
+    const CLOUD_LABEL = { azure: 'Azure', aws: 'AWS', gcp: 'GCP', nutanix: 'Nutanix', vsphere: 'vSphere', proxmox: 'Proxmox VE' };
+    const CLOUD_NAME = { azure: 'Azure', aws: 'AWS', gcp: 'Google Cloud', nutanix: 'Nutanix CE', vsphere: 'VMware vSphere', proxmox: 'Proxmox VE' };
+    const ONPREM = ['nutanix', 'vsphere', 'proxmox'];
 
     // A background job (a sign-in, a Setup.ps1) followed in an Activity entry through the status polls.
     // prompt: what to show while it waits for the person (nodes for e.status), showLog: stream the job's output.
@@ -2762,29 +2774,43 @@ EOF
       return '';
     }
 
+    // benchmarkle's Research workflow on the configured ref (go-euc-benchmarkle.py, workflow_features): whether every
+    // job, validate only too, runs on this appliance's runner, and whether it takes a research JSON.
+    function everyJobOnRunner() { return !!(bm.status && (bm.status.workflow || {}).self_hosted); }
+    function noJsonText() { return `benchmarkle ${bm.status.ref} can't run a JSON of your own yet: open a pull request with it instead (Design a research).`; }
+    function runnerProblem() {
+      const r = (bm.status && bm.status.runner) || {};
+      const also = everyJobOnRunner() ? 'Validate only needs it too.' : 'Validate only works now.';
+      if (!r.registered || !r.matches_environment) return `Runs need this appliance's self-hosted runner: start it under Setup step 5. ${also}`;
+      if (!(r.github && r.github.status === 'online')) return `The self-hosted runner is offline, so a run would wait in GitHub's queue: start it again under Setup step 5. ${also}`;
+      return '';
+    }
+
     // Readiness of the environment for a real run of a research in this cloud: [text, ready].
     function readiness(cloud) {
       const s = bm.status;
       if (!s || !s.environment.slug) return ['', false];
+      if (everyJobOnRunner() && runnerProblem()) return [runnerProblem(), false];  // first: nothing starts without it
       const envMissing = s.environment.missing || [];
       if (envMissing.length) return [`Real runs need Setup step 5 (Set up environment) again: your environment lacks ${envMissing.join(', ')}. Validate only works now.`, false];
-      const c = s[cloud];
+      const c = Object.keys(CLOUD_LABEL).includes(cloud) ? s[cloud] : null;  // a pasted JSON can say anything
       if (!c) return [`This research's cloud (${cloud}) isn't supported here. Validate only works.`, false];
       if (c.available === false) return [`${c.unavailable_reason || 'This cloud is not in benchmarkle yet'}. Validate only works.`, false];
-      if (cloud === 'nutanix') {
-        // Nutanix CE: the environment's Nutanix settings, and this appliance's runner online for this environment
-        if (!c.ready) return [`Real runs of Nutanix research need On-Prem Providers > Nutanix CE first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
-        const r = s.runner || {};
-        if (!r.registered || !r.matches_environment) return ['Real Nutanix runs need this appliance\'s self-hosted runner: start it under Setup step 5. Validate only works now.', false];
-        if (!(r.github && r.github.status === 'online')) return ['The self-hosted runner is offline, so a Nutanix run would wait in GitHub\'s queue: start it again under Setup step 5. Validate only works now.', false];
-        return [`Your environment has everything a real Nutanix run needs; it runs on ${r.name}${r.github.busy ? ' (busy now: it queues behind the current job)' : ''}. A research's first run of an image builds it first (1 to 3 hours).`, true];
+      const onprem = ONPREM.includes(cloud);
+      if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need ${onprem ? 'On-Prem' : 'Cloud'} Providers > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
+      if (onprem || everyJobOnRunner()) {
+        if (runnerProblem()) return [runnerProblem(), false];
+        const r = s.runner;
+        return [`Your environment has everything a real ${CLOUD_LABEL[cloud]} run needs; it runs on ${r.name}${r.github.busy ? ' (busy now: it queues behind the current job)' : ''}.${onprem ? ' A research\'s first run of an image builds it first (1 to 3 hours).' : ''}`, true];
       }
-      if (!c.ready) return [`Real runs of ${CLOUD_LABEL[cloud]} research need Cloud Providers > ${CLOUD_NAME[cloud]} first: your environment has no ${c.missing.join(', ')} yet. Validate only works now.`, false];
       return [`Your environment has everything a real ${CLOUD_LABEL[cloud]} run needs.`, true];
     }
     function showReadiness() {
+      document.getElementById('runnerCloudNote').textContent = everyJobOnRunner() ? 'Your benchmarkle version runs every job on it, cloud research and validations too.' : 'Cloud research doesn\'t need it.';
       const f = bm.research.find((x) => x.config === document.getElementById('bmResearch').value);
-      const [text, ok] = readiness(f ? f.cloud || 'azure' : 'azure');
+      const json = bmSource() === 'json';
+      const [text, ok] = json && bm.status && (bm.status.workflow || {}).config_json === false ? [noJsonText(), false]
+        : readiness(json ? readBmJson().cloud || 'azure' : f ? f.cloud || 'azure' : 'azure');
       bmText('bmReadyInfo', text);
       document.getElementById('bmReadyInfo').style.color = ok ? 'var(--accent)' : '#f0b429';
     }
@@ -4552,6 +4578,37 @@ EOF
     }
     document.getElementById('bmResearch').addEventListener('change', showResearchInfo);
 
+    // A JSON of your own: read here only to say what it is; the appliance checks it when you press Start. It is kept
+    // nowhere in the browser.
+    function bmSource() { return document.querySelector('input[name=bmSource]:checked').value; }
+    function readBmJson() {
+      const text = document.getElementById('bmJson').value.trim();
+      if (!text) return { error: '' };
+      let file;
+      try { file = JSON.parse(text); } catch (err) { return { error: `This isn't valid JSON: ${err.message}` }; }
+      if (!file || typeof file !== 'object' || Array.isArray(file)) return { error: 'A research is a JSON object: { "research": ..., "defaults": ..., "scenarios": [...] }' };
+      return { file, cloud: String((file.research || {}).cloud || 'azure') };
+    }
+    function showJsonInfo() {
+      const j = readBmJson(), res = j.file && j.file.research || {};
+      bmText('bmJsonInfo', j.file ? `${res.title || '(no title)'} (${CLOUD_LABEL[j.cloud] || j.cloud}). The appliance checks it when you press Start.` : j.error);
+      showReadiness();
+    }
+    document.querySelectorAll('input[name=bmSource]').forEach((el) => el.addEventListener('change', () => {
+      document.getElementById('bmFileBox').hidden = bmSource() !== 'file';
+      document.getElementById('bmJsonBox').hidden = bmSource() !== 'json';
+      showReadiness();
+    }));
+    document.getElementById('bmJson').addEventListener('input', showJsonInfo);
+    document.getElementById('bmJsonFile').addEventListener('change', async (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';  // picking the same file again, after a change, reads it again
+      if (!f) return;
+      if (f.size > 256 * 1024) { bmText('bmJsonInfo', `${f.name} is too large for a research (${Math.round(f.size / 1024)} KB).`); return; }
+      document.getElementById('bmJson').value = await f.text();
+      showJsonInfo();
+    });
+
     async function loadRuns(noFollow) {
       const table = document.getElementById('bmRuns');
       const r = await bm.get('runs');
@@ -4740,25 +4797,45 @@ EOF
       if (r && r.payload.ok !== false) bm.jobs.gcpSetup = r.entry;
       setTimeout(loadTesting, 2000);
     });
-    document.getElementById('bmRunBtn').addEventListener('click', async () => {
-      const config = document.getElementById('bmResearch').value;
-      if (!config) return;
+    async function startResearch() {
+      const json = bmSource() === 'json';
       const validateOnly = document.getElementById('bmValidateOnly').checked;
-      const f = bm.research.find((x) => x.config === config) || {};
-      const cloud = f.cloud || 'azure';
-      if (!validateOnly && bm.status && !readiness(cloud)[1]) {
-        alert(document.getElementById('bmReadyInfo').textContent || 'Your environment is not ready for a real run yet. Validate only works.'); return;
+      let f, what;  // f: title, cloud, scenarios and VMs; what: the research as the appliance takes it
+      if (json) {
+        const j = readBmJson();
+        if (!j.file) { bmText('bmJsonInfo', j.error || 'Paste a research JSON, or pick a file.'); return; }
+        if (bm.status && (bm.status.workflow || {}).config_json === false) { alert(noJsonText()); return; }
+        bmText('bmJsonInfo', 'Checking the research...');
+        let c;
+        try { c = await bm.call('check-research', { file: j.file }); } catch (err) { c = { message: 'The appliance didn\'t answer.' }; }
+        if (!c.ok) { bmText('bmJsonInfo', c.message || 'The check failed.'); return; }
+        if (!c.passes) { bmText('bmJsonInfo', 'Not ready to run:\n' + c.problems.map((p) => `• ${p}`).join('\n')); return; }
+        f = c.summary; what = { file: j.file };
+        bmText('bmJsonInfo', `${f.title} (${CLOUD_LABEL[f.cloud] || f.cloud}): ${f.scenarios} scenarios, ${f.vms} VMs. It passes the checks.`);
+      } else {
+        const config = document.getElementById('bmResearch').value;
+        if (!config) return;
+        f = bm.research.find((x) => x.config === config) || {}; what = { config };
       }
-      const what = { aws: 'AWS EC2 instances', gcp: 'Google Cloud VMs' }[cloud] || 'Azure VMs';
-      const where = { aws: 'account', gcp: 'project' }[cloud] || 'subscription';
-      if (!validateOnly && !confirm(`Start "${f.title || config}" for real? It deploys ${f.vms || 'several'} ${what} across ${f.scenarios || '?'} scenarios in your ${where}, which costs money.`)) return;
-      const r = await bm.post('run', { config, validate_only: validateOnly, analyse: document.getElementById('bmAnalyse').checked },
-        `${validateOnly ? 'Validate' : 'Research'}: ${f.title || config}...`, 'Started.', true);
+      const cloud = f.cloud || 'azure', title = f.title || what.config;
+      if (validateOnly ? everyJobOnRunner() && runnerProblem() : bm.status && !readiness(cloud)[1]) {
+        alert((validateOnly ? runnerProblem() : readiness(cloud)[0]) || 'Your environment is not ready for a real run yet.'); return;
+      }
+      const vms = { azure: 'Azure VMs', aws: 'AWS EC2 instances', gcp: 'Google Cloud VMs' }[cloud] || 'VMs';
+      const where = { azure: 'in your subscription', aws: 'in your account', gcp: 'in your project' }[cloud] || `on your own ${CLOUD_NAME[cloud] || cloud}`;
+      if (!validateOnly && !confirm(`Start "${title}" (${CLOUD_LABEL[cloud] || cloud}) for real? It deploys ${f.vms || 'several'} real ${vms} across ${f.scenarios || '?'} scenarios ${where}, which can cost money.`
+        + (json ? '\n\nNo maintainer has reviewed this research: a direct run skips the review that a pull request gives.' : ''))) return;
+      const r = await bm.post('run', { ...what, validate_only: validateOnly, analyse: document.getElementById('bmAnalyse').checked },
+        `${validateOnly ? 'Validate' : 'Research'}: ${title}...`, 'Started.', true);
       if (r && r.payload.ok !== false) {
         if (r.payload.run) followRun(r.payload.run, r.entry);
         else r.entry.finish(true, r.payload.message || 'Requested.');
       }
       loadRuns();
+    }
+    document.getElementById('bmRunBtn').addEventListener('click', async (e) => {
+      e.target.disabled = true;  // checking a JSON takes a moment: no second start meanwhile
+      try { await startResearch(); } finally { e.target.disabled = false; }
     });
     loadTesting();
 
